@@ -299,6 +299,10 @@ implement_prepush_test_gate_locate()
 			if found="$(implement_prepush_test_gate_pick "${src}/scripts/review_untrusted_workspace.py")"; then
 				install -m 0644 "${found}" "${fallback}/review_untrusted_workspace.py" || true
 			fi
+			# Issue #12798: sibling helper for the wrapper's follow-class preparation.
+			if found="$(implement_prepush_test_gate_pick "${src}/scripts/sync_claude_live_copies.py")"; then
+				install -m 0644 "${found}" "${fallback}/sync_claude_live_copies.py" || true
+			fi
 		fi
 	fi
 	if [ -z "${gate_template}" ] && found="$(implement_prepush_test_gate_pick "${src}/prompts/mode-implement-repair-tests.txt")"; then
@@ -807,7 +811,9 @@ implement_prepush_test_gate_acceptance_eval()
 
 # Repair loop (issue #8427, P3); replaces the single repair only with the
 # switch on. Uses implement_prepush_test_gate_main's locals (final, pr_caused,
-# run_wall, gate_started, step_budget, editor_reserve) and sets gate_repair.
+# run_wall, gate_started, step_budget, editor_reserve) and sets gate_repair;
+# sums its repair and re-run times into main's gate_repair_secs /
+# gate_run2_secs (via gate_timing_mark) for the final line.
 implement_prepush_test_gate_persist_loop()
 {
 	local turn=0 eff prev_eff="" stop="" last_reason="" run_dir status_line now caused rest
@@ -832,7 +838,9 @@ implement_prepush_test_gate_persist_loop()
 			last_reason="skipped (step time budget)" stop=budget
 		fi
 		[ -z "${stop}" ] || break
+		gate_timing_mark="${SECONDS}"
 		implement_prepush_test_gate_repair "${final}"
+		gate_repair_secs=$(( ${gate_repair_secs:-0} + SECONDS - gate_timing_mark ))
 		if [ "${gate_repair}" != ran ]; then
 			last_reason="${gate_repair}"
 			case "${gate_repair}" in reverted*) stop=reverted ;; *) stop=skipped ;; esac
@@ -846,7 +854,9 @@ implement_prepush_test_gate_persist_loop()
 			break
 		fi
 		run_dir="${RUNTIME_DIR}/prepush_gate/run$((turn + 1))"
+		gate_timing_mark="${SECONDS}"
 		implement_prepush_test_gate_run_once "${run_dir}"
+		gate_run2_secs=$(( ${gate_run2_secs:-0} + SECONDS - gate_timing_mark ))
 		final="${run_dir}/result.json"
 		status_line="$(implement_prepush_test_gate_py status "${final}")" || status_line="unverified 0 0"
 		read -r now caused rest <<< "${status_line}"
@@ -872,6 +882,7 @@ implement_prepush_test_gate_main()
 	set +o pipefail
 	local final initial pr_caused inherited status_line run1 run2 summary run_wall gate_started="${SECONDS}"
 	local gate_counts_line gate_count_selected gate_count_ran gate_count_not_run
+	local gate_run1_secs=0 gate_repair_secs=0 gate_run2_secs=0 gate_timing_mark=0
 	# The step has timeout-minutes: 60; keep a margin so a kill can never land
 	# inside the repair turn (before its rollback and syntax re-validation).
 	local step_budget=3300 editor_reserve=900
@@ -936,7 +947,9 @@ implement_prepush_test_gate_main()
 	if implement_prepush_test_gate_persist_enabled; then
 		implement_prepush_test_gate_acceptance_prep
 	fi
+	gate_timing_mark="${SECONDS}"
 	implement_prepush_test_gate_run_once "${run1}"
+	gate_run1_secs=$(( SECONDS - gate_timing_mark ))
 	final="${run1}/result.json"
 	status_line="$(implement_prepush_test_gate_py status "${final}")" || status_line="unverified 0 0"
 	read -r initial pr_caused inherited <<< "${status_line}"
@@ -950,14 +963,18 @@ implement_prepush_test_gate_main()
 			gate_repair="skipped (step time budget)"
 		elif [ "${gate_mode}" = repair ]; then
 			rm -f "${RUNTIME_DIR}/prepush_gate_restore_failed.flag"
+			gate_timing_mark="${SECONDS}"
 			implement_prepush_test_gate_repair "${final}"
+			gate_repair_secs=$(( SECONDS - gate_timing_mark ))
 			# A reverted repair leaves the tree run 1 already tested: no re-run.
 			if [ "${gate_repair}" = ran ] && [ $(( SECONDS - gate_started + run_wall )) -gt "${step_budget}" ]; then
 				implement_prepush_test_gate_log "outcome=warning reason=step_budget rerun=skipped"
 				gate_repair="ran (re-run skipped: step time budget)"
 			elif [ "${gate_repair}" = ran ]; then
 				run2="${RUNTIME_DIR}/prepush_gate/run2"
+				gate_timing_mark="${SECONDS}"
 				implement_prepush_test_gate_run_once "${run2}"
+				gate_run2_secs=$(( SECONDS - gate_timing_mark ))
 				final="${run2}/result.json"
 			fi
 		else
@@ -981,7 +998,7 @@ implement_prepush_test_gate_main()
 	[[ "${gate_counts_line}" =~ ^[0-9]+\ [0-9]+\ ([0-9]+|unknown)$ ]] || gate_counts_line="unknown unknown unknown"
 	read -r gate_count_selected gate_count_ran gate_count_not_run <<< "${gate_counts_line}"
 	read -r final pr_caused inherited <<< "${status_line}"
-	implement_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${gate_mode} repair=$(printf '%s' "${gate_repair}" | tr ' ()' '_  ' | tr -d ' ') selected=${gate_count_selected} ran=${gate_count_ran} not_run=${gate_count_not_run}"
+	implement_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${gate_mode} repair=$(printf '%s' "${gate_repair}" | tr ' ()' '_  ' | tr -d ' ') selected=${gate_count_selected} ran=${gate_count_ran} not_run=${gate_count_not_run} elapsed_secs=$(( SECONDS - gate_started )) run1_secs=${gate_run1_secs} repair_secs=${gate_repair_secs} run2_secs=${gate_run2_secs} timeout_secs=$(( gate_timeout * 60 ))"
 	return 0
 }
 

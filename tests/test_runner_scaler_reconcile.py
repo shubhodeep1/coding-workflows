@@ -2266,12 +2266,49 @@ def test_an_idle_droplet_stays_warm_while_github_refuses_the_runner_delete() -> 
 	h.github.fail["delete_runner"] = ApiError(500, "server error")
 	h.scaler.reconcile()
 	assert h.do.names() == [name]
-	# One refusal per droplet per pass: one log line and one alert.
+	# One refusal per droplet per pass: one log line, and no alert for a short outage.
 	assert h.outcomes("destroy_held") == [{"reason": "warm_stale", "droplet": name, "status": 500}]
-	assert h.alerter.keys().count("destroy_held") == 1
+	assert "destroy_held" not in h.alerter.keys()
 	del h.github.fail["delete_runner"]
 	h.scaler.reconcile()
 	assert name not in h.do.names()
+	assert h.scaler.destroy_held_failures == {}
+
+
+def test_a_runner_delete_refused_three_passes_in_a_row_alerts() -> None:
+	h, name = _stale_spare()
+	h.github.fail["delete_runner"] = ApiError(503, "unavailable")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert "destroy_held" not in h.alerter.keys()
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+	assert len(h.outcomes("destroy_held")) == 3
+	assert h.alerter.keys().count("destroy_held") == 1
+
+
+def test_a_busy_answer_restarts_the_refused_runner_delete_count() -> None:
+	h, name = _stale_spare()
+	h.github.fail["delete_runner"] = ApiError(503, "unavailable")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.scaler.destroy_held_failures == {name: 2}
+	h.github.fail["delete_runner"] = ApiError(422, "Runner is currently running a job and cannot be deleted.")
+	h.scaler.reconcile()
+	assert h.scaler.destroy_held_failures == {}
+	assert "destroy_held" not in h.alerter.keys()
+
+
+def test_a_runner_seen_busy_restarts_the_refused_runner_delete_count() -> None:
+	h, name = _stale_spare()
+	h.github.fail["delete_runner"] = ApiError(503, "unavailable")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.scaler.destroy_held_failures == {name: 2}
+	h.github.runners[REPO][name]["busy"] = True
+	h.scaler.reconcile()
+	assert h.scaler.destroy_held_failures == {}
+	assert "destroy_held" not in h.alerter.keys()
 
 
 def test_the_runner_is_deleted_before_its_idle_droplet_and_a_failed_droplet_delete_is_retried(monkeypatch) -> None:

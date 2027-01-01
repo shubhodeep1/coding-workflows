@@ -78,6 +78,16 @@ AGENTS_FRAGMENT = (
 )
 AGENTS_FRAGMENT_EDITED = AGENTS_FRAGMENT.replace("(`scripts/b.sh`: `outcome=`)", "(`scripts/b.sh`: `outcome= attempts=`)")
 
+# Issue #12678: docs/INVENTORY.md rows are "- `path` \u2014 role" bullets.
+INVENTORY_REL = "docs/INVENTORY.md"
+INVENTORY_ROW_A = "- `scripts/a.sh` \u2014 A.\n"
+INVENTORY_ROW_B = "- `scripts/b.sh` \u2014 B.\n"
+INVENTORY_ROW_Z = "- `scripts/z.sh` \u2014 Z.\n"
+INVENTORY_ROW_M1 = "- `scripts/m1.sh` \u2014 Added on main.\n"
+INVENTORY_ROW_S1 = "- `scripts/s1.sh` \u2014 Added on stable.\n"
+INVENTORY_HEAD = "# INVENTORY.md\n\n## Scripts\n\n"
+INVENTORY = INVENTORY_HEAD + INVENTORY_ROW_A + INVENTORY_ROW_B + INVENTORY_ROW_Z
+
 
 def _env() -> dict[str, str]:
 	env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "BASH_ENV"}
@@ -122,7 +132,7 @@ def _step() -> dict:
 	raise AssertionError(f"step {DIRECT_STEP!r} not found")
 
 
-def _origin(tmp: Path, fragments: dict[str, tuple[str, str]], *, stable_edit=None, main_edit=None) -> Path:
+def _origin(tmp: Path, fragments: dict[str, tuple[str, str]], *, stable_edit=None, main_edit=None, inventory=None) -> Path:
 	"""Base with fragments; stable folds them; main edits them. Returns the bare origin."""
 	work = tmp / "work"
 	work.mkdir()
@@ -130,6 +140,8 @@ def _origin(tmp: Path, fragments: dict[str, tuple[str, str]], *, stable_edit=Non
 	_write(work, "CHANGELOG.md", CHANGELOG)
 	_write(work, "agents.md", AGENTS)
 	_write(work, "f.txt", "base\n")
+	if inventory is not None:
+		_write(work, INVENTORY_REL, inventory)
 	(work / "scripts").mkdir()
 	for script in (CHANGELOG_SCRIPT, AGENTS_SCRIPT):
 		shutil.copy(script, work / "scripts" / script.name)
@@ -155,7 +167,9 @@ def _origin(tmp: Path, fragments: dict[str, tuple[str, str]], *, stable_edit=Non
 	return origin
 
 
-def _run(tmp: Path, origin: Path, *, enabled: str = "true") -> tuple[subprocess.CompletedProcess[str], dict[str, str], Path]:
+def _run(
+	tmp: Path, origin: Path, *, enabled: str = "true", inventory_enabled: str = "true"
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str], Path]:
 	clone = tmp / "clone"
 	_git(tmp, "clone", "-q", "-b", "main", f"file://{origin}", str(clone))
 	output = tmp / "github_output"
@@ -169,6 +183,7 @@ def _run(tmp: Path, origin: Path, *, enabled: str = "true") -> tuple[subprocess.
 			"GITHUB_SHA": _git(clone, "rev-parse", "HEAD"),
 			"RUNNER_TEMP": str(runner_temp),
 			"FORWARD_MERGE_FRAGMENT_CARRY_ENABLED": enabled,
+			"FORWARD_MERGE_INVENTORY_CARRY_ENABLED": inventory_enabled,
 		}
 	)
 	body = _step()["run"]
@@ -319,3 +334,194 @@ def test_switch_off_keeps_todays_conflict_path() -> None:
 		assert _carry_lines(proc) == []
 		assert _git(origin, "rev-parse", "main") == main_before
 		assert _git(clone, "status", "--porcelain") == ""
+
+
+def _inventory_origin(tmp: Path, main_text: str, stable_text: str, *, fragments=None, stable_extra=None, main_extra=None) -> Path:
+	def stable_edit(work: Path) -> None:
+		_write(work, INVENTORY_REL, stable_text)
+		if stable_extra:
+			stable_extra(work)
+
+	def main_edit(work: Path) -> None:
+		_write(work, INVENTORY_REL, main_text)
+		if main_extra:
+			main_extra(work)
+
+	return _origin(tmp, fragments or {}, stable_edit=stable_edit, main_edit=main_edit, inventory=INVENTORY)
+
+
+INVENTORY_MAIN_ADDS = INVENTORY_HEAD + INVENTORY_ROW_A + INVENTORY_ROW_B + INVENTORY_ROW_M1 + INVENTORY_ROW_Z
+INVENTORY_STABLE_ADDS = INVENTORY_HEAD + INVENTORY_ROW_A + INVENTORY_ROW_B + INVENTORY_ROW_S1 + INVENTORY_ROW_Z
+
+
+def _assert_fell_back(origin: Path, main_before: str, proc, outputs, clone) -> None:
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs.get("merge_status") == "conflict", proc.stdout + proc.stderr
+	assert INVENTORY_REL in outputs.get("conflict_files", "").split()
+	assert "inventory_carry" not in outputs
+	assert "fragment_carry" not in outputs
+	assert _git(origin, "rev-parse", "main") == main_before
+	assert _git(clone, "status", "--porcelain") == ""
+
+
+def test_step_env_defaults_inventory_switch_on() -> None:
+	step = _step()
+	assert step["env"]["FORWARD_MERGE_INVENTORY_CARRY_ENABLED"] == "${{ vars.FORWARD_MERGE_INVENTORY_CARRY_ENABLED || 'true' }}"
+	assert "${FORWARD_MERGE_INVENTORY_CARRY_ENABLED:-true}" in step["run"]
+
+
+def test_inventory_only_conflict_is_carried() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(tmp, INVENTORY_MAIN_ADDS, INVENTORY_STABLE_ADDS)
+		main_before = _git(origin, "rev-parse", "main")
+		proc, outputs, _clone = _run(tmp, origin)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert outputs.get("merge_status") == "pushed", proc.stdout + proc.stderr
+		assert outputs.get("inventory_carry") == "carried"
+		assert outputs.get("fragment_carry") == "carried"
+		assert outputs.get("carried_fragments") == ""
+		assert _carry_lines(proc) == [f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=carried"]
+		assert _git(origin, "rev-parse", "main") != main_before
+		_git(origin, "merge-base", "--is-ancestor", "stable", "main")
+		inventory = _show(origin, f"main:{INVENTORY_REL}")
+		assert "<<<<<<<" not in inventory and ">>>>>>>" not in inventory
+		for row in (INVENTORY_ROW_A, INVENTORY_ROW_B, INVENTORY_ROW_M1, INVENTORY_ROW_S1, INVENTORY_ROW_Z):
+			assert inventory.count(row) == 1, inventory
+		message = _git(origin, "log", "-1", "--format=%B", "main")
+		assert f"Merged {INVENTORY_REL} as a line union of main and stable." in message
+		assert "Carried folded fragment edits" not in message
+
+
+def test_inventory_identical_row_added_both_sides_collapses() -> None:
+	main_text = INVENTORY_HEAD + INVENTORY_ROW_A + INVENTORY_ROW_B + INVENTORY_ROW_M1 + INVENTORY_ROW_S1 + INVENTORY_ROW_Z
+	stable_text = INVENTORY_HEAD + INVENTORY_ROW_A + INVENTORY_ROW_B + INVENTORY_ROW_S1 + "- `scripts/s2.sh` \u2014 Two.\n" + INVENTORY_ROW_Z
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(tmp, main_text, stable_text)
+		proc, outputs, _clone = _run(tmp, origin)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert outputs.get("merge_status") == "pushed", proc.stdout + proc.stderr
+		inventory = _show(origin, f"main:{INVENTORY_REL}")
+		assert inventory.count(INVENTORY_ROW_S1) == 1, inventory
+		assert inventory.count(INVENTORY_ROW_M1) == 1, inventory
+		assert "`scripts/s2.sh`" in inventory
+
+
+def test_inventory_row_conflict_falls_back() -> None:
+	main_text = INVENTORY_HEAD + INVENTORY_ROW_A + "- `scripts/b.sh` \u2014 B, as main says.\n" + INVENTORY_ROW_Z
+	stable_text = INVENTORY_HEAD + INVENTORY_ROW_A + "- `scripts/b.sh` \u2014 B, as stable says.\n" + INVENTORY_ROW_Z
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(tmp, main_text, stable_text)
+		main_before = _git(origin, "rev-parse", "main")
+		proc, outputs, clone = _run(tmp, origin)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
+		assert _carry_lines(proc) == [
+			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=inventory_row_conflict"
+		]
+
+
+def test_inventory_with_code_conflict_falls_back() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(
+			tmp,
+			INVENTORY_MAIN_ADDS,
+			INVENTORY_STABLE_ADDS,
+			stable_extra=lambda work: _write(work, "f.txt", "stable\n"),
+			main_extra=lambda work: _write(work, "f.txt", "main\n"),
+		)
+		main_before = _git(origin, "rev-parse", "main")
+		proc, outputs, clone = _run(tmp, origin)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
+		assert sorted(outputs.get("conflict_files", "").split()) == sorted([INVENTORY_REL, "f.txt"])
+		assert _carry_lines(proc) == [f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=other_conflicts"]
+
+
+def test_inventory_row_removed_by_one_side_falls_back() -> None:
+	main_text = INVENTORY_HEAD + INVENTORY_ROW_A + INVENTORY_ROW_M1 + INVENTORY_ROW_Z
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(tmp, main_text, INVENTORY_STABLE_ADDS)
+		main_before = _git(origin, "rev-parse", "main")
+		proc, outputs, clone = _run(tmp, origin)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
+		assert _carry_lines(proc) == [
+			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=inventory_row_removed"
+		]
+
+
+def test_inventory_heading_edited_on_both_sides_falls_back() -> None:
+	main_text = INVENTORY_MAIN_ADDS.replace("## Scripts\n", "## Scripts (main)\n")
+	stable_text = INVENTORY_STABLE_ADDS.replace("## Scripts\n", "## Scripts (stable)\n")
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(tmp, main_text, stable_text)
+		main_before = _git(origin, "rev-parse", "main")
+		proc, outputs, clone = _run(tmp, origin)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
+		assert _carry_lines(proc) == [
+			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=inventory_line_conflict"
+		]
+
+
+def test_inventory_and_fragment_are_carried_together() -> None:
+	rel = "changelog.d/10527-broker-retry.md"
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(
+			tmp, INVENTORY_MAIN_ADDS, INVENTORY_STABLE_ADDS, fragments={rel: (CHANGELOG_FRAGMENT, CHANGELOG_FRAGMENT_EDITED)}
+		)
+		proc, outputs, _clone = _run(tmp, origin)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert outputs.get("merge_status") == "pushed", proc.stdout + proc.stderr
+		assert outputs.get("inventory_carry") == "carried"
+		assert outputs.get("carried_fragments") == rel
+		assert _carry_lines(proc) == [
+			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={rel} outcome=carried",
+			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=carried",
+		]
+		_git(origin, "merge-base", "--is-ancestor", "stable", "main")
+		assert _show(origin, f"main:{rel}") == ""
+		assert "The corrected version of this entry." in _show(origin, "main:CHANGELOG.md")
+		inventory = _show(origin, f"main:{INVENTORY_REL}")
+		assert INVENTORY_ROW_M1 in inventory and INVENTORY_ROW_S1 in inventory
+		message = _git(origin, "log", "-1", "--format=%B", "main")
+		assert "Carried folded fragment edits from main: " + rel in message
+		assert f"Merged {INVENTORY_REL} as a line union of main and stable." in message
+
+
+def test_inventory_fragment_failure_rolls_back_inventory() -> None:
+	rel = "changelog.d/10527-broker-retry.md"
+
+	def hand_edit(work: Path) -> None:
+		path = work / "CHANGELOG.md"
+		path.write_text(path.read_text(encoding="utf-8").replace("The first version", "A hand-edited version"), encoding="utf-8")
+
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(
+			tmp,
+			INVENTORY_MAIN_ADDS,
+			INVENTORY_STABLE_ADDS,
+			fragments={rel: (CHANGELOG_FRAGMENT, CHANGELOG_FRAGMENT_EDITED)},
+			stable_extra=hand_edit,
+		)
+		main_before = _git(origin, "rev-parse", "main")
+		proc, outputs, clone = _run(tmp, origin)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
+		assert _carry_lines(proc) == [
+			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={rel} outcome=fallback reason=body_not_found",
+			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=sibling_fallback",
+		]
+
+
+def test_inventory_switch_off_keeps_todays_conflict_path() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(tmp, INVENTORY_MAIN_ADDS, INVENTORY_STABLE_ADDS)
+		main_before = _git(origin, "rev-parse", "main")
+		proc, outputs, clone = _run(tmp, origin, inventory_enabled="false")
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
+		assert _carry_lines(proc) == []

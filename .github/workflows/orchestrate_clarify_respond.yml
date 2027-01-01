@@ -492,6 +492,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Checkout workflow support source fallback
         if: steps.check_orchestrator.outputs.respond == 'true' && steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable'
@@ -502,6 +503,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Ensure workflow support source checkout
         if: steps.check_orchestrator.outputs.respond == 'true'
@@ -528,6 +530,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src-main
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Stage workflow support files
         if: steps.check_orchestrator.outputs.respond == 'true'
@@ -956,6 +959,7 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
+          HEAL_CLARIFY_SCOPE_FACTS_ENABLED: ${{ vars.HEAL_CLARIFY_SCOPE_FACTS_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           : > "${RUNTIME_DIR}/github_facts.txt"
@@ -974,6 +978,12 @@ jobs:
           if grep -q -- '--heal-evidence-pack-output' "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_github_facts.py"; then
             HEAL_PACK_ARGS=(--issue-body-file "${RUNTIME_DIR}/issue_body.txt" --issue-labels-file "${RUNTIME_DIR}/issue_labels.json" --heal-evidence-pack-output "${RUNTIME_DIR}/heal_evidence_pack.txt")
           fi
+          # P4: a heal issue's frozen scope as a HEAL SCOPE facts line, read from
+          # the issue body only (never the comment file). No API call.
+          HEAL_SCOPE_ARGS=()
+          if grep -q -- '--heal-scope-file' "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_github_facts.py"; then
+            HEAL_SCOPE_ARGS=(--heal-scope-file "${RUNTIME_DIR}/issue_body.txt")
+          fi
           python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_github_facts.py" \
             --repo "${{ github.repository }}" \
             --issue-number "${ISSUE_NUMBER}" \
@@ -981,6 +991,7 @@ jobs:
             --text-file "${RUNTIME_DIR}/clarification_comment.txt" \
             "${CONSUMER_REPOS_ARGS[@]}" \
             "${HEAL_PACK_ARGS[@]}" \
+            "${HEAL_SCOPE_ARGS[@]}" \
             --output "${RUNTIME_DIR}/github_facts.txt" \
             || echo "::warning::GitHub facts fetch failed (fail-open); continuing without them."
 

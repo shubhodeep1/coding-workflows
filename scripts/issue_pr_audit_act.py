@@ -21,13 +21,23 @@ Input
   orchestrator project still has in flight (``--in-flight-file``), count as
   tracked: the orchestrator already took that report through the old queue.
 
+Tracking (#12669): a plan is ``tracked`` when its report is processed or in
+flight (above), or when its **Existing tracking** field does not start with
+the word ``none`` (any case, after any leading list bullet, backticks or
+emphasis) and names at least one issue or PR URL whose
+item (repository, case-insensitive, and number; ``/issues/N`` and
+``/pull/N`` are one item) is not also under its **Evidence**. The first such
+URL is recorded as the row's ``url``. A URL that is also evidence never
+makes a plan tracked: the item cited as evidence of a cause is not the work
+that fixes it.
+
 Output
 ------
 ``<workdir>/act-issues.json``:
 ``{"issues": {"<report name>|<AUD>": {"number", "url", "fp", "outcome"}},
 "complete_reports": [<report name>, ...]}``. A report is complete when every
-plan in it is ``filed``, ``exists``, ``tracked`` or ``delivered`` (a report
-with no plans is complete too). A ``delivered`` entry also carries
+plan in it is ``filed``, ``exists``, ``tracked``, ``delivered`` or
+``expired`` (a report with no plans is complete too). A ``delivered`` entry also carries
 ``"pr": <n>``, the merged pull request that delivered it; its ``number``
 stays null (#12595). ``state-update`` adds ``complete_reports`` to the state's
 ``filed_reports``. The file stays in the workdir; it is never uploaded or
@@ -81,6 +91,8 @@ GitHub API budget (CLAUDE.md §14), per run
   the next UTC day when the marker lacks it) and referenced the item no
   later than its merge (or closed it). Fail open: a failed or malformed
   read files every candidate as before.
+* Report age (#12799): an ``expired`` plan makes no delivered-check read, no
+  label call and no create.
 * Wrapper (``ipa_act_issues``), while the act switch is on: 1 in-flight
   listing (``APPLY_ANALYSIS_IN_FLIGHT_DOCS=true apply_analysis_on_main.sh``:
   the comment pages of each open tracking issue plus 1 orchestrate-runs
@@ -100,13 +112,20 @@ Env: ``ISSUE_PR_AUDIT_ACT_ENABLED`` (default true; false makes no API call),
 limit; #11929): the run's cap is lowered to ``max(0, limit - open)`` where
 ``open`` counts the open ``ai:audit-fix`` issues; an unknown count keeps the
 ``ISSUE_PR_AUDIT_ACT_MAX_ISSUES`` cap alone.
+``ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS`` (default 7, 0-365, invalid -> 7,
+0 = off; #12799): a plan not yet filed whose report is dated more than that
+many days before the run's report (``--today-report``; no check when it is not
+a report name) is ``expired`` instead of filed, after ``exists`` and before
+``delivered``, ``capped`` and a create. The next audit plans the cause again if
+it persists (evidence: #12677, filed 13 days after its report and already
+fixed elsewhere).
 
 Log lines (stable prefix ``ISSUE_PR_AUDIT_ACT``, never a title or body):
 ``ISSUE_PR_AUDIT_ACT outcome=skipped reason=<reason>``,
 ``ISSUE_PR_AUDIT_ACT op=backlog open=<n|unknown> limit=<n> cap=<n>``,
 ``ISSUE_PR_AUDIT_ACT op=delivered_check refs=<n> queries=<n> outcome=ok|failed|skipped [reason=no_candidates]``,
-``ISSUE_PR_AUDIT_ACT op=file_issue report=<name> aud=<AUD> fp=<fp> outcome=filed|exists|tracked|capped|failed|delivered [pr=<n>]``,
-``ISSUE_PR_AUDIT_ACT op=file_issues filed= exists= tracked= capped= failed= delivered=``.
+``ISSUE_PR_AUDIT_ACT op=file_issue report=<name> aud=<AUD> fp=<fp> outcome=filed|exists|tracked|capped|failed|delivered|expired [pr=<n>]``,
+``ISSUE_PR_AUDIT_ACT op=file_issues filed= exists= tracked= capped= failed= delivered= expired=``.
 """
 
 from __future__ import annotations
@@ -135,6 +154,11 @@ MAX_ISSUES_HIGH = 50
 # #11929: open ai:audit-fix issues at which filing stops (0 = no limit).
 MAX_OPEN_DEFAULT = 10
 MAX_OPEN_HIGH = 100
+# #12799: days after which a not-yet-filed plan of an older report expires
+# instead of being filed (0 = off). The next audit plans the cause again from
+# fresh evidence if it persists (#12677 was filed 13 days after its report).
+MAX_REPORT_AGE_DAYS_DEFAULT = 7
+MAX_REPORT_AGE_DAYS_HIGH = 365
 TITLE_PREFIX = "Audit fix: "
 ISSUE_TITLE_MAX = 200
 ISSUE_BODY_MAX = 60_000
@@ -144,6 +168,10 @@ FIX_PLANS_HEADING_RE = re.compile(r"^## +Fix Plans\s*$")
 PLAN_HEADING_RE = re.compile(r"^### +(AUD-[0-9]{3}):[ \t]*(.*?)\s*$")
 FIELD_RE = re.compile(r"^(?:[-*][ \t]+)?\*\*([A-Za-z][A-Za-z /-]{0,40}?)(?::\*\*|\*\*:)[ \t]*(.*)$")
 GITHUB_ITEM_URL_RE = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pull)/[0-9]{1,9}(?![0-9])")
+# #12669: an **Existing tracking** field starting with this word names no tracker.
+# Leading Markdown noise is skipped: parse_plans keeps continuation lines as
+# written, so a bulleted (`- none.`), backticked or emphasised `none` counts too.
+TRACKING_NONE_RE = re.compile(r"[-*`_\s]*none(?![A-Za-z0-9])", re.IGNORECASE)
 RUN_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]{1,20}$")
 AUTO_CLOSE_RE = re.compile(
 	r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[ \t]*:?[ \t]*"
@@ -151,8 +179,9 @@ AUTO_CLOSE_RE = re.compile(
 	re.IGNORECASE,
 )
 # #12595: `delivered` is appended last so the older `filed= ... failed=` keys keep their order.
-OUTCOMES = ("filed", "exists", "tracked", "capped", "failed", "delivered")
-COMPLETE_OUTCOMES = ("filed", "exists", "tracked", "delivered")
+# #12799: `expired` is appended after it for the same reason.
+OUTCOMES = ("filed", "exists", "tracked", "capped", "failed", "delivered", "expired")
+COMPLETE_OUTCOMES = ("filed", "exists", "tracked", "delivered", "expired")
 # #12595: delivered check, at most ceil(100 / 50) = 2 GraphQL reads a run.
 DELIVERED_QUERY_BATCH = 50
 DELIVERED_QUERY_MAX_REFS = 100
@@ -256,10 +285,35 @@ def parse_plans(text: str) -> list[dict[str, Any]]:
 	return plans
 
 
+def _item_key(url: str) -> tuple[str, int]:
+	"""``(owner/repo lower-cased, number)`` of an issue or PR URL (#12669).
+
+	GitHub numbers issues and pull requests from one sequence, so
+	``/issues/N`` and ``/pull/N`` of a repository name the same item.
+	"""
+	match = re.match(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/([0-9]{1,9})", url or "")
+	return (match.group(1).lower(), int(match.group(2))) if match else ("", 0)
+
+
 def plan_tracking_url(plan: dict[str, Any]) -> str:
-	"""The first issue or PR URL under **Existing tracking**, or ``""``."""
-	match = GITHUB_ITEM_URL_RE.search((plan.get("fields") or {}).get("existing tracking") or "")
-	return match.group(0) if match else ""
+	"""The issue or PR URL that tracks the plan, or ``""`` (#12669).
+
+	The first URL under **Existing tracking** whose item is not also among
+	the plan's **Evidence** URLs: an item cited as evidence of the cause is
+	not the work that fixes it. A field that starts with the word ``none``
+	(any case, after any leading list bullet, backticks or emphasis) names
+	no tracker, whatever URLs follow it.
+	"""
+	fields = plan.get("fields") or {}
+	tracking = (fields.get("existing tracking") or "").strip()
+	if not tracking or TRACKING_NONE_RE.match(tracking):
+		return ""
+	# Every evidence URL, not evidence_refs (that stops at REFS_MAX).
+	evidence_keys = {_item_key(url) for url in GITHUB_ITEM_URL_RE.findall(fields.get("evidence") or "")}
+	for url in GITHUB_ITEM_URL_RE.findall(tracking):
+		if _item_key(url) not in evidence_keys:
+			return url
+	return ""
 
 
 def plan_fp(plan: dict[str, Any]) -> str:
@@ -535,6 +589,25 @@ def _report_date(name: str) -> str:
 	return match.group(1) if match else ""
 
 
+def _report_age_cutoff(today_name: str, max_age_days: int) -> str:
+	"""The ISO date before which a report's pending plans expire (#12799); ``""`` when the check is off.
+
+	Off when ``max_age_days`` is 0 or less, and when ``today_name`` is not a
+	report name: unlike ``_run_date`` there is no current-date fallback, so an
+	unknown run date never expires anything.
+	"""
+	if max_age_days <= 0:
+		return ""
+	match = ipa.REPORT_NAME_RE.match(os.path.basename(today_name or ""))
+	if not match:
+		return ""
+	try:
+		run_day = dt.date.fromisoformat(match.group(1))
+	except ValueError:
+		return ""
+	return (run_day - dt.timedelta(days=max_age_days)).isoformat()
+
+
 # --- sources and markers -------------------------------------------------------------
 
 
@@ -661,6 +734,7 @@ def file_issues(
 	log: Callable[[str], None] = print,
 	max_open: int = 0,
 	today_name: str = "",
+	max_report_age_days: int = 0,
 ) -> dict[str, Any] | None:
 	"""Walk the plans newest report first; see the module docstring. None when nothing may be filed.
 
@@ -670,6 +744,12 @@ def file_issues(
 
 	``today_name`` (#12595): the run's report name; plans from reports dated
 	before it go through the delivered check.
+
+	``max_report_age_days`` (#12799): when above 0 and ``today_name`` is a
+	report name, a plan not yet filed whose report is dated more than that many
+	days before the run date is ``expired``: it is not filed, skips the
+	delivered check and the label call, and completes its report. 0 keeps
+	today's behaviour.
 	"""
 	reports: list[tuple[str, list[dict[str, Any]], bool, str]] = []
 	for source in sources:
@@ -680,6 +760,7 @@ def file_issues(
 		reports.append((source["name"], parse_plans(text), bool(source.get("processed")), _report_cutoff(text, source["name"])))
 	pending = [(name, plan) for name, plans, processed, _ in reports if not processed for plan in plans if not plan_tracking_url(plan)]
 	delivered: dict[tuple[str, str], int] = {}
+	expired: set[tuple[str, str]] = set()
 	markers: dict[str, dict[str, Any]] = {}
 	open_count = open_audit_fix_count(digest)
 	run_cap = cap
@@ -696,13 +777,21 @@ def file_issues(
 			log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed")
 			return None
 		markers = dict(loaded)
+		# #12799: pending plans of reports older than the age limit expire unfiled.
+		age_cutoff = _report_age_cutoff(today_name, max_report_age_days)
+		if age_cutoff:
+			expired = {
+				(name, plan["aud"])
+				for name, plan in pending
+				if plan_fp(plan) not in markers and _report_date(name) and _report_date(name) < age_cutoff
+			}
 		# #12595: plans of older reports whose evidence a later merged PR names.
 		run_date = _run_date(today_name)
 		cutoffs = {name: cutoff for name, _, _, cutoff in reports}
 		candidates = [
 			(name, plan, _host_evidence_numbers(plan, host))
 			for name, plan in pending
-			if plan_fp(plan) not in markers and _report_date(name) and _report_date(name) < run_date
+			if plan_fp(plan) not in markers and (name, plan["aud"]) not in expired and _report_date(name) and _report_date(name) < run_date
 		]
 		wanted = [number for _, _, numbers in candidates for number in numbers]
 		found = fetch_delivered(transport, host, wanted, log=log)
@@ -717,7 +806,7 @@ def file_issues(
 	log(f"ISSUE_PR_AUDIT_ACT op=backlog open={open_count if open_count is not None else 'unknown'} limit={max_open} cap={run_cap}")
 	if pending:
 		# A run held to 0 by the backlog makes no label call.
-		if run_cap > 0 and any(plan_fp(plan) not in markers and (name, plan["aud"]) not in delivered for name, plan in pending):
+		if run_cap > 0 and any(plan_fp(plan) not in markers and (name, plan["aud"]) not in delivered and (name, plan["aud"]) not in expired for name, plan in pending):
 			if not ensure_label(transport, host):
 				log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=label_unavailable")
 				return None
@@ -736,6 +825,8 @@ def file_issues(
 				entry.update(outcome="tracked", url=tracking)
 			elif fp in markers:
 				entry.update(outcome="exists", number=markers[fp].get("number"), url=markers[fp].get("url") or "")
+			elif (name, plan["aud"]) in expired:
+				entry["outcome"] = "expired"
 			elif (name, plan["aud"]) in delivered:
 				entry.update(outcome="delivered", pr=delivered[(name, plan["aud"])])
 			elif creates >= run_cap:
@@ -804,6 +895,7 @@ def cmd_file_issues(args: argparse.Namespace, env: dict[str, str] | None = None,
 		return 0
 	cap = ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_ISSUES", MAX_ISSUES_DEFAULT, 0, MAX_ISSUES_HIGH)
 	max_open = ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_OPEN", MAX_OPEN_DEFAULT, 0, MAX_OPEN_HIGH)
+	max_report_age = ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS", MAX_REPORT_AGE_DAYS_DEFAULT, 0, MAX_REPORT_AGE_DAYS_HIGH)
 	checkout = Path(args.checkout)
 	state = ipa.load_state(checkout / ipa.STATE_PATH)
 	# The same processing report the purge reads (APPLY_ANALYSIS_REPORT_PATH).
@@ -821,7 +913,7 @@ def cmd_file_issues(args: argparse.Namespace, env: dict[str, str] | None = None,
 		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=processing_report_unavailable")
 		return 0
 	try:
-		result = file_issues(transport or ActTransport(), sources, digest, host=host, login=login, run_url=args.run_url or "", cap=cap, log=log, max_open=max_open, today_name=args.today_report or "")
+		result = file_issues(transport or ActTransport(), sources, digest, host=host, login=login, run_url=args.run_url or "", cap=cap, log=log, max_open=max_open, today_name=args.today_report or "", max_report_age_days=max_report_age)
 	except Exception as exc:  # noqa: BLE001 - fail open: the daily job keeps its result
 		log(f"ISSUE_PR_AUDIT_ACT outcome=skipped reason=error type={type(exc).__name__}")
 		log(f"::warning::Issue/PR audit fix-issue filing stopped on an unexpected {type(exc).__name__}; nothing more was filed this run.")

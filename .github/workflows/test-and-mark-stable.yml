@@ -371,14 +371,19 @@ jobs:
       gate_reused: ${{ steps.release_gate_reuse.outputs.gate_reused }}
       reused_run: ${{ steps.release_gate_reuse.outputs.reused_run }}
     steps:
+      # Issue #12640: never `fetch-depth: 0` here. It fetches every branch and
+      # tag (thousands of branches, among them the large ai-memory branch) and
+      # took 253-472 s per checkout. A depth above 0 fetches only the requested
+      # ref, and 1000000 is that ref's whole history (not shallow).
       - name: Checkout repository
         uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           # The dispatched commit, not the branch name: the branch may move
           # while this run is queued, and every job must test the same commit
           # (the one the promote cycle records as the smoke-tested revision).
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1000000
           fetch-tags: true
 
       # Static preflight (analysis/workflow-optimization-2026-09-23-2.md, Speed #2):
@@ -445,7 +450,8 @@ jobs:
           # instead of being swallowed by the retry warning.
           fetch_attempt=1
           while [ "$fetch_attempt" -le 3 ]; do
-            if git fetch --tags --force origin 2>/tmp/_git_fetch_err; then
+            # Explicit tag refspec: a bare `--tags` also fetches every branch (#12640).
+            if git fetch --force origin '+refs/tags/*:refs/tags/*' 2>/tmp/_git_fetch_err; then
               break
             fi
             if [ "$fetch_attempt" -eq 3 ]; then
@@ -2242,10 +2248,21 @@ jobs:
       # gate runs the same Claude asset suites CI runs on every PR.
       # Parity runs on the committed tree without PR-time dry-run preparation;
       # a template waiting for a live-copy sync PR blocks the release.
+      # Issue #12798: except the follow class (commands/ and docs/ `.md` files
+      # not in claude_template_divergence.json), whose live copy follows after
+      # the merge; it is prepared first in this job's own checkout (the tag is
+      # pushed from the separate release job's checkout). Hook and settings
+      # drift still blocks. Folded into this step (§26), not a new step.
       - name: Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)
         if: matrix.leg == 'unit-tests' && matrix.index == 0
+        env:
+          CLAUDE_LIVE_PREPARE_SCOPE: follow
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
+          PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
+          bash scripts/ci_prepare_template_live_copies.sh
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
             tests/test_claude_template_live_parity.py \
             tests/test_pr_merge_status_guard.py \
@@ -4903,14 +4920,20 @@ jobs:
             exit 1
           fi
 
+      # Issue #12640: never `fetch-depth: 0` here. It fetches every branch and
+      # tag (thousands of branches, among them the large ai-memory branch) and
+      # took 253-472 s per checkout. A depth above 0 fetches only the requested
+      # ref, and 1000000 is that ref's whole history (not shallow).
       - name: Checkout repository
         uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           # The dispatched commit, not the branch name: the branch may move
           # while this run is queued, and every job must test the same commit
           # (the one the promote cycle records as the smoke-tested revision).
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1000000
+          fetch-tags: true
 
       - name: Install gh call counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
@@ -5077,13 +5100,19 @@ jobs:
       group: stable-release-${{ github.repository }}
       cancel-in-progress: false
     steps:
+      # Issue #12640: never `fetch-depth: 0` here. It fetches every branch and
+      # tag (thousands of branches, among them the large ai-memory branch) and
+      # took 253-472 s per checkout. A depth above 0 fetches only the requested
+      # ref, and 1000000 is that ref's whole history (not shallow).
       - name: Checkout source branch
         uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           # The dispatched commit, not the branch name: the branch may move
           # while the test jobs run, and only the dispatched commit was tested.
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1000000
+          fetch-tags: true
           token: ${{ secrets.GH_PAT || github.token }}
 
       - name: Record the tested commit

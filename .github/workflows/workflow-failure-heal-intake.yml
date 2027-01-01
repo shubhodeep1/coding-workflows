@@ -156,6 +156,7 @@ jobs:
       # replacement must still pass `heal-scope verify`. 'false' turns off
       # recovery only.
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
+      WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: ${{ vars.WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED || 'true' }}
       # Re-issue lineage (Q147): a report whose heal issue the unblock judge
       # re-issued is recorded on the open re-issue. 'false' turns it off.
       HEAL_REISSUE_DEDUPE_ENABLED: ${{ vars.HEAL_REISSUE_DEDUPE_ENABLED || 'true' }}
@@ -171,6 +172,9 @@ jobs:
       # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
       # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
       HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
+      # Harness templates (#12802): a diagnosis_harness validation report's harness family adds
+      # that family's templates and the _shared ones to the frozen heal scope; 'false' turns it off.
+      HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED: ${{ vars.HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED || 'true' }}
       # Script closure (#12242): the failing step's scripts also bring the top-level scripts they
       # source, run or import (depth 3, trusted branches only); 'false' turns it off. The reserve
       # (0-20) caps step scripts plus closure paths ahead of the subject reserve.
@@ -623,6 +627,13 @@ jobs:
       GITHUB_REPOSITORY: ${{ github.repository }}
       WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
+      # Heal plan-hold rescope (P3, Refs #12667): 'false' stops listing held heal
+      # issues; the closure switch keeps render= the same as in recovery-scan.
+      HEAL_SCOPE_RESCOPE_ENABLED: ${{ vars.HEAL_SCOPE_RESCOPE_ENABLED || 'true' }}
+      WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED || 'true' }}
+      WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: ${{ vars.WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED || 'true' }}
+      # Same attempt cap as recovery-scan, so both jobs list the same candidates.
+      HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS: ${{ vars.HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS || '3' }}
       HEAL_INTAKE_QUEUE_ENABLED: ${{ vars.HEAL_INTAKE_QUEUE_ENABLED || 'true' }}
     steps:
       - name: Checkout repository
@@ -693,6 +704,10 @@ jobs:
       WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED || 'true' }}
       HEAL_INTAKE_SCOPE_GUARD_ENABLED: ${{ vars.HEAL_INTAKE_SCOPE_GUARD_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
+      WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: ${{ vars.WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED || 'true' }}
+      # Heal plan-hold rescope (P3, Refs #12667): re-issue a held heal whose wider
+      # scope now covers the held paths; 'false' turns only the rescope off.
+      HEAL_SCOPE_RESCOPE_ENABLED: ${{ vars.HEAL_SCOPE_RESCOPE_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_SCAN_MAX_PER_TICK: ${{ vars.HEAL_SCOPE_RECOVERY_SCAN_MAX_PER_TICK || '1' }}
       HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS: ${{ vars.HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS || '3' }}
       HEAL_REISSUE_DEDUPE_ENABLED: ${{ vars.HEAL_REISSUE_DEDUPE_ENABLED || 'true' }}
@@ -706,6 +721,9 @@ jobs:
       # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
       # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
       HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
+      # Harness templates (#12802): a diagnosis_harness validation report's harness family adds
+      # that family's templates and the _shared ones to the frozen heal scope; 'false' turns it off.
+      HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED: ${{ vars.HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED || 'true' }}
       # Script closure (#12242): the failing step's scripts also bring the top-level scripts they
       # source, run or import (depth 3, trusted branches only); 'false' turns it off. The reserve
       # (0-20) caps step scripts plus closure paths ahead of the subject reserve.

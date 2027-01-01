@@ -333,39 +333,143 @@ review_twin_withhold_unmirrored_one()
   echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=restore_failed path=$(printf '%q' "${withhold_path}")"
   return 1
 }
+review_twin_base="$(printf '%s' "${REVIEW_TWIN_PARITY_BASE_SHA:-}" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+if ! [[ "${review_twin_base}" =~ ^[0-9a-f]{40}$ ]]; then
+  review_twin_base=""
+  if [ -n "${GITHUB_BASE_REF:-}" ] && git check-ref-format --branch "${GITHUB_BASE_REF}" >/dev/null 2>&1; then
+    review_twin_base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}" 2>/dev/null || true)"
+    [[ "${review_twin_base}" =~ ^[0-9a-f]{40}$ ]] || review_twin_base=""
+  fi
+fi
+review_twin_head="$(git rev-parse --verify -q HEAD 2>/dev/null || true)"
+# Only the trusted support copy, never the PR worktree's scripts/.
+review_twin_helper=""
+for review_twin_candidate in "${_review_commit_script_dir}/sync_claude_live_copies.py" \
+  "${GITHUB_WORKSPACE:-}/.codex-workflow-src/scripts/sync_claude_live_copies.py"; do
+  if [[ "${review_twin_candidate}" == /* ]] && [ -f "${review_twin_candidate}" ] && [ ! -L "${review_twin_candidate}" ]; then
+    review_twin_helper="${review_twin_candidate}"
+    break
+  fi
+done
+review_twin_restore_failed=0
+# --- Claude live follow-after-merge (issue #12798) begin ---
+# `.md` files under `.claude/commands/` and `.claude/docs/` that are not in
+# .github/ai/claude_template_divergence.json follow their template after the
+# merge (sync-claude-live-copies.yml). Before the twin guard, the trusted
+# helper's `follow-normalize` keeps a follow-class edit on the template and
+# puts the live half back to its merge-base content (move, never drop), and
+# lists on stdout: `admit .claude/<rel>` (a divergent live edit, kept and
+# trailered so the pre-merge hold waits for a person), `mirror
+# workflow-templates/.claude/<rel>` (a guarded pair the editor edited alike:
+# the live half is rewritten by review_twin_mirror_one, trailer and hold stay)
+# and `restored .claude/<rel>` (a live copy put back that now differs from the
+# reviewed head, admitted without a trailer). Active only with
+# CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED (default true) where the pre-merge
+# hold covers this repository; a helper error logs `CLAUDE_LIVE_FOLLOW
+# phase=review outcome=error` and today's flow runs unchanged.
+review_follow_active="false"
+review_follow_ran="false"
+review_follow_admitted_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_live_admitted.txt"
+review_follow_restored_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_follow_restored.txt"
+review_follow_paths_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_follow_paths.txt"
+review_follow_allow_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_live_allow.txt"
+rm -f -- "${review_follow_admitted_file}" "${review_follow_restored_file}" "${review_follow_paths_file}" "${review_follow_allow_file}" 2>/dev/null || true
+review_follow_hold_repo="${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}"
+if ! review_twin_flag_off "${CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED:-true}" \
+  && ! review_twin_flag_off "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED:-true}" \
+  && [ -n "${GITHUB_REPOSITORY:-}" ] \
+  && { [ "${review_follow_hold_repo}" = "*" ] || [ "${review_follow_hold_repo,,}" = "${GITHUB_REPOSITORY,,}" ]; }; then
+  review_follow_active="true"
+fi
+# `review_follow_valid_rel <rel>`: 0 for a pair-relative path the helper may name.
+review_follow_valid_rel()
+{
+  [[ "$1" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || return 1
+  case "/$1/" in
+    */../*|*/./*|*//*) return 1 ;;
+  esac
+  return 0
+}
+if [ "${review_follow_active}" = "true" ]; then
+  if [ -z "${review_twin_base}" ] || ! [[ "${review_twin_head}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "CLAUDE_LIVE_FOLLOW phase=review outcome=skipped moved=0 restored=0 kept=0 reason=base_unavailable"
+  elif [ -z "${review_twin_helper}" ]; then
+    echo "CLAUDE_LIVE_FOLLOW phase=review outcome=skipped moved=0 restored=0 kept=0 reason=helper_absent"
+  else
+    review_follow_out_file="$(mktemp "${TMPDIR:-/tmp}/review-claude-follow.XXXXXX" 2>/dev/null || true)"
+    if [ -z "${review_follow_out_file}" ]; then
+      echo "CLAUDE_LIVE_FOLLOW phase=review outcome=error moved=0 restored=0 kept=0 reason=tmpfile_error"
+    elif PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 -I -B "${review_twin_helper}" --root "$(pwd -P)" follow-normalize \
+      --phase review --base "${review_twin_base}" --reviewed-head "${review_twin_head}" \
+      --head-ref "${HEAD_REF:-${PR_HEAD_REF:-${GITHUB_HEAD_REF:-}}}" --head-repo "${PR_HEAD_REPO:-}" \
+      --repository "${GITHUB_REPOSITORY}" --paths-out "${review_follow_paths_file}" > "${review_follow_out_file}"; then
+      review_follow_ran="true"
+      : > "${review_follow_admitted_file}" 2>/dev/null || true
+      : > "${review_follow_restored_file}" 2>/dev/null || true
+      while IFS=' ' read -r review_follow_action review_follow_path; do
+        [ -n "${review_follow_action}" ] || continue
+        case "${review_follow_action}:${review_follow_path}" in
+          admit:.claude/*|restored:.claude/*)
+            if ! review_follow_valid_rel "${review_follow_path#.claude/}"; then
+              echo "CLAUDE_LIVE_FOLLOW phase=review action=invalid_path path=$(printf '%q' "${review_follow_path}")"
+              continue
+            fi
+            if [ "${review_follow_action}" = "admit" ]; then
+              printf '%s\n' "${review_follow_path}" >> "${review_follow_admitted_file}"
+            else
+              printf '%s\n' "${review_follow_path}" >> "${review_follow_restored_file}"
+            fi
+            ;;
+          mirror:workflow-templates/.claude/*)
+            review_follow_rel="${review_follow_path#workflow-templates/.claude/}"
+            if ! review_follow_valid_rel "${review_follow_rel}"; then
+              echo "CLAUDE_LIVE_FOLLOW phase=review action=invalid_path path=$(printf '%q' "${review_follow_path}")"
+              continue
+            fi
+            # Mirroring writes a live copy, so only where the pre-merge hold
+            # covers it (review_twin_mirror_active); otherwise today's rule.
+            [ "${review_twin_mirror_active}" = "true" ] || continue
+            if GIT_LITERAL_PATHSPECS=1 git restore --source=HEAD --staged --worktree -- ".claude/${review_follow_rel}" >/dev/null 2>&1 \
+              && review_twin_mirror_one "${review_follow_path}"; then
+              printf '%s\n' ".claude/${review_follow_rel}" >> "${review_twin_mirrored_file}"
+              REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=$((REVIEW_CLAUDE_TWIN_MIRRORED_COUNT + 1))
+              echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=mirrored_path path=.claude/${review_follow_rel} source=guarded_alike"
+            fi
+            ;;
+          *)
+            echo "CLAUDE_LIVE_FOLLOW phase=review action=invalid_line action_token=$(printf '%q' "${review_follow_action}")"
+            ;;
+        esac
+      done < "${review_follow_out_file}"
+      if [ -f "${review_follow_paths_file}" ] && [ ! -L "${review_follow_paths_file}" ] && [ -n "${GITHUB_ENV:-}" ]; then
+        echo "REVIEW_CLAUDE_FOLLOW_PATHS_FILE=${review_follow_paths_file}" >> "$GITHUB_ENV"
+      fi
+    else
+      echo "CLAUDE_LIVE_FOLLOW phase=review outcome=error moved=0 restored=0 kept=0 reason=helper_error"
+    fi
+    [ -z "${review_follow_out_file}" ] || rm -f "${review_follow_out_file}"
+  fi
+fi
+review_follow_skip_args=()
+if [ "${review_follow_ran}" = "true" ]; then
+  review_follow_skip_args=(--skip-follow-class)
+fi
+# --- Claude live follow-after-merge (issue #12798) end ---
 if [ "${review_twin_switch,,}" = "false" ]; then
   review_twin_reason="switch_off"
 else
-  review_twin_base="$(printf '%s' "${REVIEW_TWIN_PARITY_BASE_SHA:-}" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
-  if ! [[ "${review_twin_base}" =~ ^[0-9a-f]{40}$ ]]; then
-    review_twin_base=""
-    if [ -n "${GITHUB_BASE_REF:-}" ] && git check-ref-format --branch "${GITHUB_BASE_REF}" >/dev/null 2>&1; then
-      review_twin_base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}" 2>/dev/null || true)"
-      [[ "${review_twin_base}" =~ ^[0-9a-f]{40}$ ]] || review_twin_base=""
-    fi
-  fi
-  review_twin_head="$(git rev-parse --verify -q HEAD 2>/dev/null || true)"
-  # Only the trusted support copy, never the PR worktree's scripts/.
-  review_twin_helper=""
-  for review_twin_candidate in "${_review_commit_script_dir}/sync_claude_live_copies.py" \
-    "${GITHUB_WORKSPACE:-}/.codex-workflow-src/scripts/sync_claude_live_copies.py"; do
-    if [[ "${review_twin_candidate}" == /* ]] && [ -f "${review_twin_candidate}" ] && [ ! -L "${review_twin_candidate}" ]; then
-      review_twin_helper="${review_twin_candidate}"
-      break
-    fi
-  done
   if [ -z "${review_twin_base}" ] || ! [[ "${review_twin_head}" =~ ^[0-9a-f]{40}$ ]]; then
     review_twin_reason="base_unavailable"
   elif [ -z "${review_twin_helper}" ]; then
     review_twin_reason="helper_absent"
   else
     review_twin_out_file="$(mktemp "${TMPDIR:-/tmp}/review-claude-twin.XXXXXX" 2>/dev/null || true)"
-    review_twin_restore_failed=0
+    review_twin_restore_failed="${review_twin_restore_failed:-0}"
     if [ -z "${review_twin_out_file}" ]; then
       review_twin_outcome="error"
       review_twin_reason="tmpfile_error"
     elif PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 -I -B "${review_twin_helper}" --root "$(pwd -P)" review-guard \
-      --reviewed-head "${review_twin_head}" --base "${review_twin_base}" > "${review_twin_out_file}"; then
+      --reviewed-head "${review_twin_head}" --base "${review_twin_base}" ${review_follow_skip_args[@]+"${review_follow_skip_args[@]}"} > "${review_twin_out_file}"; then
       review_twin_outcome="clean"
       # review_twin_reason is sticky on purpose: the final line reports any
       # per-path problem even when other paths were withheld.
@@ -435,7 +539,7 @@ else
       review_twin_impl_reason="none"
       review_twin_impl_listed=0
       review_twin_impl_mirrored=0
-      review_twin_impl_args=(--reviewed-head "${review_twin_head}" --base "${review_twin_base}")
+      review_twin_impl_args=(--reviewed-head "${review_twin_head}" --base "${review_twin_base}" ${review_follow_skip_args[@]+"${review_follow_skip_args[@]}"})
       if [ -n "${GITHUB_BASE_REF:-}" ] && git check-ref-format --branch "${GITHUB_BASE_REF}" >/dev/null 2>&1; then
         review_twin_base_tip="$(git rev-parse --verify -q "origin/${GITHUB_BASE_REF}^{commit}" 2>/dev/null || true)"
         if [[ "${review_twin_base_tip}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -544,6 +648,14 @@ if [ "${review_twin_mirror_active}" = "true" ]; then
     if [ -f "${review_twin_mirrored_file}" ] && grep -Fxq -- "${review_twin_live_path}" "${review_twin_mirrored_file}"; then
       continue
     fi
+    # Issue #12798: admitted divergent live edits and follow-restored live
+    # copies are deliberate; the write-guard allow list below admits them.
+    if [ "${review_follow_ran}" = "true" ] && {
+      { [ -f "${review_follow_admitted_file}" ] && grep -Fxq -- "${review_twin_live_path}" "${review_follow_admitted_file}"; } \
+        || { [ -f "${review_follow_restored_file}" ] && grep -Fxq -- "${review_twin_live_path}" "${review_follow_restored_file}"; }
+    }; then
+      continue
+    fi
     review_twin_unmirrored_rc=0
     review_twin_withhold_unmirrored_one "${review_twin_live_path}" || review_twin_unmirrored_rc=$?
     [ "${review_twin_unmirrored_rc}" -eq 0 ] || continue
@@ -581,7 +693,16 @@ echo "REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT}" >>
 # below admits no `.claude/` path but the mirrored ones (an empty list admits
 # none). Elsewhere the write guard behaves as before.
 if [ "${review_twin_mirror_active}" = "true" ]; then
-  if [ -f "${review_twin_mirrored_file}" ] || : > "${review_twin_mirrored_file}" 2>/dev/null; then
+  if [ "${review_follow_ran}" = "true" ]; then
+    # Issue #12798: mirrored, admitted and follow-restored live paths.
+    if cat -- "${review_twin_mirrored_file}" "${review_follow_admitted_file}" "${review_follow_restored_file}" 2>/dev/null \
+      | sed '/^$/d' | sort -u > "${review_follow_allow_file}" 2>/dev/null \
+      || [ -f "${review_follow_allow_file}" ]; then
+      review_twin_live_allow_file="${review_follow_allow_file}"
+    else
+      review_twin_live_allow_file="${review_follow_allow_file}.unavailable"
+    fi
+  elif [ -f "${review_twin_mirrored_file}" ] || : > "${review_twin_mirrored_file}" 2>/dev/null; then
     review_twin_live_allow_file="${review_twin_mirrored_file}"
   else
     # Unwritable runtime dir: a path the guard cannot read blocks every
@@ -930,6 +1051,13 @@ if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ]; then
       printf '%s\n' "${review_twin_touched_live}" "workflow-templates/${review_twin_touched_live}" >> "${CODEX_TOUCHED_FILE}"
     done < "${review_twin_mirrored_file}"
   fi
+  # Issue #12798: follow-normalize wrote or admitted these live copies.
+  if [ "${review_follow_ran}" = "true" ]; then
+    for review_follow_touched_list in "${review_follow_admitted_file}" "${review_follow_restored_file}"; do
+      [ -f "${review_follow_touched_list}" ] || continue
+      sed '/^$/d' "${review_follow_touched_list}" >> "${CODEX_TOUCHED_FILE}" || true
+    done
+  fi
   sort -u -o "${CODEX_TOUCHED_FILE}" "${CODEX_TOUCHED_FILE}"
   touched_count="$(wc -l < "${CODEX_TOUCHED_FILE}" | tr -d '[:space:]')"
   echo "Editor-touched files (${touched_count}):"
@@ -1171,14 +1299,23 @@ PY
   # mirrored live copy staged in this commit; the `.claude` live-copy
   # pre-merge hold reads them and waits for a person to release the head.
   review_twin_trailers=""
+  # Issue #12798: admitted divergent live edits get the same trailer (the
+  # pre-merge hold waits for a person); follow-restored paths get none.
+  review_twin_trailer_sources=()
   if [ "${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT:-0}" -gt 0 ] && [ -f "${review_twin_mirrored_file}" ]; then
+    review_twin_trailer_sources+=("${review_twin_mirrored_file}")
+  fi
+  if [ "${review_follow_ran:-false}" = "true" ] && [ -s "${review_follow_admitted_file}" ]; then
+    review_twin_trailer_sources+=("${review_follow_admitted_file}")
+  fi
+  if [ "${#review_twin_trailer_sources[@]}" -gt 0 ]; then
     review_twin_staged_now="$(git diff --cached --name-only 2>/dev/null || true)"
     while IFS= read -r review_twin_trailer_path; do
       [ -n "${review_twin_trailer_path}" ] || continue
       if grep -Fxq -- "${review_twin_trailer_path}" <<< "${review_twin_staged_now}"; then
         review_twin_trailers+="AI-Claude-Live-Mirror: ${review_twin_trailer_path}"$'\n'
       fi
-    done < "${review_twin_mirrored_file}"
+    done < <(cat -- "${review_twin_trailer_sources[@]}" | awk 'NF && !seen[$0]++')
   fi
   if [ -n "${review_twin_trailers}" ]; then
     git commit -m "[ai-autofix] apply PR fixes" -m "${review_twin_trailers%$'\n'}"

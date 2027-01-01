@@ -44,6 +44,7 @@ EXPECTED_NOT_INITIALIZED_OUTPUTS = {
 	"harness_stage": "",
 	"harness_reason": "",
 	"harness_fp": "",
+	"harness_family": "",
 	"harness_signature_b64": "",
 }
 

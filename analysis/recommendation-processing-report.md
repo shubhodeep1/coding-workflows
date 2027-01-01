@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (155)
+## Processed source docs (156)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -160,6 +160,9 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-28.md`
 - `analysis/workflow-optimization-2026-12-29.md`
 - `analysis/workflow-optimization-2026-12-30.md`
+- `analysis/workflow-optimization-2026-12-31.md`
+- `analysis/workflow-optimization-2026-12-31-2.md`
+- `analysis/workflow-optimization-2026-12-22-2.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2704,3 +2707,78 @@ Source commit: `05347d63c57058c2383d18d53ae7ecfba1c91d6a`
 | No-change sections (pre-push gate timing, Semble/Serena, AI Memory Health, GH API Call Audit, Prompt Cache, Orchestrator Health, Pipeline Flow, Per-Repo restatements, Reviewer Findings, data gaps) | rejected | The doc proposes no change. |
 | Doc-dropped "already fixed on this ref" (poller fetch hang via the issue 12514 per-attempt limits; zombie queued-run guard; `consolidator_missing` detail already printed as `warnings=` in `scripts/review_findings_record.py`) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (fun-token dependency audit gate; CI runner queue and re-sharding; Semble bootstrap and index cache; memory push contention; poller `process_tracking` calls; skipped-run fan-out; prompt-cache layout) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-31.md`
+Source doc: `analysis/workflow-optimization-2026-12-31.md`
+Processed: 2026-12-31
+Source commit: `73d3b40b3332d42dd2df10039514d6496bc662d5`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Reliability 1 (follower state_unavailable detail=, state_bytes=, stage=) | applied | The `state_unavailable` skip lines in `scripts/promote_candidate_follow.sh` now carry a sub-reason. Changelog `changelog.d/wfopt-2026-12-31-follower-state-detail.md`, fragment `agents.d/wfopt-2026-12-31-follower-state-detail.md`. Merged as PR 12718 (issue 12691). |
+| Speed 1 (pre-push gate `elapsed_secs`) and CONSIST-004 (no made-up `repair_secs`) | already-implemented | The final review and implement gate lines end with `elapsed_secs= run1_secs= repair_secs= run2_secs= timeout_secs=`, where `repair_secs` is measured (PR 12723, issue 12711), and `scripts/collect_workflow_logs.py` collects them as `prepush_elapsed_secs` and the other `prepush_*` fields (PR 12732, issue 12731). PR 12714 (issue 12692) added an elapsed-only line and a second collector parser. They were dropped when this branch merged with main, which kept the five-key line and the existing parser, so there is no separate changelog or agents fragment. |
+| SEC-001 (`persist-credentials: false` on GH_PAT `.codex-workflow-src` checkouts, plus the contract test) | applied | Batch A merged as PR 12717 (issue 12693, changelog `changelog.d/wfopt-2026-12-31-sec001-checkouts-a.md`). Batch C merged as PR 12715 (issue 12695, changelog `changelog.d/wfopt-2026-12-31-sec001-checkouts-c.md`). Batch D merged as PR 12733 (issue 12729, changelog `changelog.d/wfopt-2026-12-31-sec001-checkouts-d.md`). The repo-wide guard `tests/test_workflow_checkout_token_persistence.py`, which has an empty allowlist, merged as PR 12738 (issue 12737, changelog `changelog.d/wfopt-2026-12-31-checkout-token-persistence-test.md`) under the name `tests/test_workflow_checkout_credentials.py`; both files were then renamed because the review sandbox hides every path containing `credential` (issue 12741). Batch B (issue 12694) closed without merging: every GH_PAT `.codex-workflow-src` checkout in its seven workflows already had `persist-credentials: false` on the default branch, so it had nothing to change. No agents fragment. |
+| BUG-001 and SHELL-001 | applied | The open-PR listing in `.github/workflows/review_autofix_sweep.yml` goes through the idempotent retry helper, and the `grep -qF` call now has `--`. Changelog `changelog.d/wfopt-2026-12-31-sweep-pr-listing-retry.md`; no agents fragment. Merged as PR 12719 (issue 12696). |
+| REUSE-001 | applied | `tools/runner_scaler/env_gap_check.py` seeds `run_jobs_cache` from `recent_droplet_jobs`. Changelog `changelog.d/wfopt-2026-12-31-env-gap-run-jobs-cache.md`; no agents fragment. Merged as PR 12712 (issue 12697). |
+| CONSIST-001 | applied | `prompts/mode-workflow-audit.txt` now states the 512,000-byte limit with the 480,000-byte guard, and its stale anchors are updated. Changelog `changelog.d/wfopt-2026-12-31-workflow-audit-prompt-limits.md`; no agents fragment. Merged as PR 12713 (issue 12698). |
+| CONSIST-002 | applied | No code change: Reliability 3 is recorded as rejected below. |
+| Reliability 2 (collector `clone_detail`) | already-implemented | `scripts/collect_workflow_logs.py` keeps `clone_detail` and lists `fail_open_clone_details` in `AI_MEMORY_SUMMARY_MAP_KEYS` (PR 12632, issue 12631). |
+| EXPR-001 (plan.yml "Resolve integration ref" expressions) | already-implemented | That step reads `GITHUB_REPOSITORY` / `GITHUB_SHA` (PR 12615, issue 12593). |
+| Doc-dropped "already fixed on this ref" (Semble contract-test/runtime split; parallel orchestrate-poll CI job; reviewer memory_limit attribution, PR 11945) | already-implemented | Already on the ref, per the doc's own notes. |
+| Speed 2 (Solana config tests before anchor build) | rejected | The workflow is owned by the fun-token-multi-chain consumer and is not in this repo or workflow-templates/. |
+| Reliability 3 (`ZOMBIE_RUN_REAPER_ENABLED=true`) | rejected | CLAUDE.md says the variable stays off and only GitHub Support can remove wedged runs (CONSIST-002). |
+| Orchestrator Health, tele-funtoken `AI_PIPELINE_APPROVAL_SECRET` | rejected | It is consumer secret configuration; `workflow-templates/ai-plan.yml` already warns about it. |
+| GH API 1 (`POLL_TRACKING_GH_CALLS`) | rejected | The doc marks it unverified; `scripts/orchestrate_poll_process.sh` was not readable in the decomposer checkout; and poller `process_tracking` calls were previously decided (2026-12-30 entry). |
+| SEC-002 (workflow_integrity.yml extraheader) | rejected | Consistent with the 2026-12-30 SEC-001 verdict. The runner masks base64 forms of secrets, and the header is visible only to the same job, which runs trusted steps; the persisted copy lives in a RUNNER_TEMP clone. |
+| BUG-002 (E2E silence check also requires a label) | rejected | The orchestrator smoke tracking fixture is not shown to carry `e2e-smoke-test`, which `scripts/label_helpers.sh` defines as a PR label. Requiring it would unsilence gate smoke runs or need tracking-issue creation changes; the doc marks it NEEDS VERIFICATION. |
+| API-001 and API-002 | rejected | NEEDS_VERIFICATION, and they use the job token, not the shared PAT. |
+| API-003 | rejected | RISKY_SKIP: `tests/test_auto_release_stable.py` pins the per-kind log line. |
+| DUP-001 and DUP-002 | rejected | Refactors with no defect (CLAUDE.md minimal change set). |
+| EXPR-002 and EXPR-003 | rejected | Ample headroom under the 18,000-character guard, which CI enforces; the values are trusted step outputs. |
+| CONSIST-003 (install-codex pin at workflow-log-analysis.yml:627) | rejected | Whether the two SHAs differ in content is unverified, so the repin direction is unknown. |
+| CONSIST-005 (`SWEEP_MAX_DISPATCH_PER_TICK`) | rejected | Typical N is unverified, a cap would defer reviews (delivery speed), and active-run dedupe and round caps already bound repeats. |
+| DEBT-001 | rejected | Speculative: every target is small today, and whether the limit applies to composite actions and `if:` expressions is unverified. |
+| DEBT-002 | rejected | The cause of the missing script is unknown, and the fix only adds a log line and a new prefix without restoring audit coverage. |
+| MERGE-001 | rejected | NEEDS_VERIFICATION, a near-zero saving on idle ticks, and it would couple independent fail-open paths. |
+| MERGE-002 and REUSE-005 | rejected | RISKY_SKIP per the doc. |
+| REUSE-002, REUSE-003 and REUSE-004 | rejected | NEEDS_VERIFICATION: a test-pinned provenance guard, a paginated base64 round trip, and a write in between plus a different token. |
+| No-change sections (Cost, Prompt Cache, AI Memory Health restatement, Pipeline Flow, Per-Repo restatements, Reviewer Findings, data gaps, DEAD-API none) | rejected | The doc proposes no change. |
+| Doc-dropped "previously decided" (CI queue and re-sharding; Semble bootstrap/index cache; poller `SEMBLE_AVAILABLE=false`; prompt-cache layout; fun-token dependency audit gate; consumer lint repo-tests step; skipped-run fan-out; promote-candidate unfreeze) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-31-2.md`
+Source doc: `analysis/workflow-optimization-2026-12-31-2.md`
+Processed: 2026-12-31
+Source commit: `8ac36aedd939ccf58080c3e6e7f17b911fb35423`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Reliability 1 (`stage=` on the Semble lazy-bootstrap `SEMBLE_BOOTSTRAP ... state=failed` and `SEMBLE_FALLBACK ... reason=lazy-bootstrap-failed` lines) | applied | `semble_ensure_ready` in `scripts/semble_helpers.sh` sets a fixed `fail_stage` token at each exit and appends `stage=`. Changelog `changelog.d/wfopt-2026-12-31-2-semble-bootstrap-stage.md`; no agents fragment. Merged as PR 12720 (issue 12710). |
+| Reliability 1 (`semble_bootstrap_failed_stages` aggregate) | applied | Per-run `{stage: count}` map in `scripts/cost_audit.py`, re-sanitized from cached rows by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-31-2-semble-bootstrap-stage.md`; no agents fragment. Merged as PR 12720 (issue 12710). |
+| Speed 1 (`elapsed_secs`/`run1_secs`/`repair_secs`/`run2_secs`/`timeout_secs` on the final pre-push gate line) | applied | Keys appended to the final line of `scripts/review_autofix_step_prepush_test_gate.sh` and `scripts/implement_step_prepush_test_gate.sh`. Changelog `changelog.d/wfopt-2026-12-31-2-prepush-gate-timing.md`, fragment `agents.d/wfopt-2026-12-31-2-prepush-gate-timing.md`. Merged as PR 12723 (issue 12711). |
+| Speed 1 (collector parsing of `prepush_*_secs`) | applied | `PREPUSH_GATE_TIMING_INT_FIELDS` (`prepush_elapsed_secs`, `prepush_run1_secs`, `prepush_repair_secs`, `prepush_run2_secs`, `prepush_timeout_secs`) plus `prepush_hit_timeout` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-31-2-collector-prepush-timing.md`; no agents fragment. Merged as PR 12732 (issue 12731). |
+| Reliability 2 observations (fun-token-multi-chain "Enforce dependency audit gate"; tele-funtoken "Run the repo tests" cancellations; validate `Path Validation Error` cache warning) | rejected | The first two are consumer-owned. The third is a collection gap: the doc proposes no change and there are no step logs to find which `actions/cache` step caused it. |
+| Reliability 3 (set `ZOMBIE_RUN_REAPER_ENABLED=true`) | rejected | An operator repository-variable change, not an in-repo code change. Changing the `false` default in `scripts/review_autofix_sweep_reaper.sh` would turn on run cancellation for every consumer without opt-in. The zombie guard is already implemented (2026-12-30 row above). |
+| Speed "Dropped" items (hosted-runner and CI queue waits; CI shard length) | rejected | Decided earlier, as the doc records. |
+| Cost Optimizations | rejected | The doc proposes no change. |
+| No-change sections (Executive Summary restatements, AI Memory Health, GH API Call Audit, Prompt Cache & Memory System, Orchestrator Health indicators, Pipeline Flow restatements, Per-Repo restatements, Metrics Appendix, Reviewer Findings, data gaps) | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed on this ref" (closed-PR review exit, PR 12522; Semble contract-test/runtime fallback split) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (dependency audit gate; CI/hosted-runner queue and re-sharding; Semble bootstrap time and index cache; clarify/orchestrate prompt-cache layout; `process_tracking`; skipped-run fan-out; memory push contention; `promote-cycle-frozen` 404; auto-heal reconcile starvation; promote/stable lag) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-22-2.md`
+Source doc: `analysis/workflow-optimization-2026-12-22-2.md`
+Processed: 2027-01-01
+Source commit: `a008b3a5d9c87e7e2395f06dbff3e9a32cc58e17`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| O1 (`tracking_issues=` on the follower `cycle_ambiguous` skip line) | applied | `FOLLOW_CYCLE_MATCHED_ISSUES` in `scripts/promote_candidate_follow.sh`, printed as `tracking_issues=` on the `follow_crash_skip cycle_ambiguous` line. Changelog `changelog.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md`, fragment `agents.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md`. Merged as PR 12795 (issue 12787). |
+| M1 (`records_considered` / `no_eligible_records` in the run-row `ai_memory` summary) | applied | `retrieve_records_considered_sum` and `retrieve_miss_no_eligible` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-22-2-memory-retrieve-considered.md`; no agents fragment. Merged as PR 12790 (issue 12788). |
+| C1 (`warnings=` on the `consolidator_missing` reviewer line) | already-implemented | The `REVIEW_FINDINGS_RECORD:` outcome line in `scripts/review_findings_record.py` (around line 843) already prints `warnings=`. Same verdict as the 12-27 P1 row. |
+| C2 (heal-intake prompt size line) | already-implemented | `prompt_bytes=` (from `heal_prompt_bytes`) is logged in `scripts/workflow_failure_heal_intake.sh`. Applied as the 12-22 C1 row (PR 11749). |
+| R1 (implement terminal reason line) | already-implemented | `IMPLEMENT_RUN_RESULT outcome= stage= reason=` in `scripts/implement_step_run_codex_implementation.sh` (#12069). It gives a fixed reason token for each failure site, for example request_user_input, blocked, prompt_too_long, prompt_too_long_resumed, empty_output_streak, all_accounts_crashed and diagnosed_failure. |
+| R2 (per-check tg pool verify reason tokens) | already-implemented | Done as 12-21 R1 (PR 11694) and 12-22 R3 (PR 11777). |
+| R3 (`semble_fallback_reasons` in run `cost_telemetry`) | already-implemented | `build_run_cost_telemetry` in `scripts/cost_audit.py` adds sanitized `semble_fallback_reasons` and `semble_fallback_causes`. |
+| G1 (sweep step ids) | already-implemented | `.github/workflows/review_autofix_sweep.yml` has the ids `sweep_enumerate`, `sweep_nonretryable_backfill`, `sweep_ci_cancelled_rerun`, `sweep_final_ci` and `sweep_security_holds`. |
+| Doc-dropped "already fixed on this ref" (tg stable-tag peel #11620; validate 150-minute step deadline #11536) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (Semble index cache restore; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, as the doc itself records. |
+| Observations (CI runner saturation; run-volume noise from skipped runs) | rejected | The doc proposes no concrete in-repo change and states that no code was checked. |

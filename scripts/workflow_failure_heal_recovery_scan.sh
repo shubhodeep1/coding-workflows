@@ -25,6 +25,18 @@
 # Only autofix_failure heal issues are rebuilt (the #7082 shape); other kinds
 # log reason=kind_unsupported and still need a fresh verified report.
 #
+# Heal plan-hold rescope (P3, Refs #12667), after the recovery candidates and
+# sharing their per-tick cap: an open, pipeline-authored heal issue WITH a
+# verified scope marker whose newest plan was held by the plan gate
+# (`ai:automation-path-plan-hold:v1 ... reason=heal_scope_plan_out_of_scope
+# source=plan`) is rebuilt from its source run (`heal-scope-recovery rescope`,
+# the run read through the API) and replayed through the intake with origin
+# `rescope_scan`, the held paths first in the re-rendered scope. The intake
+# files a replacement only when every held path is in it, and otherwise posts
+# `outcome=needs_human`. Each attempt leaves one
+# `<!-- ai:heal-rescope:v1 outcome=<o> reason=<r> denied=<h> render=<n> run=<id> -->`
+# marker; `heal-scope rescope-candidates` decides which issues are listed.
+#
 # Usage: workflow_failure_heal_recovery_scan.sh [--list-only]
 #   --list-only  write `count=<n>` (candidates) to GITHUB_OUTPUT and stop.
 #
@@ -34,7 +46,12 @@
 #   WORKFLOW_HEAL_ENABLED                  "false" skips (default true)
 #   HEAL_SCOPE_RECOVERY_ENABLED            unset, empty or "true" (any letter case) runs;
 #                                          "false" skips; any other value skips with a warning
-#   HEAL_SCOPE_RECOVERY_SCAN_MAX_PER_TICK  issues processed per run (default 1, clamped 1-2)
+#   HEAL_SCOPE_RESCOPE_ENABLED             unset, empty or "true" (any letter case) also runs the
+#                                          plan-hold rescope; "false" turns only the rescope off;
+#                                          any other value turns it off with a warning. Needs
+#                                          HEAL_SCOPE_RECOVERY_ENABLED on (P3, Refs #12667)
+#   HEAL_SCOPE_RECOVERY_SCAN_MAX_PER_TICK  issues processed per run (default 1, clamped 1-2;
+#                                          recovery and rescope candidates share it)
 #   HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS  failed attempts before an issue is left alone
 #                                          (default 3)
 #   HEAL_SCOPE_RECOVERY_SCAN_INTAKE_SCRIPT intake to run (default scripts/workflow_failure_heal_intake.sh)
@@ -49,6 +66,11 @@
 # comment read, plus the intake's normal reads. REST has no lastEditedAt,
 # which the reconstruct step needs, so the issue reads are GraphQL. Every read failure skips (fail closed, nothing
 # filed); the next hourly run retries.
+# The rescope candidates come from the same list pages (comment createdAt /
+# databaseId and the last 20 cross-reference events are part of that query, so
+# listing them costs no extra call). Per examined rescope candidate: one
+# GraphQL issue read (with its edit history), one run GET, plus the intake's
+# own reads; a failed attempt adds one comment POST.
 
 set -euo pipefail
 
@@ -128,6 +150,17 @@ case "${HEAL_SCOPE_RECOVERY_ENABLED-}" in
 		exit 0
 		;;
 esac
+# Heal plan-hold rescope (P3): runs only with recovery on (the gate above).
+RESCOPE_ON=true
+case "${HEAL_SCOPE_RESCOPE_ENABLED-}" in
+	''|[Tt][Rr][Uu][Ee]) ;;
+	[Ff][Aa][Ll][Ss][Ee]) RESCOPE_ON=false ;;
+	*)
+		# The value is never echoed.
+		RESCOPE_ON=false
+		echo "::warning::WORKFLOW_HEAL heal_rescope outcome=skip reason=invalid_switch" >&2
+		;;
+esac
 if [ "${GITHUB_EVENT_NAME:-}" != "schedule" ]; then
 	log "heal_scope_recovery outcome=skip reason=not_scheduled stage=scan"
 	_write_count 0
@@ -159,7 +192,7 @@ NODES_FILE="${RUNTIME_DIR}/recovery_scan_nodes.json"
 # below still decides.
 LIST_MAX_PAGES=4
 # shellcheck disable=SC2016  # GraphQL variables, not shell expansions.
-LIST_QUERY='query($owner:String!,$name:String!,$login:String!,$after:String){repository(owner:$owner,name:$name){issues(first:50,after:$after,states:OPEN,labels:["ai:workflow-heal"],filterBy:{createdBy:$login},orderBy:{field:CREATED_AT,direction:ASC}){pageInfo{hasNextPage endCursor} nodes{number title body lastEditedAt url author{login} comments(last:30){nodes{body author{login}}}}}}}'
+LIST_QUERY='query($owner:String!,$name:String!,$login:String!,$after:String){repository(owner:$owner,name:$name){issues(first:50,after:$after,states:OPEN,labels:["ai:workflow-heal"],filterBy:{createdBy:$login},orderBy:{field:CREATED_AT,direction:ASC}){pageInfo{hasNextPage endCursor} nodes{number title body lastEditedAt url author{login} comments(last:30){nodes{body author{login} createdAt databaseId}} timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:20){totalCount nodes{... on CrossReferencedEvent{source{... on PullRequest{state}}}}}}}}}'
 printf '[]' > "${NODES_FILE}"
 LIST_CURSOR=""
 LIST_PAGE=0
@@ -192,7 +225,21 @@ jq --arg login "${LOGIN}" --argjson max "${MAX_ATTEMPTS}" '[.[]
 	| {number, title: (.title // ""), body: (.body // ""), author: (.author.login // ""), last_edited_at: .lastEditedAt, html_url: (.url // "")}]' \
 	"${NODES_FILE}" > "${CANDIDATES_FILE}"
 COUNT="$(jq 'length' "${CANDIDATES_FILE}")"
-log "heal_scope_recovery outcome=scan reason=listed count=${COUNT}"
+# Plan-hold rescope candidates (P3): pure over the same nodes, no API call; any
+# helper error lists none.
+RESCOPE_FILE="${RUNTIME_DIR}/recovery_scan_rescope.jsonl"
+RESCOPE_COUNT=0
+: > "${RESCOPE_FILE}"
+if [ "${RESCOPE_ON}" = "true" ]; then
+	python3 -I -B "${HEAL_PY}" heal-scope rescope-candidates --nodes "${NODES_FILE}" --login "${LOGIN}" \
+		--max-attempts "${MAX_ATTEMPTS}" > "${RESCOPE_FILE}" 2>/dev/null || : > "${RESCOPE_FILE}"
+	RESCOPE_COUNT="$(grep -c . "${RESCOPE_FILE}" 2>/dev/null || true)"
+	[[ "${RESCOPE_COUNT}" =~ ^[0-9]+$ ]] || RESCOPE_COUNT=0
+	COUNT=$((COUNT + RESCOPE_COUNT))
+	log "heal_scope_recovery outcome=scan reason=listed count=${COUNT} rescope=${RESCOPE_COUNT}"
+else
+	log "heal_scope_recovery outcome=scan reason=listed count=${COUNT}"
+fi
 if [ "${LIST_ONLY}" = "true" ] && [ "${COUNT}" -gt 0 ]; then
 	# With HEAL_INTAKE_QUEUE_ENABLED=false the recovery-scan job joins the
 	# shared intake concurrency group, and a newly queued member replaces the
@@ -428,6 +475,178 @@ while IFS= read -r -u 3 candidate; do
 	fi
 	_post_attempt_marker "${NUMBER}" "${REASON}" "${ATTEMPTS}"
 done 3< <(jq -c '.[]' "${CANDIDATES_FILE}")
+
+# --- Plan-hold rescope candidates (P3, Refs #12667) ------------------------------
+# shellcheck disable=SC2016  # GraphQL variables, not shell expansions.
+RESCOPE_ISSUE_QUERY='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){state body lastEditedAt author{login} labels(first:100){nodes{name}} userContentEdits(first:100){totalCount pageInfo{hasNextPage} nodes{editor{login} deletedAt diff}}}}}'
+
+_rescope_permanent_reason()
+{
+	# heal_scope_rescope_check's deterministic reasons (an edited or bad scope,
+	# a foreign author, an invalid issue) never clear on a later tick, so they
+	# record an attempt and the attempt cap retires the issue.
+	case "$1" in
+		scope_*|untrusted_issue_author|issue_invalid) return 0 ;;
+	esac
+	python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import workflow_failure_heal as h; sys.exit(0 if sys.argv[2] in h.HEAL_SCOPE_RECOVERY_SCAN_PERMANENT_REASONS else 1)' \
+		"$(dirname "${HEAL_PY}")" "$1" 2>/dev/null
+}
+
+# One `outcome=failed` rescope marker per failed attempt; the candidate list
+# stops at HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS of them (same denied= and render=).
+_post_rescope_failed_marker()
+{
+	local number="$1" reason="$2" paths_file="$3" marker body_file
+	reason="$(printf '%s' "${reason}" | tr -cd 'a-z0-9_' | head -c 60)"
+	[[ "${reason}" =~ ^[a-z] ]] || reason="intake_failed"
+	marker="$(python3 -I -B "${HEAL_PY}" heal-scope-rescope marker --outcome failed --reason "${reason}" --paths-file "${paths_file}" --run-id "${RUN_ID}" 2>/dev/null || true)"
+	if [ -z "${marker}" ]; then
+		log "heal_rescope issue=${number} outcome=failed reason=${reason} marker=unavailable"
+		return 0
+	fi
+	body_file="${RUNTIME_DIR}/rescope_marker_${number}.md"
+	{
+		echo "The heal rescope scan could not re-issue this held heal issue with a wider scope (reason \`${reason}\`). It retries up to ${MAX_ATTEMPTS} times for the same held paths and scope version."
+		echo
+		echo "Scan run: ${RUN_URL}"
+		echo
+		echo "${marker}"
+	} > "${body_file}"
+	if gh_retry gh api "repos/${SELF_REPO}/issues/${number}/comments" -F body=@"${body_file}" >/dev/null 2>&1; then
+		log "heal_rescope issue=${number} outcome=failed reason=${reason} marker=posted"
+	else
+		log "heal_rescope issue=${number} outcome=failed reason=${reason} marker=failed"
+	fi
+}
+
+while [ "${RESCOPE_ON}" = "true" ] && IFS= read -r -u 4 rescope_candidate; do
+	[ "${PROCESSED}" -lt "${MAX_PER_TICK}" ] || break
+	[ "${EXAMINED}" -lt "${MAX_EXAMINED}" ] || break
+	EXAMINED=$((EXAMINED + 1))
+	NUMBER="$(printf '%s' "${rescope_candidate}" | jq -r '.number' 2>/dev/null || true)"
+	[[ "${NUMBER}" =~ ^[1-9][0-9]*$ ]] || continue
+	WORK="${RUNTIME_DIR}/rescope-${NUMBER}"
+	mkdir -p "${WORK}"
+	RESCOPE_PATHS_FILE="${WORK}/rescope_paths.json"
+	if ! printf '%s' "${rescope_candidate}" | jq -r '.paths_b64 // ""' | base64 -d > "${RESCOPE_PATHS_FILE}" 2>/dev/null \
+		|| ! jq -e 'type == "array" and length > 0 and length <= 50 and all(.[]; type == "string" and length > 0)' "${RESCOPE_PATHS_FILE}" >/dev/null 2>&1; then
+		log "heal_rescope issue=${NUMBER} outcome=skip reason=paths_invalid"
+		continue
+	fi
+	RESCOPE_RAW_FILE="${WORK}/issue_graphql.json"
+	if ! gh_retry gh api graphql -f query="${RESCOPE_ISSUE_QUERY}" -f owner="${SELF_REPO%%/*}" -f name="${SELF_REPO#*/}" -F number="${NUMBER}" > "${RESCOPE_RAW_FILE}" 2>/dev/null \
+		|| ! jq -e '(.data.repository.issue | type == "object") and ((.errors // []) | length == 0)' "${RESCOPE_RAW_FILE}" >/dev/null 2>&1; then
+		log "heal_rescope issue=${NUMBER} outcome=skip reason=issue_unavailable"
+		continue
+	fi
+	RESCOPE_ISSUE_FILE="${WORK}/issue.json"
+	jq --argjson n "${NUMBER}" '.data.repository.issue as $i | {number: $n, state: ($i.state // ""), body: ($i.body // ""),
+		author: ($i.author.login // ""), last_edited_at: $i.lastEditedAt, labels: [($i.labels.nodes // [])[] | .name? | strings],
+		edits: $i.userContentEdits.nodes, edits_total: $i.userContentEdits.totalCount, edits_has_next_page: $i.userContentEdits.pageInfo.hasNextPage}' \
+		"${RESCOPE_RAW_FILE}" > "${RESCOPE_ISSUE_FILE}"
+	if [ "$(jq -r '.state' "${RESCOPE_ISSUE_FILE}")" != "OPEN" ]; then
+		log "heal_rescope issue=${NUMBER} outcome=skip reason=issue_closed"
+		continue
+	fi
+	RESCOPE_RECON_FILE="${WORK}/reconstruct.json"
+	RESCOPE_RUN_FILE="${WORK}/run.json"
+	RESCOPE_SKIP=""
+	if ! python3 -I -B "${HEAL_PY}" heal-scope-recovery rescope --issue-json "${RESCOPE_ISSUE_FILE}" --pipeline-login "${LOGIN}" \
+		--self-repo "${SELF_REPO}" > "${RESCOPE_RECON_FILE}" 2>/dev/null; then
+		log "heal_rescope issue=${NUMBER} outcome=skip reason=reconstruct_failed"
+		continue
+	fi
+	if [ "$(jq -r '.status // ""' "${RESCOPE_RECON_FILE}")" = "run_needed" ]; then
+		RESCOPE_RUN_ID="$(jq -r '.run_id // ""' "${RESCOPE_RECON_FILE}")"
+		if ! [[ "${RESCOPE_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+			log "heal_rescope issue=${NUMBER} outcome=skip reason=reconstruct_failed"
+			continue
+		fi
+		if ! gh_retry gh api --method GET "repos/${SELF_REPO}/actions/runs/${RESCOPE_RUN_ID}" > "${RESCOPE_RUN_FILE}" 2>/dev/null \
+			|| ! jq -e 'type == "object"' "${RESCOPE_RUN_FILE}" >/dev/null 2>&1; then
+			log "heal_rescope issue=${NUMBER} outcome=skip reason=run_unavailable"
+			continue
+		fi
+		if ! python3 -I -B "${HEAL_PY}" heal-scope-recovery rescope --issue-json "${RESCOPE_ISSUE_FILE}" --pipeline-login "${LOGIN}" \
+			--self-repo "${SELF_REPO}" --run-json "${RESCOPE_RUN_FILE}" > "${RESCOPE_RECON_FILE}" 2>/dev/null; then
+			log "heal_rescope issue=${NUMBER} outcome=skip reason=reconstruct_failed"
+			continue
+		fi
+	fi
+	case "$(jq -r '.status // ""' "${RESCOPE_RECON_FILE}")" in
+		ok) ;;
+		skip) RESCOPE_SKIP="$(jq -r '.reason // "unknown"' "${RESCOPE_RECON_FILE}" | tr -cd 'a-z0-9_' | head -c 60)" ;;
+		*) RESCOPE_SKIP="reconstruct_failed" ;;
+	esac
+	if [ -n "${RESCOPE_SKIP}" ]; then
+		log "heal_rescope issue=${NUMBER} outcome=skip reason=${RESCOPE_SKIP:-unknown}"
+		if _rescope_permanent_reason "${RESCOPE_SKIP}"; then
+			# No intake ran, so the slot stays free; MAX_EXAMINED bounds the writes.
+			_post_rescope_failed_marker "${NUMBER}" "${RESCOPE_SKIP}" "${RESCOPE_PATHS_FILE}"
+		fi
+		continue
+	fi
+	PROCESSED=$((PROCESSED + 1))
+	EXPECTED_FP="$(jq -r '.expected_fp' "${RESCOPE_RECON_FILE}")"
+	EXPECTED_ISSUE="$(jq -r '.expected_issue' "${RESCOPE_RECON_FILE}")"
+	PAYLOAD_FILE="${WORK}/payload_raw.json"
+	jq '.payload' "${RESCOPE_RECON_FILE}" > "${PAYLOAD_FILE}"
+	INTAKE_LOG="${WORK}/intake.log"
+	INTAKE_RC=0
+	env -u WORKFLOW_HEAL_REPORT_IDENTITY_STATE -u WORKFLOW_HEAL_REPORT_IDENTITY_FILE \
+		RUNTIME_DIR="${WORK}/intake" \
+		WORKFLOW_HEAL_PAYLOAD_FILE="${PAYLOAD_FILE}" \
+		WORKFLOW_HEAL_REPORT_ORIGIN="rescope_scan" \
+		WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_FP="${EXPECTED_FP}" \
+		WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE="${EXPECTED_ISSUE}" \
+		HEAL_RESCOPE_PRIORITY_PATHS_FILE="${RESCOPE_PATHS_FILE}" \
+		bash "${INTAKE_SCRIPT}" < /dev/null > "${INTAKE_LOG}" 2>&1 || INTAKE_RC=$?
+	cat "${INTAKE_LOG}"
+	RESCOPE_DONE="$(sed -n "s/^WORKFLOW_HEAL heal_rescope issue=${NUMBER} outcome=\(replaced\|needs_human\) .*/\1/p" "${INTAKE_LOG}" | tail -n 1)"
+	if [ -n "${RESCOPE_DONE}" ]; then
+		# The intake posted the replaced / needs_human marker itself.
+		log "heal_scope_recovery outcome=scan reason=rescope_${RESCOPE_DONE} issue=${NUMBER} intake_rc=${INTAKE_RC}"
+		continue
+	fi
+	# The specific reason logged before the intake's generic not_recovered line wins.
+	REASON="$(grep -E '^WORKFLOW_HEAL (heal_rescope issue=[0-9]+ outcome=(skip|failed)|heal_scope_recovery outcome=(skip|no_replacement)|skip|report_auth=rejected|error) reason=' "${INTAKE_LOG}" \
+		| grep -v ' reason=not_recovered ' | tail -n 1 | sed -n 's/.* reason=\([a-z0-9_]*\).*/\1/p' || true)"
+	if [ -z "${REASON}" ] && grep -q '^WORKFLOW_HEAL error heal_issue_list_failed' "${INTAKE_LOG}"; then
+		REASON="heal_issue_list_failed"
+	fi
+	if [ -z "${REASON}" ] && grep -q ' reason=not_recovered ' "${INTAKE_LOG}"; then
+		REASON="not_recovered"
+	fi
+	[ -n "${REASON}" ] || REASON="intake_failed"
+	case "${REASON}" in
+		hold_superseded)
+			# The intake found the listed hold replaced after listing (a newer
+			# plan, a rescope marker or other held paths): a correct decision not
+			# to act, so no failed marker and no attempt are recorded. It gives
+			# the tick's slot back (bounded like a deferral), so an issue the
+			# scan keeps listing cannot starve newer held issues.
+			log "heal_scope_recovery outcome=scan reason=rescope_hold_superseded issue=${NUMBER} intake_rc=${INTAKE_RC}"
+			if [ "${DEFERRED}" -lt "${MAX_DEFERRED}" ]; then
+				DEFERRED=$((DEFERRED + 1))
+				PROCESSED=$((PROCESSED - 1))
+			fi
+			continue
+			;;
+		budget_budget_exhausted|budget_failed|comments_unavailable|identity_unavailable|issue_record_missing|issue_unavailable|heal_issue_list_failed)
+			# A cap or read failure that clears on its own: no attempt recorded.
+			log "heal_scope_recovery outcome=deferred reason=${REASON} issue=${NUMBER} rescope=true intake_rc=${INTAKE_RC}"
+			if [ "${DEFERRED}" -lt "${MAX_DEFERRED}" ]; then
+				DEFERRED=$((DEFERRED + 1))
+				PROCESSED=$((PROCESSED - 1))
+			fi
+			continue
+			;;
+	esac
+	if [ "${INTAKE_RC}" -ne 0 ]; then
+		INTAKE_FAILURES=$((INTAKE_FAILURES + 1))
+	fi
+	_post_rescope_failed_marker "${NUMBER}" "${REASON}" "${RESCOPE_PATHS_FILE}"
+done 4< "${RESCOPE_FILE}"
 
 log "heal_scope_recovery outcome=scan reason=done processed=${PROCESSED} examined=${EXAMINED} deferred=${DEFERRED} intake_failures=${INTAKE_FAILURES}"
 if [ "${PROCESSED}" -gt 0 ] && [ "${INTAKE_FAILURES}" -ge "${PROCESSED}" ]; then

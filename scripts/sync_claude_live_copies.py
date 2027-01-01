@@ -95,6 +95,17 @@ whole step off; any other value also turns it off (`skip reason=invalid_switch`)
 The auto-approval adds at most one REST call (the PR comment) per approved run
 and no GraphQL read.
 
+Follow after merge (issue #12798): `live_path_class` sorts every pair into
+follow (`.md` files under commands/ and docs/ not in the divergence list),
+divergent (the listed command files) or guarded (hooks/, settings.json and
+everything else). With CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED on (default) and
+the pre-merge hold covering the repository, `follow-normalize` keeps a
+commit's follow-class edits on the template and restores the live half (the
+live copy follows after the merge through `sync`), `premerge-hold` reports
+follow-class drift as `pending_sync` instead of holding, and `sync --dry-run
+--follow-class-only` prepares push-to-main CI and the release gates. Those
+lines start with `CLAUDE_LIVE_FOLLOW`.
+
 Log lines start with `CLAUDE_LIVE_SYNC` (auto-approval lines with
 `CLAUDE_LIVE_SYNC_AUTO_APPROVE`).
 """
@@ -113,6 +124,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import typing
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -775,6 +787,60 @@ def is_security_live_path(relative: str) -> bool:
 	return relative.startswith(SECURITY_LIVE_PREFIXES) or relative in SECURITY_LIVE_FILES
 
 
+# Issue #12798: template-first `.claude` commands and docs. A follow-class live
+# copy is never written by a feature PR; it follows after the merge through
+# sync-claude-live-copies.yml (tripwires plus the isolated AI review).
+FOLLOW_SWITCH = "CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED"
+FOLLOW_LOG_PREFIX = "CLAUDE_LIVE_FOLLOW"
+FOLLOW_HOLD_SWITCH = "CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED"
+FOLLOW_HOLD_REPOSITORY_ENV = "CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY"
+FOLLOW_DEFAULT_HOLD_REPOSITORY = "shubhodeep1/coding-workflows"
+FOLLOW_LIVE_ROOTS = ("commands/", "docs/")
+
+
+def _follow_flag_off(value: object) -> bool:
+	return isinstance(value, str) and value.strip().lower() in {"false", "0", "no", "off"}
+
+
+def follow_after_merge_active(repository: object) -> bool:
+	"""True when the follow-after-merge rule applies to <repository> (issue #12798).
+
+	All three must hold: CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED is not off
+	(unset means on), CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED is not off (unset
+	means on), and CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY (default
+	shubhodeep1/coding-workflows, `*` for any) names <repository>, compared
+	case-insensitively. Consumer repositories therefore see no change.
+	"""
+	if _follow_flag_off(os.environ.get(FOLLOW_SWITCH, "")) or _follow_flag_off(os.environ.get(FOLLOW_HOLD_SWITCH, "")):
+		return False
+	if not isinstance(repository, str) or not repository.strip():
+		return False
+	hold_repository = (os.environ.get(FOLLOW_HOLD_REPOSITORY_ENV) or FOLLOW_DEFAULT_HOLD_REPOSITORY).strip()
+	return hold_repository == "*" or hold_repository.lower() == repository.strip().lower()
+
+
+def live_path_class(relative: str, divergent: set[str] | frozenset[str]) -> str:
+	"""The one classification every caller uses (issue #12798): follow, divergent or guarded.
+
+	guarded: hooks/, settings.json and anything that is not a `.md` file under
+	commands/ or docs/ (checked first, so listing a hook or settings.json as
+	divergent never changes its class). divergent: a commands/ or docs/ `.md`
+	file listed in the divergence allowlist. follow: every other commands/ or
+	docs/ `.md` file, existing or new.
+	"""
+	if (
+		is_security_live_path(relative)
+		or not relative.startswith(FOLLOW_LIVE_ROOTS)
+		or not relative.endswith(".md")
+	):
+		return "guarded"
+	return "divergent" if relative in divergent else "follow"
+
+
+def _follow_log(message: str) -> None:
+	print(f"{FOLLOW_LOG_PREFIX} {message}", file=sys.stderr)
+
+
 def _unsafe_sync_branch(root: Path, branch: str, base: str) -> bool:
 	return (
 		branch == base
@@ -784,7 +850,35 @@ def _unsafe_sync_branch(root: Path, branch: str, base: str) -> bool:
 	)
 
 
-def sync(root: Path, before: str, after: str, *, dry_run: bool, keep_committed_security_paths: bool = False) -> int:
+def sync_follow_class_only(root: Path) -> int:
+	"""History-free CI preparation (issue #12798): copy drifted follow-class templates over their live copies.
+
+	Used by push-to-main CI and the release gates, whose depth-1 checkouts
+	cannot run `plan()`. Hooks, settings.json and other guarded or divergent
+	drift are never copied, so it still fails the parity test. With the
+	follow switch off (or outside the hold's repository) nothing is copied.
+	"""
+	if not follow_after_merge_active(os.environ.get("GITHUB_REPOSITORY", "")):
+		# Same reason split as follow_normalize: only the follow switch itself is `switch_off`.
+		inactive_reason = "switch_off" if _follow_flag_off(os.environ.get(FOLLOW_SWITCH, "")) else "not_sync_repository"
+		log(f"dry_run_follow_only copied=0 kept_other=0 reason={inactive_reason}")
+		return 0
+	divergent = load_divergent(root)
+	drift = mismatched(root)
+	follow = [relative for relative in drift if live_path_class(relative, divergent) == "follow"]
+	for relative in follow:
+		_copy_template_to_live(root, relative)
+		log(f"copied path={LIVE_PREFIX}{relative}")
+	log(f"dry_run_follow_only copied={len(follow)} kept_other={len(drift) - len(follow)}")
+	return 0
+
+
+def sync(root: Path, before: str, after: str, *, dry_run: bool, keep_committed_security_paths: bool = False, follow_class_only: bool = False) -> int:
+	if follow_class_only:
+		if not dry_run:
+			log("error reason=follow_class_only_requires_dry_run")
+			return 1
+		return sync_follow_class_only(root)
 	# Dry runs (CI parity prep) must not mask both-copies drift (issue #8405).
 	paths = plan(root, before, after, recover_both_changed=not dry_run)
 	if not paths:
@@ -1289,7 +1383,7 @@ def _review_guard_valid_path(path: str) -> bool:
 	)
 
 
-def review_twin_guard(root: Path, reviewed_head: str, base: str) -> list[str]:
+def review_twin_guard(root: Path, reviewed_head: str, base: str, skip_follow: bool = False) -> list[str]:
 	"""Templates whose worktree edit would leave a once-identical, PR-changed twin pair different (issue #10386).
 
 	A template is listed only when its pair is not allowlisted as divergent,
@@ -1326,6 +1420,9 @@ def review_twin_guard(root: Path, reviewed_head: str, base: str) -> list[str]:
 				raise ReviewGuardError("unsafe symlink")
 		if relative in divergent:
 			continue
+		# Issue #12798: follow-normalize owns follow-class pairs.
+		if skip_follow and live_path_class(relative, divergent) == "follow":
+			continue
 		template_entry = _review_guard_tree_entry(root, reviewed_head, TEMPLATE_PREFIX + relative)
 		live_entry = _review_guard_tree_entry(root, reviewed_head, LIVE_PREFIX + relative)
 		if template_entry is None or live_entry is None or template_entry != live_entry:
@@ -1345,7 +1442,7 @@ def review_twin_guard(root: Path, reviewed_head: str, base: str) -> list[str]:
 	return withheld
 
 
-def review_implementer_mirror_pairs(root: Path, reviewed_head: str, base: str, base_tip: str = "") -> list[str]:
+def review_implementer_mirror_pairs(root: Path, reviewed_head: str, base: str, base_tip: str = "", skip_follow: bool = False) -> list[str]:
 	"""Templates the PR changed while leaving a once-identical live copy behind (issue #12205).
 
 	The review commit step mirrors these like the review editor's own template
@@ -1389,6 +1486,8 @@ def review_implementer_mirror_pairs(root: Path, reviewed_head: str, base: str, b
 				raise ReviewGuardError("unsafe symlink")
 		if relative in divergent:
 			continue
+		if skip_follow and live_path_class(relative, divergent) == "follow":
+			continue
 		live_path = LIVE_PREFIX + relative
 		if _review_guard_git(root, "diff", "--no-renames", "--name-only", "-z", merge_base, reviewed_head, "--", live_path).stdout:
 			continue
@@ -1415,6 +1514,264 @@ def review_implementer_mirror_pairs(root: Path, reviewed_head: str, base: str, b
 			listed.append(path)
 			log(f"review_implementer_mirror path={path} action=mirror")
 	return listed
+
+
+FOLLOW_SYNC_BRANCHES = (DEFAULT_SYNC_BRANCH, DEFAULT_SYNC_BRANCH + HELD_BRANCH_SUFFIX)
+FOLLOW_PHASES = ("implement", "review")
+
+# (content, owner exec bit) of one file, or None when absent.
+FollowState = typing.Optional[typing.Tuple[bytes, bool]]
+
+
+def _follow_worktree_state(path: Path) -> FollowState:
+	if path.is_symlink():
+		raise ReviewGuardError("unsafe symlink")
+	if not path.exists():
+		return None
+	if not path.is_file():
+		raise ReviewGuardError("not a regular file")
+	return path.read_bytes(), bool(path.stat().st_mode & 0o100)
+
+
+def _follow_commit_state(root: Path, commit: str, path: str) -> FollowState:
+	entry = _blob_at(root, commit, path)
+	if entry is None:
+		return None
+	mode, content = entry
+	if mode not in ("100644", "100755"):
+		raise ReviewGuardError("unsupported tree entry mode")
+	return content, mode == "100755"
+
+
+def _follow_write(path: Path, state: FollowState) -> None:
+	"""Set <path> to <state>: atomic replace (never through a symlink) or unlink."""
+	if path.is_symlink():
+		raise ReviewGuardError("unsafe symlink")
+	if state is None:
+		if path.exists():
+			path.unlink()
+		return
+	content, executable = state
+	path.parent.mkdir(parents=True, exist_ok=True)
+	handle, temporary = tempfile.mkstemp(prefix=".claude-live-follow.", dir=path.parent)
+	try:
+		with os.fdopen(handle, "wb") as stream:
+			stream.write(content)
+		os.chmod(temporary, 0o755 if executable else 0o644)
+		os.replace(temporary, path)
+	except BaseException:
+		try:
+			os.unlink(temporary)
+		except OSError:
+			pass
+		raise
+
+
+def _follow_write_list(path_text: str, lines: list[str]) -> None:
+	target = Path(path_text)
+	if target.is_symlink():
+		raise ReviewGuardError("unsafe paths-out symlink")
+	target.parent.mkdir(parents=True, exist_ok=True)
+	handle, temporary = tempfile.mkstemp(prefix=".claude-live-follow-paths.", dir=target.parent)
+	try:
+		with os.fdopen(handle, "w", encoding="utf-8") as stream:
+			stream.write("".join(f"{line}\n" for line in lines))
+		os.replace(temporary, target)
+	except BaseException:
+		try:
+			os.unlink(temporary)
+		except OSError:
+			pass
+		raise
+
+
+def follow_normalize(
+	root: Path, phase: str, base: str, reviewed_head: str = "", head_ref: str = "", head_repo: str = "",
+	repository: str = "", paths_out: str = "",
+) -> tuple[list[str], dict]:
+	"""Move, never drop: put a commit's follow-class `.claude` edits on the template (issue #12798).
+
+	Returns (stdout action lines, summary). For every follow-class pair the
+	worktree or the PR changed since the merge base of <base> and the reviewed
+	head: a live-only edit moves to the template when the pair was identical at
+	the merge base (the live half goes back to its merge-base content), a
+	live-only deletion is restored, a live-only edit to a pair that already
+	differed at the merge base is left alone, and when both halves changed the
+	template is kept and the live half restored. Review phase only, the stdout
+	lines also name divergent live edits to admit (`admit .claude/<rel>`),
+	guarded pairs edited alike to mirror (`mirror workflow-templates/.claude/<rel>`)
+	and restored live paths that now differ from the reviewed head
+	(`restored .claude/<rel>`). Every write is planned first; any failure puts
+	every written file back and raises ReviewGuardError (the caller exits 2
+	with empty stdout). Skips (summary outcome=skipped) change nothing.
+	"""
+	summary = {"phase": phase, "outcome": "skipped", "moved": 0, "restored": 0, "kept": 0, "reason": "none"}
+	if phase not in FOLLOW_PHASES:
+		raise ReviewGuardError("invalid phase")
+	if not follow_after_merge_active(repository):
+		summary["reason"] = "switch_off" if _follow_flag_off(os.environ.get(FOLLOW_SWITCH, "")) else "not_sync_repository"
+		return [], summary
+	# An empty head repository counts as this one here: skipping only falls
+	# back to today's twin guard, it relaxes nothing.
+	if head_ref in FOLLOW_SYNC_BRANCHES and (not head_repo or not is_foreign_head_repo(head_repo, repository)):
+		summary["reason"] = "sync_branch"
+		return [], summary
+	reviewed_head = reviewed_head or _review_guard_git(root, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode("ascii", "replace").strip()
+	if not REVIEW_GUARD_SHA_RE.fullmatch(reviewed_head) or not REVIEW_GUARD_SHA_RE.fullmatch(base):
+		raise ReviewGuardError("invalid commit id")
+	for commit in (reviewed_head, base):
+		_review_guard_git(root, "cat-file", "-e", f"{commit}^{{commit}}")
+	if (root / LIVE_PREFIX).is_symlink() or (root / TEMPLATE_PREFIX).is_symlink() or (root / TEMPLATE_PREFIX).parent.is_symlink():
+		raise ReviewGuardError("unsafe symlink root")
+	allowlist = root / ALLOWLIST_PATH
+	if allowlist.is_symlink():
+		raise ReviewGuardError("unsafe allowlist symlink")
+	try:
+		divergent = load_divergent(root) if allowlist.exists() else set()
+	except (OSError, ValueError) as exc:
+		raise ReviewGuardError("invalid divergence allowlist") from exc
+	merge_base = _review_guard_git(root, "merge-base", base, reviewed_head).stdout.decode("ascii", "replace").strip()
+	if not REVIEW_GUARD_SHA_RE.fullmatch(merge_base):
+		raise ReviewGuardError("invalid merge base")
+	roots = (LIVE_PREFIX.rstrip("/"), TEMPLATE_PREFIX.rstrip("/"))
+	raw = b"\0".join((
+		_review_guard_git(root, "diff", "--no-renames", "--name-only", "-z", reviewed_head, "--", *roots).stdout,
+		_review_guard_git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", *roots).stdout,
+		_review_guard_git(root, "diff", "--no-renames", "--name-only", "-z", merge_base, reviewed_head, "--", *roots).stdout,
+	))
+	relatives: set[str] = set()
+	for item in raw.split(b"\0"):
+		if not item:
+			continue
+		path = item.decode("utf-8", "replace")
+		if path.startswith(TEMPLATE_PREFIX):
+			relative = path[len(TEMPLATE_PREFIX):]
+		elif path.startswith(LIVE_PREFIX):
+			relative = path[len(LIVE_PREFIX):]
+		else:
+			raise ReviewGuardError("unexpected path")
+		if not _premerge_safe_path(relative) or relative.startswith("/"):
+			raise ReviewGuardError("invalid path")
+		relatives.add(relative)
+	if len(relatives) > REVIEW_GUARD_MAX_PATHS:
+		raise ReviewGuardError("too many paths")
+	for relative in relatives:
+		for part in (Path(relative), *Path(relative).parents):
+			if (root / LIVE_PREFIX / part).is_symlink() or (root / TEMPLATE_PREFIX / part).is_symlink():
+				raise ReviewGuardError("unsafe symlink")
+	writes: dict[Path, FollowState] = {}
+	live_written: list[str] = []
+	per_path: list[tuple[str, str]] = []
+	admit: list[str] = []
+	mirror: list[str] = []
+	for relative in sorted(relatives):
+		template_file = root / TEMPLATE_PREFIX / relative
+		live_file = root / LIVE_PREFIX / relative
+		template_now = _follow_worktree_state(template_file)
+		live_now = _follow_worktree_state(live_file)
+		path_class = live_path_class(relative, divergent)
+		if path_class == "follow":
+			template_base = _follow_commit_state(root, merge_base, TEMPLATE_PREFIX + relative)
+			live_base = _follow_commit_state(root, merge_base, LIVE_PREFIX + relative)
+			if live_now == live_base:
+				continue  # template-only change (or nothing): the live copy follows after the merge
+			if template_now != template_base:
+				if template_now is None and live_now is None:
+					per_path.append(("kept_both_deleted", relative))
+					summary["kept"] += 1
+					continue
+				writes[live_file] = live_base
+				live_written.append(relative)
+				per_path.append(("template_wins" if template_now != live_now else "restored", relative))
+				summary["restored"] += 1
+			elif live_now is None:
+				writes[live_file] = live_base
+				live_written.append(relative)
+				per_path.append(("restored_deletion", relative))
+				summary["restored"] += 1
+			elif template_base == live_base and phase == "implement":
+				# The implement commit's scope guards match staged paths
+				# literally, so a move would stage a template path the issue's
+				# grant or files_touched may not list. Keep the live-only edit
+				# where it is (the commit runs as before this rule); the first
+				# review round's normalize moves it (it diffs the merge base).
+				per_path.append(("kept_live_only", relative))
+				summary["kept"] += 1
+			elif template_base == live_base:
+				writes[template_file] = live_now
+				writes[live_file] = live_base
+				live_written.append(relative)
+				per_path.append(("moved", relative))
+				summary["moved"] += 1
+			else:
+				per_path.append(("kept_pair_differed_at_base", relative))
+				summary["kept"] += 1
+			continue
+		if phase != "review":
+			continue
+		live_head = _follow_commit_state(root, reviewed_head, LIVE_PREFIX + relative)
+		if path_class == "divergent":
+			if live_now != live_head:
+				admit.append(LIVE_PREFIX + relative)
+				per_path.append(("admit", relative))
+			continue
+		if relative in divergent:
+			continue  # guarded but allowlisted (settings.json): today's rule
+		template_head = _follow_commit_state(root, reviewed_head, TEMPLATE_PREFIX + relative)
+		if (
+			template_now is not None and template_now == live_now
+			and (template_now != template_head or live_now != live_head)
+			and template_head is not None and template_head == live_head
+		):
+			mirror.append(TEMPLATE_PREFIX + relative)
+			per_path.append(("mirror", relative))
+	snapshots: dict[Path, FollowState] = {}
+	try:
+		for target in writes:
+			snapshots[target] = _follow_worktree_state(target)
+		for target, state in writes.items():
+			_follow_write(target, state)
+		restored_lines: list[str] = []
+		if phase == "review":
+			for relative in live_written:
+				if _follow_worktree_state(root / LIVE_PREFIX / relative) != _follow_commit_state(root, reviewed_head, LIVE_PREFIX + relative):
+					restored_lines.append(LIVE_PREFIX + relative)
+		if paths_out:
+			lagging: list[str] = []
+			for relative in sorted(relatives):
+				if live_path_class(relative, divergent) != "follow":
+					continue
+				template_now = _follow_worktree_state(root / TEMPLATE_PREFIX / relative)
+				if (
+					template_now != _follow_worktree_state(root / LIVE_PREFIX / relative)
+					and template_now != _follow_commit_state(root, merge_base, TEMPLATE_PREFIX + relative)
+				):
+					lagging.append(LIVE_PREFIX + relative)
+			# A follow-class live copy that already lagged at the merge base
+			# (a pending sync inherited from the base, unchanged by this PR)
+			# lags here too. A scan error only leaves these out of the list.
+			try:
+				inherited_lag = [relative for relative in mismatched(root) if relative not in relatives]
+			except (OSError, ValueError):
+				inherited_lag = []
+			for relative in inherited_lag:
+				if _premerge_safe_path(relative) and live_path_class(relative, divergent) == "follow":
+					lagging.append(LIVE_PREFIX + relative)
+			_follow_write_list(paths_out, sorted(set(lagging)))
+	except BaseException as exc:
+		for target, state in snapshots.items():
+			try:
+				_follow_write(target, state)
+			except (OSError, ReviewGuardError):
+				pass
+		if isinstance(exc, (OSError, ValueError, RuntimeError, ReviewGuardError)):
+			raise ReviewGuardError(type(exc).__name__) from exc
+		raise
+	for action, relative in per_path:
+		_follow_log(f"phase={phase} action={action} path={LIVE_PREFIX}{relative}")
+	summary["outcome"] = "normalized" if writes else "clean"
+	lines = [f"admit {path}" for path in admit] + [f"mirror {path}" for path in mirror] + [f"restored {path}" for path in sorted(set(restored_lines))]
+	return lines, summary
 
 
 PENDING_BASE_RE = re.compile(r"^[0-9a-f]{40,64}$")
@@ -1733,7 +2090,22 @@ def auto_check_digest(paths: list[str], results: dict[str, object]) -> str:
 	return digest.hexdigest()
 
 
-def premerge_auto_inputs(git_dir: str, base: str, head: str) -> dict:
+def _premerge_divergent_at(git_dir: str, commit: str) -> set[str] | None:
+	"""The divergence allowlist at <commit>, or None when it cannot be read (no follow exemption)."""
+	try:
+		shown = _premerge_git(git_dir, "show", f"{commit}:{ALLOWLIST_PATH}")
+		if shown.returncode != 0:
+			return None
+		data = json.loads(shown.stdout)
+	except (OSError, subprocess.TimeoutExpired, ValueError):
+		return None
+	divergent = data.get("divergent") if isinstance(data, dict) else None
+	if not isinstance(divergent, dict) or any(not isinstance(key, str) for key in divergent):
+		return None
+	return set(divergent)
+
+
+def premerge_auto_inputs(git_dir: str, base: str, head: str, follow_exempt: bool = False) -> dict:
 	"""The pre-merge check's deterministic inputs for one head (issue #12257).
 
 	Returns {"ok", "reason", "hold", "merge_base", "paths", "results",
@@ -1796,7 +2168,15 @@ def premerge_auto_inputs(git_dir: str, base: str, head: str) -> dict:
 		# Same rule on the template side: a template change that is not a
 		# mirrored path is never in the reviewed diff, so the record could not
 		# vouch for it (it stays held for a person, as before this check).
-		if {name[len(TEMPLATE_PREFIX):] for name in all_changed if name.startswith(TEMPLATE_PREFIX)} - set(paths):
+		extra_templates = {name[len(TEMPLATE_PREFIX):] for name in all_changed if name.startswith(TEMPLATE_PREFIX)} - set(paths)
+		if extra_templates and follow_exempt:
+			# Issue #12798: a follow-class template change is not in the
+			# reviewed diff on purpose (its live copy follows after the merge).
+			# An unreadable allowlist exempts nothing (fail closed).
+			divergent_at_head = _premerge_divergent_at(git_dir, head)
+			if divergent_at_head is not None:
+				extra_templates = {relative for relative in extra_templates if live_path_class(relative, divergent_at_head) != "follow"}
+		if extra_templates:
 			result["hold"] = "extra_template_path"
 			return result
 		gate_paths = set(getattr(helper, "GATE_PATHS", ()))
@@ -2009,6 +2389,11 @@ def premerge_hold(
 	(`mirror_release`).
 	"""
 	result: dict = {"outcome": "error", "reason": "invalid_input", "paths": [], "inherited": 0}
+	# Issue #12798: `pending_sync` is present whenever the follow rule applies
+	# (absent with the switch off, so that output stays today's).
+	follow_active = follow_after_merge_active(repository)
+	if follow_active:
+		result["pending_sync"] = []
 	if (
 		not isinstance(repository, str) or not PREMERGE_REPO_RE.match(repository) or ".." in repository
 		or not isinstance(base, str) or not PENDING_BASE_RE.match(base)
@@ -2117,6 +2502,24 @@ def premerge_hold(
 			log(f"premerge_hold drift_error type={type(exc).__name__}")
 			result["reason"] = "drift_unavailable"
 			return result
+		# Issue #12798: follow-class drift no longer holds; the live copy
+		# follows after the merge. It stays in the provenance walk below as a
+		# non-own path: the post-merge `_classify_paths` spends the shared
+		# commit budget on it too, so leaving it out could exempt a guarded
+		# path here that the post-merge sync then holds.
+		follow_paths: set[str] = set()
+		if follow_active:
+			try:
+				divergent_at_head = load_divergent(Path(worktree))
+			except (OSError, ValueError):
+				divergent_at_head = None
+			if divergent_at_head is not None:
+				follow_paths = {path for path in pr_caused if live_path_class(path, divergent_at_head) == "follow"}
+				if any(not _premerge_safe_path(path) for path in follow_paths):
+					result["reason"] = "unsafe_path"
+					return result
+				pr_caused = pr_caused - follow_paths
+				result["pending_sync"] = sorted(follow_paths)[:PREMERGE_MAX_PATHS]
 		ordered = sorted(pr_caused)
 		if any(not _premerge_safe_path(path) for path in ordered):
 			result["reason"] = "unsafe_path"
@@ -2128,7 +2531,7 @@ def premerge_hold(
 			# (base-side commits included); a path whose commits would push the
 			# running set over the cap is held on its own and adds nothing to
 			# the set, so an inherited path over the cap never holds this PR.
-			walked = sorted(pr_caused | inherited)
+			walked = sorted(pr_caused | inherited | follow_paths)
 			counts = _premerge_provenance_commits(git_dir, head, walked)
 			if counts is None:
 				result["reason"] = "commits_unavailable"
@@ -2181,7 +2584,7 @@ def premerge_hold(
 			# copies; a person releases the head (mirror-release).
 			return _premerge_mirror_held(result, mirrored)
 		else:
-			result.update(outcome="clear", reason="no_pr_caused_drift")
+			result.update(outcome="clear", reason="follow_after_merge" if result.get("pending_sync") else "no_pr_caused_drift")
 		return result
 	finally:
 		if added:
@@ -2269,7 +2672,7 @@ def _premerge_auto_cli(args: argparse.Namespace) -> int:
 			return emit({"outcome": "error", "reason": "comments_unavailable"}, 3)
 		records = auto_check_records(comments, secret, args.repository, pr, head)
 		return emit({"outcome": "found" if records else "none", "verdicts": sorted({record["verdict"] for record in records})})
-	inputs = premerge_auto_inputs(args.git_dir, args.base.lower(), head)
+	inputs = premerge_auto_inputs(args.git_dir, args.base.lower(), head, follow_exempt=follow_after_merge_active(args.repository))
 	if not inputs["ok"]:
 		return emit({"outcome": "error", "reason": inputs["reason"] or "inputs_failed"}, 3)
 	review_dir = Path(args.review_dir)
@@ -2315,15 +2718,26 @@ def main(argv: list[str] | None = None) -> int:
 		if name == "sync":
 			command.add_argument("--dry-run", action="store_true")
 			command.add_argument("--keep-committed-security-paths", action="store_true")
+			command.add_argument("--follow-class-only", action="store_true")
 	sync_finish_parser = sub.add_parser("sync-finish")
 	sync_finish_parser.add_argument("--review-dir", required=True)
 	review_guard = sub.add_parser("review-guard")
 	review_guard.add_argument("--reviewed-head", required=True)
 	review_guard.add_argument("--base", required=True)
+	review_guard.add_argument("--skip-follow-class", action="store_true")
 	implementer_mirror = sub.add_parser("review-implementer-mirror")
 	implementer_mirror.add_argument("--reviewed-head", required=True)
 	implementer_mirror.add_argument("--base", required=True)
 	implementer_mirror.add_argument("--base-tip", default="")
+	implementer_mirror.add_argument("--skip-follow-class", action="store_true")
+	follow = sub.add_parser("follow-normalize")
+	follow.add_argument("--phase", required=True, choices=FOLLOW_PHASES)
+	follow.add_argument("--base", required=True)
+	follow.add_argument("--reviewed-head", default="")
+	follow.add_argument("--head-ref", default="")
+	follow.add_argument("--head-repo", default="")
+	follow.add_argument("--repository", default="")
+	follow.add_argument("--paths-out", default="")
 	premerge = sub.add_parser("premerge-hold")
 	premerge.add_argument("--git-dir", required=True)
 	premerge.add_argument("--base", required=True)
@@ -2388,11 +2802,13 @@ def main(argv: list[str] | None = None) -> int:
 		except Exception as exc:  # noqa: BLE001 - any failure is an error outcome (fail closed)
 			hold = {"outcome": "error", "reason": f"exception_{type(exc).__name__}", "paths": [], "inherited": 0}
 		log(f"premerge_hold outcome={hold['outcome']} reason={hold['reason']} paths={len(hold['paths'])} inherited={hold['inherited']}")
+		if hold.get("pending_sync"):
+			_follow_log(f"phase=hold outcome={hold['outcome']} moved=0 restored=0 kept={len(hold['pending_sync'])} reason={hold['reason']}")
 		print(json.dumps(hold, sort_keys=True))
 		return 2 if hold["outcome"] == "error" else 0
 	if args.command == "review-guard":
 		try:
-			withheld = review_twin_guard(root, args.reviewed_head, args.base)
+			withheld = review_twin_guard(root, args.reviewed_head, args.base, skip_follow=args.skip_follow_class)
 		except (ReviewGuardError, OSError, ValueError) as exc:
 			log(f"review_guard error reason={type(exc).__name__}")
 			return 2
@@ -2401,12 +2817,29 @@ def main(argv: list[str] | None = None) -> int:
 		return 0
 	if args.command == "review-implementer-mirror":
 		try:
-			mirror_paths = review_implementer_mirror_pairs(root, args.reviewed_head, args.base, args.base_tip)
+			mirror_paths = review_implementer_mirror_pairs(root, args.reviewed_head, args.base, args.base_tip, skip_follow=args.skip_follow_class)
 		except (ReviewGuardError, OSError, ValueError) as exc:
 			log(f"review_implementer_mirror error reason={type(exc).__name__}")
 			return 2
 		for path in mirror_paths:
 			print(path)
+		return 0
+	if args.command == "follow-normalize":
+		try:
+			lines, summary = follow_normalize(
+				root, args.phase, args.base.strip().lower(), args.reviewed_head.strip().lower(), args.head_ref, args.head_repo,
+				args.repository, args.paths_out,
+			)
+		except (ReviewGuardError, OSError, ValueError, RuntimeError) as exc:
+			reason = str(exc) if isinstance(exc, ReviewGuardError) and re.fullmatch(r"[A-Za-z]{1,64}", str(exc)) else type(exc).__name__
+			_follow_log(f"phase={args.phase} outcome=error moved=0 restored=0 kept=0 reason={reason}")
+			return 2
+		_follow_log(
+			f"phase={summary['phase']} outcome={summary['outcome']} moved={summary['moved']} restored={summary['restored']} "
+			f"kept={summary['kept']} reason={summary['reason']}"
+		)
+		for line in lines:
+			print(line)
 		return 0
 	if args.command == "sync-finish":
 		return sync_finish(root, Path(args.review_dir))
@@ -2421,7 +2854,12 @@ def main(argv: list[str] | None = None) -> int:
 		return 0
 	if args.keep_committed_security_paths and not args.dry_run:
 		parser.error("--keep-committed-security-paths requires --dry-run")
-	return sync(root, args.before, args.after, dry_run=args.dry_run, keep_committed_security_paths=args.keep_committed_security_paths)
+	if args.follow_class_only and not args.dry_run:
+		parser.error("--follow-class-only requires --dry-run")
+	return sync(
+		root, args.before, args.after, dry_run=args.dry_run, keep_committed_security_paths=args.keep_committed_security_paths,
+		follow_class_only=args.follow_class_only,
+	)
 
 
 if __name__ == "__main__":

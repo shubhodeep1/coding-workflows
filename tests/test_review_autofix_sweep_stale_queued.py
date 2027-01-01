@@ -333,6 +333,64 @@ class SweepWorkflowContractTest(unittest.TestCase):
 	def test_header_records_why_the_cutoff_exists(self) -> None:
 		self.assertIn("wedge a run in `queued` with zero jobs", self.text)
 
+	def test_open_pr_listing_goes_through_gh_api_retry(self) -> None:
+		# workflow-optimization-2026-12-31 BUG-001: one transient 5xx on the
+		# open-PR listing must not cost a whole sweep tick.
+		listing = 'prs_json="$(GH_TOKEN="${READ_TOKEN}" gh_api_retry --idempotent --paginate -X GET "repos/${REPOSITORY}/pulls" \\'
+		self.assertIn(listing, self.text)
+		self.assertNotIn('gh api --paginate -X GET "repos/${REPOSITORY}/pulls"', self.text)
+		self.assertIn("-f state=open -f per_page=100", self.text)
+		self.assertIn("| jq -s '(add // []) | map(select(.draft == false) | {", self.text)
+		# Scope the helper-source check to the enumerate step: earlier steps
+		# also source gh_helpers.sh, so an unscoped find always passes.
+		step_at = self.text.index("- name: Enumerate open PRs and dispatch internal-review.yml")
+		listing_at = self.text.index(listing)
+		source_at = self.text.rfind("source scripts/gh_helpers.sh", step_at, listing_at)
+		self.assertNotEqual(source_at, -1)
+		self.assertLess(step_at, source_at)
+
+	def test_head_ref_filter_treats_leading_dash_as_pattern(self) -> None:
+		# workflow-optimization-2026-12-31 SHELL-001: a filter value starting
+		# with `-` must be a fixed-string pattern, not a grep option.
+		self.assertIn('grep -qF -- "${HEAD_REF_FILTER}"', self.text)
+		self.assertNotIn('grep -qF "${HEAD_REF_FILTER}"', self.text)
+		if shutil.which("bash") is None or shutil.which("grep") is None:
+			self.skipTest("bash/grep unavailable")
+		lines = [
+			line.strip()
+			for line in self.text.splitlines()
+			if line.strip().startswith('if [ -n "${HEAD_REF_FILTER}" ] &&') and line.strip().endswith("then")
+		]
+		self.assertEqual(len(lines), 1, lines)
+		script = "\n".join(
+			[
+				"set -euo pipefail",
+				'head_ref="${TEST_HEAD_REF}"',
+				lines[0],
+				"  echo skip",
+				"else",
+				"  echo keep",
+				"fi",
+			]
+		)
+		cases = [
+			("--weird", "ai/x--weird-y", "keep"),
+			("--weird", "ai/other", "skip"),
+			("issue-1", "ai/issue-12", "keep"),
+			("", "ai/anything", "keep"),
+		]
+		for flt, ref, expected in cases:
+			with self.subTest(filter=flt, head_ref=ref):
+				result = subprocess.run(
+					["bash", "-c", script],
+					env={"PATH": "/usr/bin:/bin", "HEAD_REF_FILTER": flt, "TEST_HEAD_REF": ref},
+					capture_output=True,
+					text=True,
+					check=False,
+				)
+				self.assertEqual(result.returncode, 0, result.stderr)
+				self.assertEqual(result.stdout.strip(), expected, result.stderr)
+
 
 GH_HELPERS = REPO_ROOT / "scripts" / "gh_helpers.sh"
 

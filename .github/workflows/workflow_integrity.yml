@@ -358,9 +358,32 @@ jobs:
           REPO_DIR="${WORK}/consumer.git"
           git init -q --bare "${REPO_DIR}"
           AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          # Same retry as integrity_git_retry in step "Fetch pinned
+          # coding-workflows release" (#12280), repeated here because steps
+          # are separate shells (#12751): 3 attempts with 5 s and 15 s waits
+          # for transport failures, no retry on a missing ref or an
+          # auth/permission failure. Git's error text goes to stderr; the
+          # command line (it carries the auth header) is never printed. The
+          # function returns only 0 or 1, so the callers' ||/if/elif tests and
+          # every outcome, reason and fallback stay as they were.
+          CONSUMER_FETCH_RETRY_WAITS=(5 15)
+          CONSUMER_FETCH_ERR="${WORK}/consumer-fetch.err"
+          CONSUMER_FETCH_MISSING_REF_RE='not our ref|unadvertised object|couldn.t find remote ref|no such remote ref|authentication failed|invalid username or password|repository not found|returned error: 40[13]'
           consumer_fetch() {
-            git -C "${REPO_DIR}" -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
-              fetch -q --no-tags --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$1" 2>/dev/null
+            local cf_attempt=1
+            while :; do
+              if LC_ALL=C git -C "${REPO_DIR}" -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+                fetch -q --no-tags --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$1" 2>"${CONSUMER_FETCH_ERR}"; then
+                return 0
+              fi
+              cat "${CONSUMER_FETCH_ERR}" >&2 || true
+              if [ "${cf_attempt}" -ge 3 ] || grep -qiE "${CONSUMER_FETCH_MISSING_REF_RE}" "${CONSUMER_FETCH_ERR}" 2>/dev/null; then
+                return 1
+              fi
+              sleep "${CONSUMER_FETCH_RETRY_WAITS[cf_attempt - 1]}"
+              cf_attempt=$(( cf_attempt + 1 ))
+              echo "WORKFLOW_INTEGRITY_RETRY call=consumer_fetch attempt=${cf_attempt}" >&2
+            done
           }
 
           consumer_fetch "${HEAD_SHA}" || error_out head_fetch_failed

@@ -1,0 +1,2 @@
+<!-- changelog: security -->
+- **The support-source checkout credentials guard now also recognises equivalent path spellings.** `tests/test_workflow_checkout_token_persistence.py` normalises each checkout's `with.path` before matching, so a GH_PAT checkout written as `./.codex-workflow-src-main`, `.codex-workflow-src/` or with repeated `/` can no longer skip the persist-credentials check. No settings or log lines change. Refs #12747. Refs #12745.

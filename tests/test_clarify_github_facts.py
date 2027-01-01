@@ -298,6 +298,8 @@ def test_heal_detection_matches_workflow_failure_heal() -> None:
 	spec.loader.exec_module(heal)
 	assert facts.HEAL_FP_RE.pattern == heal.HEAL_FP_RE.pattern
 	assert facts.HEAL_LABEL == heal.HEAL_LABEL
+	assert facts.HEAL_SCOPE_RE_PARITY.pattern == heal.HEAL_SCOPE_RE.pattern
+	assert facts.HEAL_SCOPE_FACTS_MAX_BYTES == heal.HEAL_SCOPE_MARKER_FILE_MAX_BYTES
 	for labels, body in ((["ai:workflow-heal"], ""), ([], HEAL_FP), (["bug"], "plain")):
 		assert facts.is_heal_issue(labels, body) == heal.is_heal_route({"labels": labels, "body": body})
 
@@ -343,3 +345,134 @@ def test_part_written_pack_is_removed(tmp_path: Path, monkeypatch) -> None:
 	(tmp_path / "t.txt").write_text("Make it better.\n", encoding="utf-8")
 	assert facts.main(["--repo", REPO, "--text-file", str(tmp_path / "t.txt"), "--output", str(tmp_path / "facts.txt"), "--heal-evidence-pack-output", str(pack_out)], _Runner((0, "{}"))) == 0
 	assert not pack_out.exists() and (tmp_path / "facts.txt").exists()
+
+
+# --- HEAL SCOPE fact (P4) ----------------------------------------------------
+
+SCOPE_MARKER = "<!-- ai:workflow-heal-scope:v1 paths=scripts/a.sh,tests/test_a.py runs=123 -->"
+SCOPE_LINE = "HEAL SCOPE (fixed by the pipeline; editable paths): scripts/a.sh, tests/test_a.py"
+
+
+def _run_scope(tmp_path: Path, body: str, monkeypatch, labels: object = ("ai:workflow-heal",), switch: str | None = None,
+		text: str = "Make it better.\n", runner: "_Runner | None" = None, scope_arg: bool = True) -> tuple[str, dict]:
+	import contextlib
+	import io
+
+	if switch is None:
+		monkeypatch.delenv(facts.HEAL_SCOPE_FACTS_SWITCH, raising=False)
+	else:
+		monkeypatch.setenv(facts.HEAL_SCOPE_FACTS_SWITCH, switch)
+	text_file = tmp_path / "comment.txt"
+	text_file.write_text(text, encoding="utf-8")
+	body_file = tmp_path / "body.txt"
+	body_file.write_text(body, encoding="utf-8")
+	labels_file = tmp_path / "labels.json"
+	labels_file.write_text(json.dumps(list(labels)), encoding="utf-8")
+	output = tmp_path / "facts.txt"
+	runner = runner or _Runner((0, "{}"))
+	argv = ["--repo", REPO, "--issue-number", "1", "--text-file", str(body_file), "--text-file", str(text_file),
+		"--output", str(output), "--issue-labels-file", str(labels_file)]
+	if scope_arg:
+		argv += ["--heal-scope-file", str(body_file)]
+	stdout = io.StringIO()
+	with contextlib.redirect_stdout(stdout):
+		assert facts.main(argv, runner) == 0
+	return output.read_text(encoding="utf-8"), json.loads(stdout.getvalue())
+
+
+def test_heal_scope_line_needs_exactly_one_marker(tmp_path: Path, monkeypatch) -> None:
+	out, summary = _run_scope(tmp_path, "Heal.\n" + SCOPE_MARKER + "\n", monkeypatch)
+	assert out == SCOPE_LINE + "\n" and summary["heal_scope_paths"] == 2
+	out, summary = _run_scope(tmp_path, "Heal without a marker.\n", monkeypatch)
+	assert out == "" and summary["heal_scope_paths"] == 0
+	out, _ = _run_scope(tmp_path, SCOPE_MARKER + "\n" + SCOPE_MARKER + "\n", monkeypatch)
+	assert out == ""
+	out, _ = _run_scope(tmp_path, SCOPE_MARKER + "\n<!-- AI:Workflow-Heal-Scope:v2 paths=x -->\n", monkeypatch)
+	assert out == ""
+	big = "<!-- ai:workflow-heal-scope:v1 paths=" + ",".join("p" * 100 for _ in range(90)) + " runs=1 -->"
+	out, _ = _run_scope(tmp_path, big, monkeypatch)
+	assert out == ""
+
+
+def test_heal_scope_marker_in_a_text_file_is_ignored(tmp_path: Path, monkeypatch) -> None:
+	out, summary = _run_scope(tmp_path, "Heal body.\n", monkeypatch, text=SCOPE_MARKER + "\n")
+	assert out == "" and summary["heal_scope_paths"] == 0
+	other = "<!-- ai:workflow-heal-scope:v1 paths=evil/x.sh runs=9 -->"
+	out, _ = _run_scope(tmp_path, SCOPE_MARKER + "\n", monkeypatch, text=other + "\n")
+	assert out == SCOPE_LINE + "\n" and "evil" not in out
+
+
+def test_heal_scope_switch(tmp_path: Path, monkeypatch, capsys) -> None:
+	for value in ("false", "FALSE"):
+		out, _ = _run_scope(tmp_path, SCOPE_MARKER, monkeypatch, switch=value)
+		assert out == ""
+	assert "::warning::" not in capsys.readouterr().err
+	out, _ = _run_scope(tmp_path, SCOPE_MARKER, monkeypatch, switch="maybe\x1b[31m")
+	assert out == ""
+	err = capsys.readouterr().err
+	assert "::warning::HEAL_CLARIFY_SCOPE_FACTS_ENABLED=maybe[31m is not true/false" in err and "\x1b" not in err
+	for value in (None, "", "TRUE", "true"):
+		out, _ = _run_scope(tmp_path, SCOPE_MARKER, monkeypatch, switch=value)
+		assert out == SCOPE_LINE + "\n"
+
+
+def test_heal_scope_needs_a_heal_issue(tmp_path: Path, monkeypatch) -> None:
+	out, _ = _run_scope(tmp_path, SCOPE_MARKER, monkeypatch, labels=("bug",))
+	assert out == ""
+	out, _ = _run_scope(tmp_path, SCOPE_MARKER + "\n" + HEAL_FP + "\n", monkeypatch, labels=())
+	assert out == SCOPE_LINE + "\n"
+
+
+def test_heal_scope_line_follows_api_lines_and_absent_flag_keeps_old_output(tmp_path: Path, monkeypatch) -> None:
+	runner = _Runner((0, json.dumps({"data": {"r0": {"i12": {"__typename": "Issue", "title": "t", "state": "OPEN"}}}})))
+	out, _ = _run_scope(tmp_path, SCOPE_MARKER, monkeypatch, text="Depends on #12\n", runner=runner)
+	lines = out.splitlines()
+	assert lines[0].startswith("Read from the GitHub API") and lines[1].startswith("- Issue owner/repo#12: open")
+	assert lines[-1] == SCOPE_LINE and len(lines) == 3
+	out, summary = _run_scope(tmp_path, SCOPE_MARKER, monkeypatch, scope_arg=False)
+	assert out == "" and "heal_scope_paths" not in summary
+
+
+def test_heal_scope_re_imports_under_isolated_mode() -> None:
+	code = (
+		"import importlib.util, sys\n"
+		f"spec = importlib.util.spec_from_file_location('cgf', {str(SCRIPT)!r})\n"
+		"mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+		"pattern, source = mod._load_heal_scope_re()\n"
+		"print(source); print(pattern.pattern)\n"
+	)
+	result = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, check=False,
+		env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin"})
+	assert result.returncode == 0, result.stderr
+	source, pattern = result.stdout.splitlines()[:2]
+	assert source == "import"
+	assert pattern == facts.HEAL_SCOPE_RE_PARITY.pattern
+
+
+def test_heal_scope_falls_back_to_the_parity_copy_when_not_staged(tmp_path: Path) -> None:
+	import shutil
+
+	staged = tmp_path / "staged"
+	staged.mkdir()
+	shutil.copy(SCRIPT, staged / SCRIPT.name)
+	body = tmp_path / "body.txt"
+	body.write_text(SCOPE_MARKER + "\n" + HEAL_FP + "\n", encoding="utf-8")
+	output = tmp_path / "facts.txt"
+	result = subprocess.run(
+		[sys.executable, "-I", "-B", str(staged / SCRIPT.name), "--repo", REPO, "--text-file", str(body),
+			"--output", str(output), "--heal-scope-file", str(body)],
+		capture_output=True, text=True, check=False, env={"PATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"},
+	)
+	assert result.returncode == 0, result.stderr
+	assert output.read_text(encoding="utf-8") == SCOPE_LINE + "\n"
+	assert json.loads(result.stdout)["heal_scope_paths"] == 2
+
+
+def test_respond_workflow_wires_the_heal_scope_file() -> None:
+	workflow = (ROOT / ".github" / "workflows" / "orchestrate_clarify_respond.yml").read_text(encoding="utf-8")
+	step = workflow.split("- name: Fetch GitHub facts for the questions", 1)[1].split("\n      - name:", 1)[0]
+	assert "HEAL_CLARIFY_SCOPE_FACTS_ENABLED: ${{ vars.HEAL_CLARIFY_SCOPE_FACTS_ENABLED || 'true' }}" in step
+	assert "grep -q -- '--heal-scope-file' \"${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_github_facts.py\"" in step
+	assert 'HEAL_SCOPE_ARGS=(--heal-scope-file "${RUNTIME_DIR}/issue_body.txt")' in step
+	assert '"${HEAL_SCOPE_ARGS[@]}"' in step
+	assert "--heal-scope-file \"${RUNTIME_DIR}/clarification_comment.txt\"" not in workflow

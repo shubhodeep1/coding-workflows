@@ -2028,6 +2028,12 @@ if args[:1] == ["api"]:
 				sys.stdout.write(json.dumps(state["graphql_response"]))
 				sys.exit(1)
 			out(json.dumps(state["graphql_response"]))
+		if "query HealRescopeIssue" in query_text:
+			# Heal plan-hold rescope (P3): the held issue with its edit history.
+			state.setdefault("rescope_issue_queries", []).append(query_text)
+			if "rescope_issue_graphql" not in state:
+				fail("HTTP 502")
+			out(json.dumps(state["rescope_issue_graphql"]))
 		if "query HealBudgetHolds" in query_text:
 			# Held heal issues (#11463): one batched comment read per repository.
 			# graphql_hold_response is the raw response; unset fails like an API error.
@@ -11456,7 +11462,71 @@ def test_intake_compose_payload_keys_match_validation_failure_keys() -> None:
 	match = re.search(r"jq '\{([^}]*)\}", body)
 	assert match, body
 	keys = {key.strip() for key in match.group(1).split(",")}
-	assert keys == set(heal.VALIDATION_FAILURE_PAYLOAD_KEYS)
+	assert keys == set(heal.VALIDATION_FAILURE_PAYLOAD_KEYS | heal.VALIDATION_FAILURE_OPTIONAL_PAYLOAD_KEYS)
+
+
+# --- Harness family (issue #12802) ------------------------------------------
+# A diagnosis_harness validation report may name the harness family the
+# validate run rendered, so the heal scope can list that family's templates.
+
+
+def test_validation_payload_harness_family_only_for_diagnosis_harness_and_known_family() -> None:
+	built = _val_payload(stage="diagnose", reason="diagnosis_harness", harness_family="node-hardhat-solidity")
+	assert built["harness_family"] == "node-hardhat-solidity"
+	assert set(built) == heal.VALIDATION_FAILURE_PAYLOAD_KEYS | heal.VALIDATION_FAILURE_OPTIONAL_PAYLOAD_KEYS
+	assert heal.validate_payload(built)["harness_family"] == "node-hardhat-solidity"
+	# The fingerprint inputs are unchanged, so the same failure keeps its key.
+	plain = _val_payload(stage="diagnose", reason="diagnosis_harness")
+	assert set(plain) == heal.VALIDATION_FAILURE_PAYLOAD_KEYS
+	assert plain["validation_signature"] == built["validation_signature"]
+	for family in ("unknown-family", "../x", "_shared", "node-runtime/../x", ""):
+		assert "harness_family" not in _val_payload(stage="diagnose", reason="diagnosis_harness", harness_family=family), family
+	assert "harness_family" not in _val_payload(stage="diagnose", reason="owner_paths", harness_family="node-runtime")
+
+
+def test_validate_payload_drops_unknown_harness_family_without_raising() -> None:
+	base = _val_payload(stage="diagnose", reason="diagnosis_harness")
+	for bad in ("unknown", "../../scripts", "_shared", 7, None, ["node-runtime"]):
+		payload = dict(base, harness_family=bad)
+		assert heal.validate_payload(payload)["harness_family"] is None, bad
+	other_reason = dict(_val_payload(stage="diagnose", reason="owner_paths"), harness_family="node-runtime")
+	assert heal.validate_payload(other_reason)["harness_family"] is None
+	assert heal.validate_payload(base)["harness_family"] is None
+	# Any other extra key is still refused.
+	with pytest.raises(ValueError):
+		heal.validate_payload(dict(base, harness_paths=["x"]))
+
+
+def test_validation_issue_body_shows_harness_family_only_when_set() -> None:
+	with_family = heal.validate_payload(_val_payload(stage="diagnose", reason="diagnosis_harness", harness_family="node-hardhat-solidity"))
+	lines = heal._context_lines(with_family, run_summaries=[])
+	index = lines.index("- **Validation reason:** `diagnosis_harness`")
+	assert lines[index + 1] == "- **Harness family:** `node-hardhat-solidity`"
+	without = heal.validate_payload(_val_payload(stage="diagnose", reason="diagnosis_harness"))
+	assert not any("Harness family" in line for line in heal._context_lines(without, run_summaries=[]))
+
+
+def test_validation_cli_passes_harness_family(tmp_path: Path) -> None:
+	signature = tmp_path / "sig.txt"
+	signature.write_text("harness failed\n")
+	common = ["build-validation-payload", "--repo", CONSUMER_REPO, "--issue-number", str(_VAL_TRACKING), "--run-id", _VAL_RUN_ID,
+		"--wrapper-sha", SHA_A, "--stage", "diagnose", "--reason", "diagnosis_harness", "--signature-file", str(signature)]
+	built = json.loads(_val_cli(*common, "--harness-family", "node-hardhat-solidity").stdout)
+	assert built["harness_family"] == "node-hardhat-solidity"
+	assert "harness_family" not in json.loads(_val_cli(*common, "--harness-family", "../x").stdout)
+	assert "harness_family" not in json.loads(_val_cli(*common).stdout)
+
+
+def test_intake_freezes_harness_family_behind_default_on_switch() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED:-true' in text
+	assert '--arg harness_family "${HARNESS_FAMILY_SCOPE}"' in text
+	assert '+ (($ARGS.named.harness_family // "") as $hf | if $hf != "" then {harness_family: $hf} else {} end)' in text
+	assert '+ (if $key == "self_workflows" and ((.harness_family // "") != "") then {harness_family: .harness_family} else {} end)' in text
+	freeze = text.split("HARNESS_FAMILY_SCOPE=\"\"\n", 1)[1].split("\n# In the freeze program below", 1)[0]
+	assert '"${SOURCE_KIND:-}" = "validation_failure"' in freeze and '"${VALIDATION_REASON:-}" = "diagnosis_harness"' in freeze
+	workflow = (REPO_ROOT / ".github" / "workflows" / "workflow-failure-heal-intake.yml").read_text(encoding="utf-8")
+	assert "HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED: ${{ vars.HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED || 'true' }}" in workflow
 
 
 # --- Linked runs (issue #8248) ----------------------------------------------
@@ -16450,6 +16520,16 @@ def test_red_main_group_key_only_for_default_branch_push_ci() -> None:
 		assert heal.red_main_group_reason(*args, **facts) == reason, (args, facts)
 	assert heal.red_main_group_reason("CI", "tests", "main", **RED_MAIN_CI) == "ok"
 	assert "no API call" in (heal.red_main_group_key.__doc__ or "")
+	# #12803: a scheduled CI run on the default branch shares the push job key.
+	scheduled = {**RED_MAIN_CI, "event": "schedule"}
+	assert heal.red_main_group_reason("CI", "tests", "main", **scheduled) == "ok"
+	assert heal.red_main_group_key("CI", "tests", "main", **scheduled) == key
+	# The scheduled nightly self-test never gets the job key; off the default branch nothing does.
+	nightly = {**scheduled, "workflow_path": ".github/workflows/nightly-validation-selftest.yml"}
+	assert heal.red_main_group_reason("Nightly Validation Self-Test", "selftest", "main", **nightly) == "not_ci_workflow"
+	assert heal.red_main_group_key("Nightly Validation Self-Test", "selftest", "main", **nightly) == ""
+	assert heal.red_main_group_reason("CI", "tests", "feature/x", **scheduled) == "not_default_branch_push"
+	assert heal.red_main_group_key("CI", "tests", "feature/x", **scheduled) == ""
 
 
 def test_budget_decision_red_main_group_hit_miss_branch_and_switch_off(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -16628,12 +16708,15 @@ def _red_main_test_issue(number: int, *, fp: str, group: str, test_group: str, s
 	return issue
 
 
-def _red_main_key_cli(capsys: pytest.CaptureFixture[str], tmp_path: Path, job: str, log_text: str | None, *, test_grouping: str = "true") -> dict:
-	argv = ["red-main-group-key", "--workflow-name", "CI", "--failing-job", job, "--branch", "main",
-		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml",
+def _red_main_key_cli(
+	capsys: pytest.CaptureFixture[str], tmp_path: Path, job: str, log_text: str | None, *, test_grouping: str = "true",
+	workflow_name: str = "CI", event: str = "push", workflow_path: str = ".github/workflows/ci.yml", branch: str = "main",
+) -> dict:
+	argv = ["red-main-group-key", "--workflow-name", workflow_name, "--failing-job", job, "--branch", branch,
+		"--default-branch", "main", "--event", event, "--workflow-path", workflow_path,
 		"--test-grouping", test_grouping]
 	if log_text is not None:
-		tests_json = tmp_path / f"tests-{abs(hash(job + log_text))}.json"
+		tests_json = tmp_path / f"tests-{abs(hash(workflow_path + event + branch + job + log_text))}.json"
 		tests_json.write_text(json.dumps(heal.extract_failing_tests(log_text)), encoding="utf-8")
 		argv += ["--failing-tests-json", str(tests_json)]
 	assert heal.main(argv) == 0
@@ -16647,7 +16730,7 @@ def test_red_main_test_group_key_replays_10335_and_10340_into_one_heal(tmp_path:
 	assert delta["test_reason"] == shard["test_reason"] == "ok"
 	assert delta["key"] != shard["key"]
 	assert re.fullmatch(r"[0-9a-f]{64}", delta["test_key"]) and delta["test_key"] == shard["test_key"]
-	assert delta["test_key"] == hashlib.sha256(f"red-main-test|ci|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
+	assert delta["test_key"] == hashlib.sha256(f"red-main-test|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
 	assert delta["test_key"] == heal.red_main_test_group_key("CI [cycle:3]", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
 	# #10335 is open with run 1's keys; run 2 (another job, another fingerprint) records there.
 	first = _red_main_test_issue(10335, fp="1" * 64, group=delta["key"], test_group=delta["test_key"])
@@ -16665,6 +16748,91 @@ def test_red_main_test_group_key_replays_10335_and_10340_into_one_heal(tmp_path:
 	# Not a red-main run: no test key.
 	assert heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "feature/x", **RED_MAIN_CI) == ""
 	assert heal.red_main_test_group_key("CI", "not a node", "main", **RED_MAIN_CI) == ""
+
+
+RED_MAIN_NIGHTLY_CLI = {
+	"workflow_name": "Nightly Validation Self-Test",
+	"event": "schedule",
+	"workflow_path": ".github/workflows/nightly-validation-selftest.yml",
+}
+
+
+def test_red_main_test_group_key_matches_nightly_to_open_ci_heal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	# #12803 (#11425 duplicated #11292): a nightly self-test failure of the
+	# test an open CI heal carries records there instead of filing a heal.
+	ci = _red_main_key_cli(capsys, tmp_path, "tests-main-delta", _red_main_test_log())
+	assert ci["reason"] == ci["test_reason"] == "ok" and ci["key"] and ci["test_key"]
+	nightly = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log(), **RED_MAIN_NIGHTLY_CLI)
+	assert nightly == {"key": "", "reason": "not_ci_workflow", "test_key": ci["test_key"], "test_reason": "ok"}
+	open_ci_heal = _red_main_test_issue(11292, fp="1" * 64, group=ci["key"], test_group=ci["test_key"])
+	decision = heal.budget_decision([open_ci_heal], fp="2" * 64, now=P5_NOW, red_main_group=None, red_main_test_group=nightly["test_key"])
+	assert decision["action"] == "duplicate" and decision["match"] == "red_main_group"
+	assert decision["existing_issue"] == 11292 and decision["red_main_group_via"] == "test"
+	# A different failing test keeps its own heal.
+	other = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log("tests/test_alpha.py::test_first"), **RED_MAIN_NIGHTLY_CLI)
+	assert other["test_key"] and other["test_key"] != ci["test_key"]
+	assert heal.budget_decision([open_ci_heal], fp="2" * 64, now=P5_NOW, red_main_test_group=other["test_key"])["action"] == "open"
+
+
+def test_red_main_group_key_scheduled_ci_gets_both_keys(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	push = _red_main_key_cli(capsys, tmp_path, "tests-system-python (3)", _red_main_test_log())
+	scheduled = _red_main_key_cli(capsys, tmp_path, "tests-system-python (3)", _red_main_test_log(), event="schedule")
+	assert scheduled["reason"] == scheduled["test_reason"] == "ok"
+	assert re.fullmatch(r"[0-9a-f]{64}", scheduled["key"]) and re.fullmatch(r"[0-9a-f]{64}", scheduled["test_key"])
+	assert scheduled["key"] == push["key"] and scheduled["test_key"] == push["test_key"]
+
+
+def test_red_main_test_group_nightly_selftest_gets_test_key_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	nightly = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log(), **RED_MAIN_NIGHTLY_CLI)
+	assert nightly["key"] == "" and nightly["reason"] == "not_ci_workflow"
+	assert nightly["test_reason"] == "ok" and re.fullmatch(r"[0-9a-f]{64}", nightly["test_key"])
+	nightly_facts = {"default_branch": "main", "event": "schedule", "workflow_path": RED_MAIN_NIGHTLY_CLI["workflow_path"]}
+	assert heal.red_main_test_group_reason("Nightly Validation Self-Test", RED_MAIN_TEST_NODE, "main", **nightly_facts) == "ok"
+	assert heal.red_main_test_group_key("Nightly Validation Self-Test", RED_MAIN_TEST_NODE, "main", **nightly_facts) == nightly["test_key"]
+	assert heal.red_main_test_group_reason("", RED_MAIN_TEST_NODE, "main", **nightly_facts) == "no_job"
+	# A manually dispatched nightly run gets neither key.
+	dispatched = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log(), **{**RED_MAIN_NIGHTLY_CLI, "event": "workflow_dispatch"})
+	assert dispatched == {"key": "", "reason": "not_default_branch_push", "test_key": "", "test_reason": "not_default_branch_push"}
+	# The body carries only the test header line, and the validator accepts it.
+	body = _p5_body(cause=P5_CAUSE, red_main_test_group=nightly["test_key"])
+	assert f"<!-- {heal.MARKER_PREFIX}red-main-test-group={nightly['test_key']} -->" in body
+	assert f"{heal.MARKER_PREFIX}red-main-group=" not in body
+	assert heal.validate_heal_issue_body_routing(body, target_branch="main", integration_branch=None) == ""
+	assert heal.parse_red_main_test_group_marker(body) == nightly["test_key"]
+	assert heal.parse_red_main_group_marker(body) == ""
+
+
+def test_red_main_test_group_ineligible_runs_get_no_test_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	for extra in ({"branch": "feature/x"}, {**RED_MAIN_NIGHTLY_CLI, "branch": "feature/x"}, {"event": "pull_request"}):
+		out = _red_main_key_cli(capsys, tmp_path, "tests", _red_main_test_log(), **extra)
+		assert out == {"key": "", "reason": "not_default_branch_push", "test_key": "", "test_reason": "not_default_branch_push"}, extra
+	other_workflow = _red_main_key_cli(capsys, tmp_path, "implement", _red_main_test_log(), workflow_name="AI Implement", event="push", workflow_path=".github/workflows/implement.yml")
+	assert other_workflow == {"key": "", "reason": "not_ci_workflow", "test_key": "", "test_reason": "not_ci_workflow"}
+	scheduled_other = _red_main_key_cli(capsys, tmp_path, "implement", _red_main_test_log(), workflow_name="AI Implement", event="schedule", workflow_path=".github/workflows/implement.yml")
+	assert scheduled_other["test_key"] == "" and scheduled_other["test_reason"] == "not_ci_workflow"
+	# No valid node id in the logs: no test key, today's fingerprint/cause rules decide.
+	no_node_log = "2026-11-30T10:00:00.0000000Z FAILED src/x.py::test_y - boom\n"
+	no_test = _red_main_key_cli(capsys, tmp_path, "selftest", no_node_log, **RED_MAIN_NIGHTLY_CLI)
+	assert no_test == {"key": "", "reason": "not_ci_workflow", "test_key": "", "test_reason": "no_test"}
+	fp = "1" * 64
+	issues = [_red_main_issue(9801, fp=fp, group="e" * 64)]
+	baseline = heal.budget_decision(issues, fp=fp, now=P5_NOW)
+	assert heal.budget_decision(issues, fp=fp, now=P5_NOW, red_main_test_group=no_test["test_key"] or None) == baseline
+	assert baseline["action"] == "duplicate" and baseline["match"] == "fingerprint"
+
+
+def test_red_main_test_group_legacy_key_heal_does_not_match_new_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	# #12803 transition (documented): a heal opened before #12803 carries the
+	# old `red-main-test|<workflow>|<node>|<branch>` key, so a nightly failure
+	# of that test opens one more heal; later reports match the new heal.
+	legacy_key = hashlib.sha256(f"red-main-test|ci|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
+	nightly = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log(), **RED_MAIN_NIGHTLY_CLI)
+	assert nightly["test_key"] and nightly["test_key"] != legacy_key
+	legacy_heal = _red_main_test_issue(11292, fp="1" * 64, group="e" * 64, test_group=legacy_key)
+	assert heal.budget_decision([legacy_heal], fp="2" * 64, now=P5_NOW, red_main_test_group=nightly["test_key"])["action"] == "open"
+	new_heal = _red_main_test_issue(11425, fp="3" * 64, group="f" * 64, test_group=nightly["test_key"])
+	decision = heal.budget_decision([legacy_heal, new_heal], fp="2" * 64, now=P5_NOW, red_main_test_group=nightly["test_key"])
+	assert decision["action"] == "duplicate" and decision["existing_issue"] == 11425 and decision["red_main_group_via"] == "test"
 
 
 def test_red_main_group_key_strips_matrix_suffix_only_with_test_grouping() -> None:
@@ -18124,7 +18292,9 @@ def test_heal_scope_script_closure_wiring_contract() -> None:
 	assert helper.count("heal-scope step-scripts") == 1
 	assert "gh api" not in helper and "gh_api" not in helper and "gh_retry" not in helper
 	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
-	assert workflow.count("WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED || 'true' }}") == 2
+	# Intake and recovery-scan, plus recovery-candidates, so the plan-hold
+	# rescope's render= version is computed the same way in both scan jobs (P3).
+	assert workflow.count("WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED || 'true' }}") == 3
 	assert workflow.count("WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE || '10' }}") == 2
 	assert workflow.count("HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}") == 2
 	# The Python defaults keep the closure off for a caller that does not pass the flag.
@@ -19458,3 +19628,862 @@ def test_intake_release_blocker_repeat_never_reaches_the_repeat_alert() -> None:
 	assert '[ "${SOURCE_KIND}" = "release_blocker" ] || _heal_repeat_alert_prepare "${EXISTING_REPO}" "${EXISTING}"' in duplicate_arm
 	# The release-blocker WARNING still exits before the repeat-alert send.
 	assert duplicate_arm.index('"WARNING" >/dev/null 2>&1 || true\n\t\t\texit 0') < duplicate_arm.index("_heal_repeat_alert_send ")
+
+
+# --- Linked-run workflow scope (P1, Refs #12667) ------------------------------
+# Heal #8287: release gate run 40746491161 dispatched internal-memory-maintenance.yml
+# as run 40752760153 (calls memory_maintenance.yml), which was cancelled after a
+# timeout in scripts/ai_memory_lib.py. The linked run, its workflows, its ref and
+# its failing step's scripts must reach the frozen scope when every provenance
+# rule holds.
+
+_LRS_PARENT_ID = 40746491161
+_LRS_LINKED_ID = 40752760153
+_LRS_PARENT_JOB_ID = 55501
+_LRS_LINKED_JOB_ID = 123043536675
+_LRS_PARENT_WF = ".github/workflows/test-and-mark-stable.yml"
+_LRS_LINKED_WF = ".github/workflows/internal-memory-maintenance.yml"
+_LRS_CALLEE_WF = ".github/workflows/memory_maintenance.yml"
+_LRS_STEP = "Extract repository learnings (fail-open)"
+
+
+def _lrs_parent_run(*, actor: str | None = "shubhodeep1", head_branch: str = "main") -> dict:
+	run = {"id": _LRS_PARENT_ID, "repository": {"full_name": SELF_REPO}, "head_repository": {"full_name": SELF_REPO},
+		"event": "workflow_dispatch", "head_branch": head_branch, "status": "completed", "conclusion": "failure", "path": _LRS_PARENT_WF,
+		"created_at": "2026-12-01T18:38:30Z", "updated_at": "2026-12-01T19:41:00Z"}
+	if actor is not None:
+		run["triggering_actor"] = {"login": actor}
+	return run
+
+
+def _lrs_parent_jobs() -> dict:
+	return {"jobs": [{"id": _LRS_PARENT_JOB_ID, "name": "e2e-smoke-test", "status": "completed", "conclusion": "failure",
+		"started_at": "2026-12-01T18:39:00Z", "completed_at": "2026-12-01T19:40:00Z",
+		"steps": [{"name": "Run gate", "status": "completed", "conclusion": "failure", "started_at": "2026-12-01T18:39:10Z", "completed_at": "2026-12-01T19:39:50Z"}]}]}
+
+
+def _lrs_linked_run(run_id: int = _LRS_LINKED_ID, *, conclusion: str = "cancelled", created_at: str = "2026-12-01T19:16:08Z",
+		actor: str | None = "shubhodeep1", referenced: list[str] | None = None, event: str = "workflow_dispatch") -> dict:
+	refs = referenced if referenced is not None else [f"{SELF_REPO}/{_LRS_CALLEE_WF}@" + "b" * 40]
+	run = {"id": run_id, "repository": {"full_name": SELF_REPO}, "head_repository": {"full_name": SELF_REPO}, "event": event,
+		"head_branch": "promote-candidate", "status": "completed", "conclusion": conclusion, "created_at": created_at,
+		"updated_at": "2026-12-01T19:40:00Z", "path": _LRS_LINKED_WF, "referenced_workflows": [{"path": ref} for ref in refs],
+		"html_url": f"https://github.com/{SELF_REPO}/actions/runs/{run_id}"}
+	if actor is not None:
+		run["triggering_actor"] = {"login": actor}
+	return run
+
+
+def _lrs_linked_jobs(job_id: int = _LRS_LINKED_JOB_ID) -> dict:
+	return {"jobs": [{"id": job_id, "name": "maintenance / memory_maintenance", "status": "completed", "conclusion": "cancelled", "steps": [
+		{"name": "Set up job", "status": "completed", "conclusion": "success", "started_at": "2026-12-01T19:16:20Z", "completed_at": "2026-12-01T19:16:25Z"},
+		{"name": _LRS_STEP, "status": "completed", "conclusion": "cancelled", "started_at": "2026-12-01T19:16:30Z", "completed_at": "2026-12-01T19:39:00Z"},
+	]}]}
+
+
+def _lrs_stage(tmp_path: Path, linked: list[tuple[dict, dict]], *, log_map: dict | None = None, parent_run: dict | None = None) -> dict[str, str]:
+	linked_dir = tmp_path / "linked_runs"
+	linked_dir.mkdir(exist_ok=True)
+	ids = []
+	for run, jobs in linked:
+		(linked_dir / f"run-{run['id']}.json").write_text(json.dumps(run))
+		(linked_dir / f"run-{run['id']}-jobs.json").write_text(json.dumps(jobs))
+		ids.append(str(run["id"]))
+	(linked_dir / "fetched_ids.txt").write_text("".join(f"{run_id}\n" for run_id in ids))
+	if log_map is None:
+		log_map = {run_id: [{"run_id": _LRS_PARENT_ID, "job_id": _LRS_PARENT_JOB_ID}] for run_id in ids}
+	(linked_dir / "parent_log_map.json").write_text(json.dumps(log_map))
+	(tmp_path / "parent-info.json").write_text(json.dumps(parent_run if parent_run is not None else _lrs_parent_run()))
+	(tmp_path / "parent-jobs.json").write_text(json.dumps(_lrs_parent_jobs()))
+	return {"linked_dir": str(linked_dir), "log_map": str(linked_dir / "parent_log_map.json"),
+		"parent_run": str(tmp_path / "parent-info.json"), "parent_jobs": str(tmp_path / "parent-jobs.json")}
+
+
+def _lrs_cli(staged: dict[str, str], *, repo: str = SELF_REPO, self_repo: str = SELF_REPO, enabled: str = "true", max_runs: int | None = None) -> tuple[dict, str]:
+	cmd = [sys.executable, str(LIB_PATH), "heal-scope", "linked-scope", "--linked-dir", staged["linked_dir"], "--parent-log-map", staged["log_map"],
+		"--repo", repo, "--self-repo", self_repo, "--enabled", enabled, "--parent-run-json", staged["parent_run"], "--parent-jobs-json", staged["parent_jobs"]]
+	if max_runs is not None:
+		cmd += ["--max-runs", str(max_runs)]
+	result = subprocess.run(cmd, capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	return json.loads(result.stdout), result.stderr
+
+
+def test_linked_scope_accepts_8287_shaped_linked_run(tmp_path: Path) -> None:
+	staged = _lrs_stage(tmp_path, [(_lrs_linked_run(), _lrs_linked_jobs())])
+	result, stderr = _lrs_cli(staged, max_runs=2)
+	assert result == {"schema": "heal_linked_scope.v1", "runs": [{
+		"ref": f"{SELF_REPO}:{_LRS_LINKED_ID}", "run_id": _LRS_LINKED_ID, "parent_run_id": _LRS_PARENT_ID,
+		"event": "workflow_dispatch", "head_branch": "promote-candidate", "head_repository": SELF_REPO,
+		"workflow_paths": [_LRS_LINKED_WF, _LRS_CALLEE_WF],
+		"step": {"job_id": _LRS_LINKED_JOB_ID, "job_name": "maintenance / memory_maintenance", "step_name": _LRS_STEP, "selection": "cancelled"},
+	}]}
+	assert f"WORKFLOW_HEAL linked_run_scope run={_LRS_LINKED_ID} outcome=added reason=none paths=2" in stderr.splitlines()
+	# The shared failing-step rule: failure first, then cancelled, then the longest step.
+	jobs = _lrs_linked_jobs()
+	jobs["jobs"][0]["steps"][0]["conclusion"] = "failure"
+	assert heal._heal_linked_scope_failing_step(jobs)["selection"] == "failed"
+	for step in jobs["jobs"][0]["steps"]:
+		step["conclusion"] = "success"
+	longest = heal._heal_linked_scope_failing_step(jobs)
+	assert longest["step_name"] == _LRS_STEP and longest["selection"] == "longest"
+	assert heal._heal_linked_scope_failing_step({"jobs": [{"conclusion": "success", "steps": []}]}) is None
+
+
+def test_linked_scope_rejects_each_provenance_reason(tmp_path: Path) -> None:
+	cases = {
+		"conclusion": ({"conclusion": "success"}, {}, {}),
+		"outside_window": ({"created_at": "2026-12-01T19:40:01Z"}, {}, {}),
+		"actor_mismatch": ({"actor": "someone-else"}, {}, {}),
+		"actor_missing": ({"actor": None}, {}, {}),
+		"consumer_heal": ({}, {"repo": SELF_REPO, "self_repo": CONSUMER_REPO}, {}),
+		"switch_off": ({}, {"enabled": "false"}, {}),
+	}
+	for reason, (run_kwargs, cli_kwargs, _) in cases.items():
+		case_dir = tmp_path / reason
+		case_dir.mkdir()
+		staged = _lrs_stage(case_dir, [(_lrs_linked_run(**run_kwargs), _lrs_linked_jobs())])
+		result, stderr = _lrs_cli(staged, **cli_kwargs)
+		assert result == {"schema": "heal_linked_scope.v1", "runs": []}, reason
+		assert f"WORKFLOW_HEAL linked_run_scope run={_LRS_LINKED_ID} outcome=rejected reason={reason} paths=0" in stderr.splitlines(), (reason, stderr)
+	# A missing actor on the parent side fails too.
+	parent_dir = tmp_path / "actor_missing_parent"
+	parent_dir.mkdir()
+	staged = _lrs_stage(parent_dir, [(_lrs_linked_run(), _lrs_linked_jobs())], parent_run=_lrs_parent_run(actor=None))
+	assert _lrs_cli(staged)[0]["runs"] == [] and "reason=actor_missing" in _lrs_cli(staged)[1]
+	# A run no failed job's log named (absent from the map) is malformed.
+	malformed_dir = tmp_path / "malformed"
+	malformed_dir.mkdir()
+	staged = _lrs_stage(malformed_dir, [(_lrs_linked_run(), _lrs_linked_jobs())], log_map={})
+	result, stderr = _lrs_cli(staged)
+	assert result["runs"] == [] and "reason=malformed paths=0" in stderr
+	# An internal error (no linked dir) prints the empty document and exits 0.
+	cmd = [sys.executable, str(LIB_PATH), "heal-scope", "linked-scope", "--linked-dir", str(tmp_path / "missing"), "--repo", SELF_REPO, "--self-repo", SELF_REPO]
+	broken = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	assert broken.returncode == 0 and json.loads(broken.stdout) == {"schema": "heal_linked_scope.v1", "runs": []}
+
+
+def test_linked_scope_drops_foreign_referenced_workflow(tmp_path: Path) -> None:
+	run = _lrs_linked_run(referenced=[f"{SELF_REPO}/{_LRS_CALLEE_WF}@main", "evil/repo/.github/workflows/steal.yml@main"])
+	result, stderr = _lrs_cli(_lrs_stage(tmp_path, [(run, _lrs_linked_jobs())]))
+	assert result["runs"][0]["workflow_paths"] == [_LRS_LINKED_WF, _LRS_CALLEE_WF]
+	assert "steal.yml" not in json.dumps(result) and "paths=2" in stderr
+
+
+def test_linked_scope_run_cap_keeps_three_refs(tmp_path: Path) -> None:
+	ids = [_LRS_LINKED_ID, _LRS_LINKED_ID + 1, _LRS_LINKED_ID + 2]
+	runs = [(_lrs_linked_run(ids[0]), _lrs_linked_jobs(1)),
+		(_lrs_linked_run(ids[1], referenced=[f"{SELF_REPO}/.github/workflows/second.yml@main"]), _lrs_linked_jobs(2)),
+		(_lrs_linked_run(ids[2], referenced=[f"{SELF_REPO}/.github/workflows/third.yml@main"]), _lrs_linked_jobs(3))]
+	staged = _lrs_stage(tmp_path, runs)
+	# One parent ref leaves room for two linked refs.
+	result, stderr = _lrs_cli(staged, max_runs=2)
+	assert [run["run_id"] for run in result["runs"]] == ids[:2]
+	assert f"WORKFLOW_HEAL linked_run_scope run={ids[2]} outcome=rejected reason=run_cap paths=0" in stderr.splitlines()
+	assert "third.yml" not in json.dumps(result)
+	# The rendered marker holds 3 refs and passes check-marker.
+	root = tmp_path / "repo"
+	tree = {path: "name: x\non: workflow_dispatch\njobs: {}\n" for path in (_LRS_PARENT_WF, _LRS_LINKED_WF, _LRS_CALLEE_WF, ".github/workflows/second.yml", ".github/workflows/third.yml")}
+	sha = _sss_git_repo(root, tree)
+	parent_ref = f"{SELF_REPO}:{_LRS_PARENT_ID}"
+	linked_paths = [path for run in result["runs"] for path in run["workflow_paths"]]
+	data = {"crash_file": "", "runs": [parent_ref] + [run["ref"] for run in result["runs"]], "workflow_paths": [_LRS_PARENT_WF] + linked_paths,
+		"changed_files": [], "failing_tests": {"names": [], "files": []}}
+	(tmp_path / "scope_inputs.json").write_text(json.dumps(data))
+	env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+	marker = subprocess.run([sys.executable, str(LIB_PATH), "heal-scope", "render", "--input-json", str(tmp_path / "scope_inputs.json"), "--checkout", str(root), "--ref", sha],
+		capture_output=True, text=True, check=True, env=env).stdout
+	assert all(f"{SELF_REPO}:{run_id}" in marker for run_id in (_LRS_PARENT_ID, *ids[:2])) and f":{ids[2]}" not in marker
+	assert ".github/workflows/third.yml" not in marker
+	(tmp_path / "marker.txt").write_text(marker)
+	check = subprocess.run([sys.executable, str(LIB_PATH), "heal-scope", "check-marker", "--marker-file", str(tmp_path / "marker.txt")], capture_output=True, text=True, env=env)
+	assert check.returncode == 0 and json.loads(check.stdout)["status"] == "valid", check.stdout
+	# With three parent refs there is no room left.
+	assert _lrs_cli(staged, max_runs=0)[0]["runs"] == []
+
+
+def test_linked_runs_summaries_add_per_job_parents(tmp_path: Path) -> None:
+	log_a = tmp_path / "a.txt"
+	log_b = tmp_path / "b.txt"
+	log_a.write_text(f"dispatched https://github.com/{SELF_REPO}/actions/runs/701\n")
+	log_b.write_text(f"watched https://github.com/{SELF_REPO}/actions/runs/702 and https://github.com/{SELF_REPO}/actions/runs/701\n")
+	summaries = tmp_path / "summaries.json"
+	summaries.write_text(json.dumps([{"run_id": "500", "job_id": "11", "log_file": str(log_a)}, {"run_id": "500", "job_id": "12", "log_file": str(log_b)}]))
+	base = [sys.executable, str(LIB_PATH), "linked-runs", "--log-files", str(log_a), str(log_b), "--repo", SELF_REPO, "--limit", "4"]
+	env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+	plain = subprocess.run(base, capture_output=True, text=True, check=True, env=env).stdout
+	assert "parents" not in plain
+	with_parents = json.loads(subprocess.run(base + ["--summaries-json", str(summaries)], capture_output=True, text=True, check=True, env=env).stdout)
+	assert [{key: value for key, value in ref.items() if key != "parents"} for ref in with_parents] == json.loads(plain)
+	assert {ref["run_id"]: ref["parents"] for ref in with_parents} == {
+		"702": [{"run_id": 500, "job_id": 12}], "701": [{"run_id": 500, "job_id": 11}, {"run_id": 500, "job_id": 12}]}
+
+
+_LRS_MEMORY_TREE = {
+	_LRS_PARENT_WF: (
+		"name: Test & Mark Stable Release\non: workflow_dispatch\njobs:\n  e2e-smoke-test:\n    runs-on: ubuntu-latest\n    steps:\n"
+		"      - name: Run gate\n        run: bash scripts/release_gate.sh\n"
+	),
+	_LRS_LINKED_WF: "name: Internal memory maintenance\non: workflow_dispatch\njobs:\n  maintenance:\n    uses: ./.github/workflows/memory_maintenance.yml\n",
+	_LRS_CALLEE_WF: (
+		"name: Memory maintenance\non: workflow_call\njobs:\n  memory_maintenance:\n    runs-on: ubuntu-latest\n    steps:\n"
+		f"      - name: {_LRS_STEP}\n        run: |\n          source scripts/memory_helpers.sh\n          memory_extract_learnings\n"
+	),
+	"scripts/release_gate.sh": "#!/bin/bash\necho gate\n",
+	"scripts/memory_helpers.sh": 'memory_extract_learnings() { python3 "${MEMORY_SCRIPTS_DIR}/ai_memory_lib.py" extract; }\n',
+	"scripts/ai_memory_lib.py": "print('learn')\n",
+}
+
+
+def _lrs_step_scripts(root: Path, sha: str, staged: dict[str, str], *extra: str) -> dict:
+	cmd = [sys.executable, str(LIB_PATH), "heal-scope", "step-scripts", "--checkout", str(root), "--ref", sha, "--self-repo", SELF_REPO, "--source-repo", SELF_REPO,
+		"--run-json", staged["parent_run"], "--jobs-json", staged["parent_jobs"], "--closure-enabled", "true", "--default-branch", "main", *extra]
+	return json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout)
+
+
+def test_step_scripts_closure_seeds_from_linked_scope(tmp_path: Path) -> None:
+	root = tmp_path / "repo"
+	sha = _sss_git_repo(root, _LRS_MEMORY_TREE)
+	staged = _lrs_stage(tmp_path, [(_lrs_linked_run(), _lrs_linked_jobs())])
+	linked_scope, _stderr = _lrs_cli(staged, max_runs=2)
+	scope_file = tmp_path / "linked_scope.json"
+	scope_file.write_text(json.dumps(linked_scope))
+	baseline = _lrs_step_scripts(root, sha, staged)
+	assert baseline["paths"] == ["scripts/release_gate.sh"] and "linked_seeds" not in baseline
+	seeded = _lrs_step_scripts(root, sha, staged, "--linked-scope-json", str(scope_file), "--linked-dir", staged["linked_dir"])
+	assert seeded["paths"] == baseline["paths"]
+	assert seeded["closure"] == ["scripts/memory_helpers.sh", "scripts/ai_memory_lib.py"]
+	assert seeded["linked_seeds"] == {"used": 1, "skipped": []}
+	# Known #8360 linked paths go last before the closure cap (dedupe, not removal);
+	# without a used seed the order is unchanged.
+	known = json.dumps(["scripts/memory_helpers.sh"])
+	deferred = _lrs_step_scripts(root, sha, staged, "--linked-scope-json", str(scope_file), "--linked-dir", staged["linked_dir"], "--closure-known-json", known)
+	assert deferred["closure"] == ["scripts/ai_memory_lib.py", "scripts/memory_helpers.sh"]
+	assert _lrs_step_scripts(root, sha, staged, "--closure-known-json", known) == baseline
+	# A seed binds its step in the selected job only: a second callee job with a
+	# same-named failed step does not take the binding from the cancelled step.
+	assert linked_scope["runs"][0]["step"]["job_id"] == _LRS_LINKED_JOB_ID
+	two_root = tmp_path / "repo-two-jobs"
+	two_tree = {**_LRS_MEMORY_TREE, "scripts/other.sh": "echo other\n", _LRS_CALLEE_WF: _LRS_MEMORY_TREE[_LRS_CALLEE_WF]
+		+ f"  other:\n    runs-on: ubuntu-latest\n    steps:\n      - name: {_LRS_STEP}\n        run: bash scripts/other.sh\n"}
+	two_sha = _sss_git_repo(two_root, two_tree)
+	two_jobs = _lrs_linked_jobs()
+	two_jobs["jobs"].append({"id": 7, "name": "maintenance / other", "status": "completed", "conclusion": "failure",
+		"steps": [{"name": _LRS_STEP, "status": "completed", "conclusion": "failure"}]})
+	two_dir = tmp_path / "two-jobs"
+	two_dir.mkdir()
+	two_staged = _lrs_stage(two_dir, [(_lrs_linked_run(), two_jobs)])
+	bound = _lrs_step_scripts(two_root, two_sha, two_staged, "--linked-scope-json", str(scope_file), "--linked-dir", two_staged["linked_dir"])
+	assert bound["closure"] == ["scripts/memory_helpers.sh", "scripts/ai_memory_lib.py"], bound
+	# End to end: the self-repo render input carries both workflows, both scripts and the linked ref.
+	data = {"crash_file": "", "runs": [f"{SELF_REPO}:{_LRS_PARENT_ID}", linked_scope["runs"][0]["ref"]],
+		"workflow_paths": [_LRS_PARENT_WF, _LRS_LINKED_WF, _LRS_CALLEE_WF], "changed_files": [], "failing_tests": {"names": [], "files": []},
+		"step_scripts": seeded["paths"], "closure_paths": seeded["closure"], "closure_reserve": 10}
+	(tmp_path / "scope_inputs.json").write_text(json.dumps(data))
+	marker = subprocess.run([sys.executable, str(LIB_PATH), "heal-scope", "render", "--input-json", str(tmp_path / "scope_inputs.json"), "--checkout", str(root), "--ref", sha],
+		capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout
+	marker_paths = _sss_marker_paths(marker)
+	for path in (_LRS_LINKED_WF, _LRS_CALLEE_WF, "scripts/memory_helpers.sh", "scripts/ai_memory_lib.py"):
+		assert path in marker_paths, (path, marker)
+	assert f"{SELF_REPO}:{_LRS_LINKED_ID}" in marker
+	# An untrusted parent skips the seed (parent_skipped).
+	untrusted_dir = tmp_path / "untrusted"
+	untrusted_dir.mkdir()
+	untrusted = _lrs_stage(untrusted_dir, [(_lrs_linked_run(), _lrs_linked_jobs())], parent_run=_lrs_parent_run(head_branch="feature/x"))
+	skipped = _lrs_step_scripts(root, sha, untrusted, "--linked-scope-json", str(scope_file), "--linked-dir", untrusted["linked_dir"])
+	assert skipped["linked_seeds"] == {"used": 0, "skipped": [{"run_id": str(_LRS_LINKED_ID), "reason": "parent_skipped"}]}
+	assert "scripts/ai_memory_lib.py" not in skipped["closure"]
+	# A pull-request linked run never seeds (pr_scope).
+	pr_dir = tmp_path / "pr"
+	pr_dir.mkdir()
+	pr_staged = _lrs_stage(pr_dir, [(_lrs_linked_run(event="pull_request"), _lrs_linked_jobs())])
+	pr_result = _lrs_step_scripts(root, sha, pr_staged, "--linked-scope-json", str(scope_file), "--linked-dir", pr_staged["linked_dir"])
+	assert pr_result["linked_seeds"]["skipped"] == [{"run_id": str(_LRS_LINKED_ID), "reason": "pr_scope"}]
+	# An invalid schema is ignored: output byte-identical to no linked_scope.json.
+	bad_file = tmp_path / "bad_scope.json"
+	bad_file.write_text(json.dumps({**linked_scope, "schema": "heal_linked_scope.v0"}))
+	assert _lrs_step_scripts(root, sha, staged, "--linked-scope-json", str(bad_file), "--linked-dir", staged["linked_dir"]) == baseline
+
+
+def _lrs_intake_state(*, linked: bool = True) -> dict:
+	parent_log = "2026-12-01T19:16:07.0000000Z Dispatched internal memory maintenance\n"
+	if linked:
+		parent_log += f"2026-12-01T19:16:09.0000000Z Watching https://github.com/{SELF_REPO}/actions/runs/600\n"
+	parent_log += "2026-12-01T19:39:50.0000000Z ##[error]Memory maintenance run did not complete within 25 minutes\n"
+	parent_detail = {"id": 500, "repository": {"full_name": SELF_REPO}, "head_repository": {"full_name": SELF_REPO}, "head_sha": SHA_A,
+		"html_url": f"https://github.com/{SELF_REPO}/actions/runs/500", "status": "completed", "conclusion": "failure", "event": "workflow_dispatch",
+		"head_branch": "main", "path": _LRS_PARENT_WF, "pull_requests": [], "triggering_actor": {"login": "shubhodeep1"}}
+	linked_run = _lrs_linked_run(600)
+	linked_jobs = _lrs_linked_jobs(9600)["jobs"]
+	return _gate_state(
+		jobs={"500": [{"id": 9001, "name": "e2e-smoke-test", "workflow_name": "Test & Mark Stable Release [cycle:35939056453]", "conclusion": "failure",
+			"started_at": "2026-12-01T18:39:00Z", "completed_at": "2026-12-01T19:40:00Z", "steps": [{"name": "Run gate", "conclusion": "failure"}]}], "600": linked_jobs},
+		job_logs={"9001": parent_log, "9600": LINKED_JOB_LOG},
+		run_details={"500": parent_detail, "600": linked_run},
+	)
+
+
+def _lrs_run_gate_intake(extra_env: dict[str, str | None]) -> tuple[subprocess.CompletedProcess[str], dict, str, str, str]:
+	with tempfile.TemporaryDirectory(prefix="heal-lrs-") as tmp_name:
+		runtime = Path(tmp_name) / "runtime"
+		result, state, prompt = _run_intake(_gate_run_payload(), _lrs_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT,
+			extra_env={"RUNTIME_DIR": str(runtime), **extra_env})
+		frozen_file = runtime / "scope_inputs_frozen.json"
+		frozen = frozen_file.read_text(encoding="utf-8") if frozen_file.exists() else ""
+		linked_scope_file = runtime / "linked_scope.json"
+		linked_scope = linked_scope_file.read_text(encoding="utf-8") if linked_scope_file.exists() else ""
+		return result, state, prompt, frozen, linked_scope
+
+
+def test_intake_linked_run_scope_switch_off_is_byte_identical() -> None:
+	no_links = _lrs_run_gate_intake({"WORKFLOW_HEAL_MAX_LINKED_RUNS": "0", "WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED": "false"})
+	off = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "false", "WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED": "false"})
+	on = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": None, "WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED": "false"})
+	invalid = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "maybe", "WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED": "false"})
+	for result, *_ in (no_links, off, on, invalid):
+		assert result.returncode == 0, result.stderr + result.stdout
+	assert no_links[3] and off[3] == no_links[3] and invalid[3] == no_links[3]
+	assert off[4] == "" and invalid[4] == ""
+	assert "WORKFLOW_HEAL linked_run_scope run=600 outcome=rejected reason=switch_off paths=0" in off[0].stderr
+	assert "::warning::WORKFLOW_HEAL linked_run_scope outcome=skip reason=invalid_switch" in invalid[0].stderr
+	frozen_on = json.loads(on[3])
+	assert frozen_on["linked_runs"] == [f"{SELF_REPO}:600"]
+	assert frozen_on["linked_workflows"] == [_LRS_LINKED_WF, _LRS_CALLEE_WF]
+	assert json.loads(on[4])["runs"][0]["step"]["selection"] == "cancelled"
+	assert "WORKFLOW_HEAL linked_run_scope run=600 outcome=added reason=none paths=2" in on[0].stderr
+	# Apart from the two linked keys, the snapshot is the switch-off one.
+	assert {key: value for key, value in frozen_on.items() if key not in ("linked_runs", "linked_workflows")} == json.loads(off[3])
+
+	def _marker_line(state: dict) -> str:
+		body = state.get("composed_issue", {}).get("body", "")
+		return next((line for line in body.splitlines() if "ai:workflow-heal-scope:v1" in line), "")
+
+	assert _marker_line(off[1]) == _marker_line(no_links[1])
+
+
+def test_intake_linked_run_scope_evidence_section_unchanged() -> None:
+	sections = []
+	for switch in ("true", "false"):
+		result, _state, prompt, _frozen, _scope = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": switch})
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "=== LINKED RUN TIMELINES (UNTRUSTED) ===" in prompt
+		sections.append(prompt.split("=== LINKED RUN TIMELINES (UNTRUSTED) ===", 1)[1].split("=== FAILED RUN LOGS (UNTRUSTED) ===", 1)[0])
+	assert sections[0] == sections[1]
+
+
+def test_intake_linked_run_scope_api_calls_per_linked_run() -> None:
+	for switch in ("true", "false"):
+		result, state, _prompt, _frozen, _scope = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": switch})
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert 1 <= len(_linked_calls(state, "600", "9600")) <= 3, _linked_calls(state, "600", "9600")
+
+
+def test_linked_run_scope_wiring_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'LINKED_RUN_SCOPE_SWITCH="${WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED-}"' in text
+	# Documented in the header comment, ahead of the switch parsing.
+	assert "#      WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: unset, empty or \"true\" is on;" in text[:text.index("LINKED_RUN_SCOPE_SWITCH=")]
+	helper_start = text.index("_heal_scope_linked_run_scope()")
+	helper_call = text.index("_heal_scope_linked_run_scope || {")
+	helper = text[helper_start:helper_call]
+	assert helper.count("heal-scope linked-scope") == 1
+	assert "gh api" not in helper and "gh_api" not in helper and "gh_retry" not in helper
+	assert text.index("_heal_scope_linked_paths || {") < helper_start < text.index("_heal_scope_source_step_scripts()")
+	assert '--argjson linked_workflows "${LINKED_RUN_SCOPE_WORKFLOWS_JSON:-[]}"' in text
+	assert '--argjson linked_runs "${LINKED_RUN_SCOPE_RUNS_JSON:-[]}"' in text
+	assert '--summaries-json "${SUMMARIES_FILE:-}"' in text
+	# The closure is still one step-scripts call.
+	step_helper = text[text.index("_heal_scope_source_step_scripts()"):text.index("_heal_scope_source_step_scripts || {")]
+	assert step_helper.count("heal-scope step-scripts") == 1 and "--linked-scope-json" in step_helper
+	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
+	assert workflow.count("WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: ${{ vars.WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED || 'true' }}") == 3
+	assert heal.HEAL_LINKED_SCOPE_SCHEMA == "heal_linked_scope.v1" and heal.HEAL_LINKED_SCOPE_MAX_RUNS == 3
+	assert heal.HEAL_LINKED_SCOPE_CONCLUSIONS == ("failure", "cancelled", "timed_out")
+
+
+# ---------------------------------------------------------------------------
+# Heal plan-hold rescope (P3, Refs #12667)
+# ---------------------------------------------------------------------------
+
+RS_LOGIN = "workflow-bot"
+RS_NOW = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+RS_PATHS = [".github/workflows/test-and-mark-stable.yml", "scripts/other.py"]
+
+
+def _rs_b64(paths: list) -> str:
+	return base64.b64encode(json.dumps(paths).encode("utf-8")).decode("ascii")
+
+
+def _rs_comment(body: str, *, at: str, db: int, author: str = RS_LOGIN) -> dict:
+	return {"body": body, "author": {"login": author}, "createdAt": at, "databaseId": db}
+
+
+def _rs_hold_body(number: int = 31, paths: list | None = None, *, reason: str = "heal_scope_plan_out_of_scope", source: str = "plan", b64: str | None = None) -> str:
+	encoded = b64 if b64 is not None else _rs_b64(paths if paths is not None else RS_PATHS)
+	return f"Plan held.\n\n<!-- ai:automation-path-plan-hold:v1 issue={number} reason={reason} source={source} paths={encoded} -->"
+
+
+def _rs_plan_comment(at: str = "2026-12-31T08:00:00Z", db: int = 1) -> dict:
+	return _rs_comment("Implementation Plan\n\nSteps.\n<!-- ai:plan-proposal:v1 -->", at=at, db=db)
+
+
+def _rs_node(comments: list | None = None, *, number: int = 31, author: str = RS_LOGIN, timeline=None, body: str | None = None) -> dict:
+	node = {"number": number, "body": body if body is not None else "heal\n" + _SCOPE_MARKER_OK, "author": {"login": author},
+		"comments": {"nodes": comments if comments is not None else [_rs_plan_comment(), _rs_comment(_rs_hold_body(number), at="2026-12-31T09:00:00Z", db=2)]}}
+	if timeline != "missing":
+		node["timelineItems"] = {"nodes": timeline if timeline is not None else []}
+	return node
+
+
+def _rs_candidates(nodes: list, *, max_attempts: int = 3, now: datetime = RS_NOW, render: int = 4) -> list:
+	return heal.heal_scope_rescope_candidates(nodes, login=RS_LOGIN, max_attempts=max_attempts, now=now, render=render)
+
+
+def _rs_marker_comment(outcome: str, *, render: int | None = 4, paths: list | None = None, at: str = "2026-12-31T09:30:00Z", db: int = 9, author: str = RS_LOGIN) -> dict:
+	marker = heal.render_heal_rescope_marker(outcome, "x_y", paths if paths is not None else RS_PATHS, render if render is not None else 4, "7")
+	if render is None:
+		marker = re.sub(r" render=[0-9]+", "", marker)
+	return _rs_comment("attempt\n\n" + marker, at=at, db=db, author=author)
+
+
+def test_heal_scope_rescope_candidates_filter() -> None:
+	denied = heal.heal_rescope_denied_hash(RS_PATHS)
+	found = _rs_candidates([_rs_node()])
+	assert found == [{"number": 31, "denied": denied, "render": 4, "paths_b64": _rs_b64(RS_PATHS)}]
+	assert json.loads(base64.b64decode(found[0]["paths_b64"])) == RS_PATHS
+	plan, hold = _rs_plan_comment(), _rs_comment(_rs_hold_body(), at="2026-12-31T09:00:00Z", db=2)
+	# A foreign-author hold is ignored; a foreign issue author or a markerless body too.
+	assert _rs_candidates([_rs_node([plan, dict(hold, author={"login": "mallory"})])]) == []
+	assert _rs_candidates([_rs_node(author="mallory")]) == []
+	assert _rs_candidates([_rs_node(body="heal without a scope marker")]) == []
+	# A later poller hold (another reason and source) does not hide the plan hold.
+	poller = _rs_comment(_rs_hold_body(reason="automation_path", source="poller"), at="2026-12-31T10:00:00Z", db=3)
+	assert [item["number"] for item in _rs_candidates([_rs_node([plan, hold, poller])])] == [31]
+	# A hold older than the newest plan comment is ignored (ties go by databaseId).
+	assert _rs_candidates([_rs_node([plan, hold, _rs_plan_comment("2026-12-31T10:00:00Z", 4)])]) == []
+	assert _rs_candidates([_rs_node([_rs_plan_comment("2026-12-31T09:00:00Z", 5), hold])]) == []
+	assert len(_rs_candidates([_rs_node([_rs_plan_comment("2026-12-31T09:00:00Z", 1), hold])])) == 1
+	# A hold for another issue number does not count.
+	assert _rs_candidates([_rs_node([plan, _rs_comment(_rs_hold_body(32), at="2026-12-31T09:00:00Z", db=2)])]) == []
+	# An open PR excludes the issue; a closed or merged one, or an issue source, does not.
+	assert _rs_candidates([_rs_node(timeline=[{"source": {"state": "OPEN"}}])]) == []
+	assert len(_rs_candidates([_rs_node(timeline=[{"source": {"state": "MERGED"}}, {"source": {}}])])) == 1
+	# A missing or unreadable timeline excludes the issue.
+	assert _rs_candidates([_rs_node(timeline="missing")]) == []
+	assert _rs_candidates([_rs_node(timeline=[{"source": None}])]) == []
+	# replaced / needs_human with the same denied= and the current render= exclude;
+	# an older render=, a marker without render= or another denied set re-arm.
+	for outcome in ("replaced", "needs_human"):
+		assert _rs_candidates([_rs_node([plan, hold, _rs_marker_comment(outcome)])]) == []
+		assert len(_rs_candidates([_rs_node([plan, hold, _rs_marker_comment(outcome, render=3)])])) == 1
+		assert len(_rs_candidates([_rs_node([plan, hold, _rs_marker_comment(outcome, render=None)])])) == 1
+		assert len(_rs_candidates([_rs_node([plan, hold, _rs_marker_comment(outcome, paths=["scripts/z.py"])])])) == 1
+		assert len(_rs_candidates([_rs_node([plan, hold, _rs_marker_comment(outcome, author="mallory")])])) == 1
+	# failed markers exclude only at the attempt cap.
+	failed = [_rs_marker_comment("failed", db=10 + i) for i in range(3)]
+	assert len(_rs_candidates([_rs_node([plan, hold, *failed[:2]])])) == 1
+	assert _rs_candidates([_rs_node([plan, hold, *failed])]) == []
+	assert len(_rs_candidates([_rs_node([plan, hold, *failed])], max_attempts=4)) == 1
+	# A trusted re-file marker excludes (#12597); a hold younger than one hour too.
+	refile = _rs_comment("Re-filed as #40.\n\n<!-- ai:heal-scope-refile:v1 heal=31 new=40 -->", at="2026-12-31T09:10:00Z", db=6)
+	assert _rs_candidates([_rs_node([plan, hold, refile])]) == []
+	assert len(_rs_candidates([_rs_node([plan, hold, dict(refile, author={"login": "mallory"})])])) == 1
+	assert _rs_candidates([_rs_node()], now=datetime(2026, 12, 31, 9, 30, tzinfo=timezone.utc)) == []
+	# Malformed paths= values and listings give no candidate.
+	for bad in ("!!!", base64.b64encode(b"not json").decode(), _rs_b64([]), _rs_b64({"a": 1}), _rs_b64([1]), _rs_b64([f"f{i}" for i in range(51)])):
+		assert _rs_candidates([_rs_node([plan, _rs_comment(_rs_hold_body(b64=bad), at="2026-12-31T09:00:00Z", db=2)])]) == [], bad
+	assert _rs_candidates("nodes") == [] and _rs_candidates([None, {"number": "31"}]) == []
+	assert heal.heal_scope_rescope_candidates([_rs_node()], login="", max_attempts=3, now=RS_NOW) == []
+
+
+def test_heal_scope_rescope_candidates_cli_prints_nothing_on_malformed_input() -> None:
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-cli-") as tmp_name:
+		tmp = Path(tmp_name)
+		base = ["python3", str(LIB_PATH), "heal-scope", "rescope-candidates", "--login", RS_LOGIN, "--max-attempts", "3", "--now", "2026-12-31T12:00:00Z"]
+		for name, text in (("bad.json", "{not json"), ("object.json", '{"nodes": []}'), ("missing.json", None)):
+			if text is not None:
+				(tmp / name).write_text(text, encoding="utf-8")
+			result = subprocess.run(base + ["--nodes", str(tmp / name)], capture_output=True, text=True, check=False)
+			assert result.returncode == 0 and result.stdout == "", (name, result.stdout, result.stderr)
+		(tmp / "nodes.json").write_text(json.dumps([_rs_node()]), encoding="utf-8")
+		result = subprocess.run(base + ["--nodes", str(tmp / "nodes.json")], capture_output=True, text=True, check=True,
+			env={**os.environ, "WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "false", "WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": "false"})
+		lines = result.stdout.splitlines()
+		assert len(lines) == 1 and json.loads(lines[0])["render"] == 1 and json.loads(lines[0])["number"] == 31
+		bad_now = subprocess.run(base[:-1] + ["yesterday", "--nodes", str(tmp / "nodes.json")], capture_output=True, text=True, check=False)
+		assert bad_now.returncode == 0 and bad_now.stdout == ""
+
+
+def test_heal_scope_render_version_combinations(monkeypatch) -> None:
+	on, off = {}, {"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "false", "WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": "FALSE"}
+	assert heal.heal_scope_render_version(on) == 4
+	assert heal.heal_scope_render_version({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "True", "WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": ""}) == 4
+	assert heal.heal_scope_render_version({"WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": "false"}) == 2
+	assert heal.heal_scope_render_version({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "no"}) == 3
+	assert heal.heal_scope_render_version(off) == 1
+	monkeypatch.delattr(heal, "heal_linked_scope_runs")
+	assert heal.heal_scope_render_version(on) == 3
+	monkeypatch.delattr(heal, "heal_scope_script_closure")
+	assert heal.heal_scope_render_version(on) == 1
+
+
+def test_heal_rescope_marker_and_covers() -> None:
+	marker = heal.render_heal_rescope_marker("needs_human", "outside_scope", ["b", "a", "a"], 3, "42")
+	assert marker == f"<!-- ai:heal-rescope:v1 outcome=needs_human reason=outside_scope denied={heal.heal_rescope_denied_hash(['a', 'b'])} render=3 run=42 -->"
+	assert heal.HEAL_RESCOPE_MARKER_RE.fullmatch(marker)
+	assert heal.heal_rescope_denied_hash(["b", "a"]) == heal.heal_rescope_denied_hash(["a", "b", "a"])
+	for bad in (("kept", "r", ["a"], 1, "1"), ("failed", "Bad", ["a"], 1, "1"), ("failed", "r", [], 1, "1"), ("failed", "r", ["a"], True, "1"), ("failed", "r", ["a"], 1, "x")):
+		with pytest.raises(ValueError):
+			heal.render_heal_rescope_marker(*bad)
+	scope = "<!-- ai:workflow-heal-scope:v1 paths=scripts/a.py,.github/workflows/x.yml,tests/**,changelog.d/*.md runs=o/r:1 -->"
+	assert heal.heal_rescope_covers(scope, ["scripts/a.py"]) == {"covered": True, "outside": []}
+	assert heal.heal_rescope_covers(scope, ["scripts/a.py", "scripts/b.py"]) == {"covered": False, "outside": ["scripts/b.py"]}
+	# Globs and directories are always outside, even when the marker lists them.
+	assert heal.heal_rescope_covers(scope, ["tests/**", "scripts/"])["outside"] == ["tests/**", "scripts/"]
+	assert heal.heal_rescope_covers("", ["scripts/a.py"])["covered"] is False
+	assert heal.heal_rescope_covers(scope, [])["covered"] is False
+
+
+def test_render_heal_scope_marker_priority_paths_never_widen_the_scope() -> None:
+	def exists(_path: str) -> bool:
+		return True
+
+	changed = [f"scripts/f{i}.py" for i in range(30)]
+	kwargs = {"crash_file": None, "workflow_paths": [".github/workflows/a.yml"], "changed_files": changed, "exists": exists, "runs": ["o/r:1"]}
+	base = heal.render_heal_scope_marker(**kwargs)
+	assert heal.render_heal_scope_marker(**kwargs, priority_paths=[]) == base
+	assert heal.render_heal_scope_marker(**dict(kwargs, changed_files=iter(changed)), priority_paths=()) == base
+	base_paths = heal.HEAL_SCOPE_RE.search(base).group(1).split(",")
+	assert "scripts/f29.py" not in base_paths
+	marker = heal.render_heal_scope_marker(**kwargs, priority_paths=["scripts/f29.py", "scripts/evil.py", "scripts/*.sh", "scripts/x_step_*.sh", "scripts/f29.py"])
+	paths = heal.HEAL_SCOPE_RE.search(marker).group(1).split(",")
+	# The derived path is promoted ahead of the workflow; nothing else is added.
+	assert paths[0] == "scripts/f29.py" and paths[1] == ".github/workflows/a.yml"
+	assert "scripts/evil.py" not in paths and "scripts/*.sh" not in paths and "scripts/x_step_*.sh" not in paths
+	assert set(paths) <= set(base_paths) | set(changed)
+	assert len(paths) == len(base_paths)
+	# A priority path that is only a step script stays a derived path.
+	steps = heal.render_heal_scope_marker(**dict(kwargs, changed_files=[]), step_scripts=["scripts/run.sh"], priority_paths=["scripts/run.sh", "scripts/other.sh"])
+	assert heal.HEAL_SCOPE_RE.search(steps).group(1).split(",")[:2] == ["scripts/run.sh", ".github/workflows/a.yml"]
+
+
+def _rs_issue(**overrides) -> dict:
+	issue = {"number": 31, "state": "OPEN", "author": RS_LOGIN, "body": f"<!-- {heal.MARKER_PREFIX}fp={'d' * 64} -->\n" + _SCOPE_MARKER_OK,
+		"last_edited_at": None, "labels": ["ai:workflow-heal"]}
+	issue.update(overrides)
+	return issue
+
+
+def test_heal_scope_rescope_check() -> None:
+	issue = _rs_issue()
+	assert heal.heal_scope_rescope_check(issue=issue, comments=[], pipeline_login=RS_LOGIN)["eligible"] is True
+	# The recovery check (markerless issues only) refuses the same issue.
+	assert heal.heal_scope_recovery_check(issue=issue, comments=[], pipeline_login=RS_LOGIN)["eligible"] is False
+
+	def reason(issue=issue, comments=(), login=RS_LOGIN):
+		return heal.heal_scope_rescope_check(issue=issue, comments=list(comments), pipeline_login=login)["reason"]
+
+	assert reason(issue=_rs_issue(author="mallory")) == "untrusted_issue_author"
+	assert reason(login="") == "identity_unavailable"
+	assert reason(issue=_rs_issue(state="CLOSED")) == "issue_closed"
+	assert reason(comments=[_recovery_marker_comment(901)]) == "already_replaced"
+	# Another author's recovery marker is ignored.
+	assert reason(comments=[_recovery_marker_comment(901, author="mallory")]) == "eligible"
+	assert reason(comments=[{"body": "<!-- ai:heal-scope-refile:v1 heal=31 new=40 -->", "user": {"login": RS_LOGIN}}]) == "already_refiled"
+	assert reason(issue=_rs_issue(body="no marker")) == "scope_missing"
+	assert reason(issue=_rs_issue(labels=[])) == "scope_untrusted_author"
+	# An edited body needs a pipeline-only edit history with the same marker.
+	assert reason(issue=_rs_issue(last_edited_at="2026-12-31T00:00:00Z")) == "scope_edited"
+	edits = [{"editor": {"login": RS_LOGIN}, "deletedAt": None, "diff": _rs_issue()["body"]}]
+	assert reason(issue=_rs_issue(last_edited_at="2026-12-31T00:00:00Z", edits=edits, edits_total=1, edits_has_next_page=False)) == "eligible"
+	foreign_edit = [dict(edits[0], editor={"login": "mallory"})]
+	assert reason(issue=_rs_issue(last_edited_at="2026-12-31T00:00:00Z", edits=foreign_edit, edits_total=1, edits_has_next_page=False)) == "scope_edited"
+
+
+def _rs_run(**overrides) -> dict:
+	run = {"id": 500, "name": "Mark Stable Release", "conclusion": "failure", "head_sha": SHA_B, "head_branch": "main",
+		"html_url": f"https://github.com/{SELF_REPO}/actions/runs/500", "display_title": "Mark Stable Release",
+		"path": ".github/workflows/test-and-mark-stable.yml", "repository": {"full_name": SELF_REPO}}
+	run.update(overrides)
+	return run
+
+
+def _rs_held_issue_body(fp: str, run: dict | None = None) -> str:
+	run = run or _rs_run()
+	payload = heal.build_workflow_run_payload(repo=SELF_REPO, workflow_run=run)
+	body = heal.compose_issue_body(payload=payload, diagnosis=DIAG_WORKFLOW_DEFECT, fp=fp, gen=1, root=fp, classification="workflow-defect",
+		target_branch="main", max_depth=3, intake_run_url=f"https://github.com/{SELF_REPO}/actions/runs/1",
+		run_summaries=[{"url": run["html_url"], "workflow_name": run["name"], "failing_step": "Run codex"}])
+	return body + "\n" + _SCOPE_MARKER_OK + "\n"
+
+
+def test_reconstruct_rescope_payload() -> None:
+	fp = "d" * 64
+	issue = _rs_issue(body=_rs_held_issue_body(fp))
+	assert heal.reconstruct_rescope_payload(issue=issue, pipeline_login=RS_LOGIN, self_repo=SELF_REPO) == {"status": "run_needed", "run_id": "500"}
+	result = heal.reconstruct_rescope_payload(issue=issue, pipeline_login=RS_LOGIN, self_repo=SELF_REPO, run=_rs_run())
+	assert result["status"] == "ok" and result["expected_fp"] == fp and result["expected_issue"] == 31 and result["expected_repo"] == SELF_REPO
+	rebuilt = heal.validate_payload(result["payload"])
+	assert rebuilt["source_kind"] == "workflow_run" and rebuilt["head_sha"] == SHA_B and [ref["run_id"] for ref in rebuilt["run_refs"]] == ["500"]
+	# The run read through the API must match the body's run and head SHA.
+	for run in (_rs_run(id=501), _rs_run(head_sha=SHA_A), _rs_run(repository={"full_name": "mallory/fork"}), "nope"):
+		assert heal.reconstruct_rescope_payload(issue=issue, pipeline_login=RS_LOGIN, self_repo=SELF_REPO, run=run) == {"status": "skip", "reason": "source_mismatch"}
+	# Missing markers, an edited body or a foreign author are refused.
+	for body in (issue["body"].replace("#run -->", "#7 -->"), issue["body"].replace("fp=", "xx="), issue["body"].replace("- **Head SHA:**", "- Head:"),
+		issue["body"].replace("- **Failed run:**", "- Failed:"), issue["body"].replace("- **Target branch:** `main`", "")):
+		assert heal.reconstruct_rescope_payload(issue=_rs_issue(body=body), pipeline_login=RS_LOGIN, self_repo=SELF_REPO)["reason"] == "markers_missing"
+	assert heal.reconstruct_rescope_payload(issue=_rs_issue(body=issue["body"], last_edited_at="2026-12-31T00:00:00Z"), pipeline_login=RS_LOGIN, self_repo=SELF_REPO)["reason"] == "scope_edited"
+	assert heal.reconstruct_rescope_payload(issue=_rs_issue(body=issue["body"], author="mallory"), pipeline_login=RS_LOGIN, self_repo=SELF_REPO)["reason"] == "untrusted_issue_author"
+	for reason in ("markers_missing", "source_mismatch"):
+		assert reason in heal.HEAL_SCOPE_RECOVERY_SCAN_PERMANENT_REASONS
+
+
+def test_heal_scope_rescope_cli() -> None:
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-ops-") as tmp_name:
+		tmp = Path(tmp_name)
+		(tmp / "issue.json").write_text(json.dumps(_rs_issue(body=_rs_held_issue_body("d" * 64))), encoding="utf-8")
+		(tmp / "comments.json").write_text("[]", encoding="utf-8")
+		(tmp / "run.json").write_text(json.dumps(_rs_run()), encoding="utf-8")
+		(tmp / "paths.json").write_text(json.dumps(RS_PATHS), encoding="utf-8")
+		(tmp / "marker.txt").write_text("<!-- ai:workflow-heal-scope:v1 paths=.github/workflows/test-and-mark-stable.yml,tests/**,changelog.d/*.md runs=o/r:1 -->\n", encoding="utf-8")
+		env = {**os.environ, "WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "true", "WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": "false"}
+
+		def cli(*args: str) -> str:
+			return subprocess.run(["python3", str(LIB_PATH), *args], capture_output=True, text=True, check=True, env=env).stdout
+
+		check = json.loads(cli("heal-scope-rescope", "check", "--issue-json", str(tmp / "issue.json"), "--comments-json", str(tmp / "comments.json"), "--pipeline-login", RS_LOGIN))
+		assert check["eligible"] is True
+		marker = cli("heal-scope-rescope", "marker", "--outcome", "failed", "--reason", "fingerprint_mismatch", "--paths-file", str(tmp / "paths.json"), "--run-id", "12")
+		assert marker == f"<!-- ai:heal-rescope:v1 outcome=failed reason=fingerprint_mismatch denied={heal.heal_rescope_denied_hash(RS_PATHS)} render=2 run=12 -->\n"
+		covers = json.loads(cli("heal-scope-rescope", "covers", "--marker-file", str(tmp / "marker.txt"), "--paths-file", str(tmp / "paths.json")))
+		assert covers == {"covered": False, "outside": ["scripts/other.py"]}
+		first = json.loads(cli("heal-scope-recovery", "rescope", "--issue-json", str(tmp / "issue.json"), "--pipeline-login", RS_LOGIN, "--self-repo", SELF_REPO))
+		assert first == {"status": "run_needed", "run_id": "500"}
+		second = json.loads(cli("heal-scope-recovery", "rescope", "--issue-json", str(tmp / "issue.json"), "--pipeline-login", RS_LOGIN, "--self-repo", SELF_REPO, "--run-json", str(tmp / "run.json")))
+		assert second["status"] == "ok" and second["payload"]["source_kind"] == "workflow_run"
+
+
+def _rs_setup(payload: dict, tg_log: Path | None = None):
+	"""Scope support for a self-repo workflow_run report: the run's workflow file
+	at a real commit, which becomes the report's head SHA."""
+	def _setup(tmp: Path, work: Path) -> None:
+		_prepare_scope_support(tmp, work)
+		(work / ".github/workflows").mkdir(parents=True, exist_ok=True)
+		(work / ".github/workflows/test-and-mark-stable.yml").write_text("name: Test & Mark Stable Release\n")
+		subprocess.run(["git", "add", ".github/workflows/test-and-mark-stable.yml"], cwd=work, check=True)
+		subprocess.run(["git", "commit", "-qm", "workflow"], cwd=work, check=True)
+		subprocess.run(["git", "push", "-q", "origin", "stable"], cwd=work, check=True)
+		payload["head_sha"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, check=True).stdout.strip()
+		if tg_log is not None:
+			(work / "scripts" / "tg_helpers.sh").write_text(f"tg_send_msg() {{ printf '%s\\t%s\\n' \"${{2:-}}\" \"${{1//$'\\n'/ }}\" >> '{tg_log}'; }}\n", encoding="utf-8")
+	return _setup
+
+
+_RS_SCOPE_MARKER_WORKFLOW = "<!-- ai:workflow-heal-scope:v1 paths=.github/workflows/test-and-mark-stable.yml,tests/**,changelog.d/*.md runs=o/r:1 -->"
+
+
+def _rs_intake(paths: list, *, extra_env: dict | None = None, expected_fp: str | None = None, rescope_issue: dict | None = None, comments: list | None = None, tg_log: Path | None = None,
+		original_marker: str = _RS_SCOPE_MARKER_WORKFLOW, timeline: object = None):
+	payload = heal.build_workflow_run_payload(repo=SELF_REPO, workflow_run=_rs_run())
+	fp = _recovery_fp()
+	held = _heal_issue(31, state="open", fp=fp)
+	held["author"] = RS_LOGIN
+	issue = rescope_issue or _rs_issue(body=held["body"] + "\n" + original_marker)
+	state = _intake_state(heal_issues=[held], rescope_issue_graphql={"data": {"repository": {"issue": {
+		"state": issue["state"], "body": issue["body"], "lastEditedAt": issue.get("last_edited_at"), "author": {"login": issue["author"]},
+		"labels": {"nodes": [{"name": name} for name in issue["labels"]]},
+		"userContentEdits": {"totalCount": 0, "pageInfo": {"hasNextPage": False}, "nodes": []},
+		"timelineItems": timeline if timeline is not None else {"totalCount": 0, "nodes": []}}}}})
+	# The intake re-runs the candidate filter over the fresh comments, so the
+	# plan comment and the plan-gate hold for these paths come first.
+	held_comments = [
+		{"id": 1, "body": _rs_plan_comment()["body"], "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T08:00:00Z"},
+		{"id": 2, "body": _rs_hold_body(31, paths), "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T09:00:00Z"},
+	]
+	state["comments"][f"repos/{SELF_REPO}/issues/31/comments"] = held_comments + list(comments or [])
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-paths-") as tmp_name:
+		paths_file = Path(tmp_name) / "paths.json"
+		paths_file.write_text(json.dumps(paths), encoding="utf-8")
+		env = {"WORKFLOW_HEAL_REPORT_ORIGIN": "rescope_scan", "GITHUB_EVENT_NAME": "schedule", "WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_FP": expected_fp or fp,
+			"WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE": "31", "HEAL_RESCOPE_PRIORITY_PATHS_FILE": str(paths_file), "GITHUB_RUN_ID": "4242", **(extra_env or {})}
+		return _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=env, setup_git=_rs_setup(payload, tg_log), scope_marker_guard=True)
+
+
+def test_intake_rescope_scan_replaces_a_held_heal_issue() -> None:
+	denied = [".github/workflows/test-and-mark-stable.yml"]
+	result, state, _ = _rs_intake(denied)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL report_auth=reconstructed reason=bound" in result.stdout
+	assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=eligible reason=check_passed" in result.stdout
+	assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=replaced reason=denied_covered" in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert "Re-issued from #31 (heal rescope)" in body and body.count("ai:workflow-heal-scope:v1") == 1
+	assert not re.search(r"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #31\b", body)
+	assert state["issues_closed"] == [["31", "--repo", SELF_REPO, "--reason", "not planned"]]
+	posted = [c for c in state["comments_posted"] if c["path"] == f"repos/{SELF_REPO}/issues/31/comments"]
+	assert len(posted) == 1
+	lines = posted[0]["body"].rstrip().split("\n")
+	rescope = heal.HEAL_RESCOPE_MARKER_RE.fullmatch(lines[-2])
+	assert rescope and rescope.group(1) == "replaced" and rescope.group(3) == heal.heal_rescope_denied_hash(denied) and rescope.group(5) == "4242"
+	assert heal.HEAL_SCOPE_RECOVERY_RE.fullmatch(lines[-1])
+
+
+def test_intake_rescope_scan_hands_outside_paths_to_a_person() -> None:
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-tg-") as tmp_name:
+		tg_log = Path(tmp_name) / "tg.log"
+		result, state, _ = _rs_intake([".github/workflows/test-and-mark-stable.yml", "scripts/not_derived.py"], tg_log=tg_log)
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=needs_human reason=outside_scope outside=1" in result.stdout
+		assert "issues_created" not in state and "issues_closed" not in state
+		posted = state["comments_posted"]
+		assert len(posted) == 1 and posted[0]["path"] == f"repos/{SELF_REPO}/issues/31/comments"
+		assert "- `scripts/not_derived.py`" in posted[0]["body"]
+		marker = heal.HEAL_RESCOPE_MARKER_RE.fullmatch(posted[0]["body"].rstrip().split("\n")[-1])
+		assert marker and marker.group(1) == "needs_human"
+		warnings = [line for line in tg_log.read_text(encoding="utf-8").splitlines() if line.startswith("WARNING\t") and "re-rendered scope" in line]
+		assert len(warnings) == 1
+	# With neither the linked-run scope nor the closure, a script the failing
+	# step runs is not derived, so the candidate goes to a person.
+	result, state, _ = _rs_intake(["scripts/safe.py"], extra_env={"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "false", "WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": "false"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "heal_rescope issue=31 outcome=needs_human reason=outside_scope" in result.stdout and "issues_created" not in state
+	marker = heal.HEAL_RESCOPE_MARKER_RE.fullmatch(state["comments_posted"][0]["body"].rstrip().split("\n")[-1])
+	assert marker and marker.group(4) == "1"
+
+
+def test_intake_rescope_scan_fails_closed() -> None:
+	denied = [".github/workflows/test-and-mark-stable.yml"]
+	cases = [
+		({"GITHUB_EVENT_NAME": "workflow_dispatch"}, "report_auth=rejected reason=rescope_scan_invalid"),
+		({"HEAL_SCOPE_RESCOPE_ENABLED": "false"}, "report_auth=rejected reason=rescope_scan_invalid"),
+		({"HEAL_SCOPE_RECOVERY_ENABLED": "false"}, "report_auth=rejected reason=rescope_scan_invalid"),
+		({"WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_FP": "nothex"}, "report_auth=rejected reason=rescope_scan_invalid"),
+		({"WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE": "x"}, "report_auth=rejected reason=rescope_scan_invalid"),
+		({"HEAL_RESCOPE_PRIORITY_PATHS_FILE": "/nonexistent/paths.json"}, "report_auth=rejected reason=rescope_scan_invalid"),
+		({"WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_FP": "e" * 64}, "heal_scope_recovery outcome=skip reason=fingerprint_mismatch"),
+		({"WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE": "32"}, "heal_scope_recovery outcome=skip reason=decision_mismatch"),
+	]
+	for extra_env, expected in cases:
+		result, state, _ = _rs_intake(denied, extra_env=extra_env)
+		assert result.returncode == 0, (extra_env, result.stderr + result.stdout)
+		assert expected in result.stdout, (extra_env, result.stdout)
+		assert _api_writes(state) == [] and "issues_closed" not in state, extra_env
+	# A foreign author, an existing recovery marker or a held issue edited by a person skip.
+	for issue, comments, reason in (
+		(_rs_issue(author="mallory"), None, "untrusted_issue_author"),
+		(None, [_recovery_marker_comment(901)], "already_replaced"),
+		(_rs_issue(last_edited_at="2026-12-31T00:00:00Z"), None, "scope_edited"),
+	):
+		if issue is not None:
+			issue["body"] = f"<!-- {heal.MARKER_PREFIX}fp={_recovery_fp()} -->\n" + _SCOPE_MARKER_OK
+		result, state, _ = _rs_intake(denied, rescope_issue=issue, comments=comments)
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert f"WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason={reason}" in result.stdout, result.stdout
+		assert _api_writes(state) == [] and "issues_closed" not in state
+	# A non-workflow_run report on the rescope origin is rejected.
+	payload = _recovery_autofix_payload()
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-kind-") as tmp_name:
+		paths_file = Path(tmp_name) / "paths.json"
+		paths_file.write_text(json.dumps(denied), encoding="utf-8")
+		env = {**_recovery_scan_env(payload), "WORKFLOW_HEAL_REPORT_ORIGIN": "rescope_scan", "HEAL_RESCOPE_PRIORITY_PATHS_FILE": str(paths_file)}
+		result, state, _ = _run_intake(payload, _nr_state([_nr_failure_comment(reason=SANDBOX_UNSUPPORTED)]), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=env)
+	assert result.returncode == 0 and "report_auth=rejected reason=rescope_scan_invalid" in result.stdout
+	assert _api_writes(state) == []
+
+
+def test_intake_rescope_budget_filter_matches_recovery() -> None:
+	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	recovery = intake[intake.index("_heal_scope_recovery_evaluate()\n"):intake.index("\n_heal_scope_rescope_budget()\n")]
+	rescope = intake[intake.index("\n_heal_scope_rescope_budget()\n"):intake.index("\n_heal_rescope_skip()\n")]
+	dropped = re.compile(r"^\t+(--[a-z-]+(?:\|--[a-z-]+)*)\)$", re.MULTILINE)
+	assert sorted(dropped.findall(recovery)) == sorted(dropped.findall(rescope)) and dropped.findall(rescope)
+	assert '--issues-json "${recovery_issues}"' in recovery and '--issues-json "${rescope_issues}"' in rescope
+	# The rescope evaluate runs only for the rescope origin, before the unchanged recovery one.
+	assert intake.index('if [ "${HEAL_RESCOPE_ORIGIN}" = "true" ]; then\n\t_heal_scope_rescope_evaluate\nfi\n') < intake.index("\n_heal_scope_recovery_evaluate\n")
+	assert intake.count('HEAL_RESCOPE_ORIGIN="true"') == 1 and intake.count('HEAL_RESCOPE_ACTIVE="true"') == 1
+	# The scan's own run of the intake is the only rescope_scan caller.
+	scan = (LIB_PATH.parent / "workflow_failure_heal_recovery_scan.sh").read_text(encoding="utf-8")
+	assert scan.count('WORKFLOW_HEAL_REPORT_ORIGIN="rescope_scan"') == 1
+
+
+def test_heal_scope_rescope_workflow_wiring() -> None:
+	intake = _yaml(INTAKE_WORKFLOW)
+	for job in ("recovery-candidates", "recovery-scan"):
+		env = intake["jobs"][job]["env"]
+		assert env["HEAL_SCOPE_RESCOPE_ENABLED"] == "${{ vars.HEAL_SCOPE_RESCOPE_ENABLED || 'true' }}", job
+		assert env["WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED || 'true' }}", job
+		assert env["WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED || 'true' }}", job
+	assert len(INTAKE_WORKFLOW.read_bytes()) < 480000
+
+
+def test_heal_scope_rescope_candidates_exclude_a_cut_timeline() -> None:
+	# More cross-references than the listing returned may hide an open PR.
+	node = _rs_node()
+	node["timelineItems"] = {"totalCount": 21, "nodes": [{"source": {"state": "MERGED"}}] * 20}
+	assert _rs_candidates([node]) == []
+	node["timelineItems"] = {"totalCount": 1, "nodes": [{"source": {"state": "MERGED"}}]}
+	assert len(_rs_candidates([node])) == 1
+	node["timelineItems"] = {"totalCount": "1", "nodes": [{"source": {"state": "MERGED"}}]}
+	assert _rs_candidates([node]) == []
+
+
+def test_render_heal_scope_marker_priority_paths_ignore_closure_paths_over_the_cap() -> None:
+	def exists(_path: str) -> bool:
+		return True
+
+	closure = [f"scripts/c{i}.py" for i in range(heal.HEAL_SCOPE_CLOSURE_MAX_PATHS + 1)]
+	kwargs = {"crash_file": None, "workflow_paths": [".github/workflows/a.yml"], "changed_files": [], "exists": exists, "runs": ["o/r:1"], "closure_paths": closure}
+	over_cap = closure[-1]
+	assert over_cap not in heal.HEAL_SCOPE_RE.search(heal.render_heal_scope_marker(**kwargs)).group(1).split(",")
+	marker = heal.render_heal_scope_marker(**kwargs, priority_paths=[over_cap])
+	assert over_cap not in heal.HEAL_SCOPE_RE.search(marker).group(1).split(",")
+
+
+def test_heal_scope_render_version_does_not_strip_padded_switches() -> None:
+	# The shell parsers do not strip, so a padded value is off on both sides.
+	assert heal.heal_scope_render_version({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": " true", "WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": "true "}) == 1
+
+
+def test_intake_rescope_scan_skips_a_hold_superseded_after_listing() -> None:
+	denied = [".github/workflows/test-and-mark-stable.yml"]
+	newer_plan = {"id": 3, "body": _rs_plan_comment()["body"], "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T10:00:00Z"}
+	marker = heal.render_heal_rescope_marker("needs_human", "outside_scope", denied, heal.heal_scope_render_version(), "9")
+	marker_comment = {"id": 4, "body": "attempt\n\n" + marker, "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T10:00:00Z"}
+	for comments in ([newer_plan], [marker_comment]):
+		result, state, _ = _rs_intake(denied, comments=comments)
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=hold_superseded" in result.stdout, result.stdout
+		assert _api_writes(state) == [] and "issues_closed" not in state and "issues_created" not in state
+	# Held paths that differ from the scan's also skip.
+	result, state, _ = _rs_intake(denied, comments=[{"id": 5, "body": _rs_hold_body(31, ["scripts/other.py"]), "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T11:00:00Z"}])
+	assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=hold_superseded" in result.stdout, result.stdout
+	assert _api_writes(state) == []
+
+
+def test_heal_rescope_covers_requires_the_original_scope_paths() -> None:
+	scope = "<!-- ai:workflow-heal-scope:v1 paths=scripts/a.py,.github/workflows/x.yml,tests/**,changelog.d/*.md runs=o/r:1 -->"
+	kept = "<!-- ai:workflow-heal-scope:v1 paths=.github/workflows/x.yml,tests/**,changelog.d/*.md runs=o/r:1 -->"
+	lost = "<!-- ai:workflow-heal-scope:v1 paths=.github/workflows/x.yml,scripts/gone.py,tests/**,changelog.d/*.md runs=o/r:1 -->"
+	assert heal.heal_rescope_covers(scope, ["scripts/a.py"], kept) == {"covered": True, "outside": [], "lost": []}
+	assert heal.heal_rescope_covers(scope, ["scripts/a.py"], lost) == {"covered": False, "outside": [], "lost": ["scripts/gone.py"]}
+	# An unreadable original marker fails closed.
+	assert heal.heal_rescope_covers(scope, ["scripts/a.py"], "")["covered"] is False
+
+
+def test_intake_rescope_scan_needs_a_person_when_the_scope_loses_a_path() -> None:
+	# The held issue's scope listed scripts/safe.py; the re-rendered scope does
+	# not, so a replacement would be held again on it.
+	result, state, _ = _rs_intake([".github/workflows/test-and-mark-stable.yml"], original_marker=_SCOPE_MARKER_OK)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=needs_human reason=scope_lost outside=0 lost=1" in result.stdout, result.stdout
+	assert "issues_created" not in state and "issues_closed" not in state
+	assert "- `scripts/safe.py`" in state["comments_posted"][0]["body"]
+
+
+def test_intake_rescope_scan_skips_when_a_pull_request_opened_after_listing() -> None:
+	denied = [".github/workflows/test-and-mark-stable.yml"]
+	for timeline in ({"totalCount": 1, "nodes": [{"source": {"state": "OPEN"}}]}, {"totalCount": 21, "nodes": [{"source": {"state": "MERGED"}}] * 20}):
+		result, state, _ = _rs_intake(denied, timeline=timeline)
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=hold_superseded" in result.stdout, result.stdout
+		assert _api_writes(state) == [] and "issues_created" not in state and "issues_closed" not in state

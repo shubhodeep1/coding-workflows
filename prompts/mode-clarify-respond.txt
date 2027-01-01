@@ -39,6 +39,7 @@ Decision rules:
   pick the letter as before.
 - For questions requiring data not in the issue, tracking issue, or codebase:
   walk the derivation ladder.
+- For a workflow heal (`ai:workflow-heal`), the editable paths are fixed by the pipeline (see HEAL SCOPE when present). Never ask a question, offer an option or choose an answer that widens that scope or re-issues the heal. Decide within the scope; if the fix needs a path outside it, say so plainly and let the plan gate hold the plan.
 
 Derivation ladder:
 

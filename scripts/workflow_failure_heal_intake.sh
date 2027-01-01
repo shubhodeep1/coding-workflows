@@ -34,6 +34,19 @@
 #      runs, read from the scope-commit tree, never from the diagnosis.
 #      WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED=false (default true)
 #      turns that scope part off and leaves the frozen inputs as before.
+#      Linked-run scope (P1, Refs #12667): for any report of this repository,
+#      a linked run whose id a failed job's own log names, that is this
+#      repository's, ended failure / cancelled / timed_out, was created inside
+#      that job's [started_at, completed_at] window and has the parent run's
+#      triggering actor also adds its workflow files, its `runs=` ref (3 refs
+#      at most, parent runs first) and, through the script closure, the
+#      scripts of its failing step. `heal-scope linked-scope` decides from the
+#      cached run and jobs JSON only (no API call) and writes
+#      ${RUNTIME_DIR}/linked_scope.json (0444) before the freeze, with one
+#      `WORKFLOW_HEAL linked_run_scope run=<id> outcome=added|rejected
+#      reason=<token> paths=<n>` line per linked run.
+#      WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: unset, empty or "true" is on;
+#      "false" is off; any other value is off with one ::warning::.
 #      After the scope freeze, WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED=true
 #      (default false) renders an `## Evidence pack` for the issue body: the
 #      failed runs' step timelines and the linked runs' timelines with their
@@ -184,6 +197,12 @@
 #                                         step's scripts and the helpers they name (one hop,
 #                                         log-named helpers first) to the same 4 step-script
 #                                         slots (AUD-001, #12103); "false" (any case) turns that off
+#   HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED  default "true": a diagnosis_harness validation_failure
+#                                         report's harness family joins the frozen scope inputs,
+#                                         and the renderer lists that family's templates plus
+#                                         workflow-templates/validation-harness/_shared/ as exact
+#                                         paths within the 20-path cap, behind the subject reserve (issue #12802);
+#                                         "false" (any case) turns that off
 #   WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS  default 86400: a release_blocker report that
 #                                         duplicates an open heal issue posts no occurrence
 #                                         comment and sends no alert when the pipeline account
@@ -213,14 +232,15 @@
 #                                         records a report with no fingerprint match but a cause match
 #                                         on a recent open heal issue as an occurrence there (P5 / D3)
 #   WORKFLOW_HEAL_CAUSE_GROUPING_DAYS     cause match window in days (default 3; the helper clamps 1-30)
-#   WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED default "true": only "false" turns it off. A failed push CI
-#                                         run on the default branch records on the open heal issue whose
+#   WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED default "true": only "false" turns it off. A failed push or
+#                                         scheduled CI run on the default branch records on the open heal issue whose
 #                                         `red-main-group=` header matches (workflow, failing job, branch)
 #                                         before any fingerprint match; new red-main heals carry it (#9823)
 #   WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED default "true": only "false" turns it off. With red-main
-#                                         grouping on, also keys a red-main run on (workflow, smallest
-#                                         failing pytest node id, branch) as `red-main-test-group=` and
-#                                         strips a ` (N)` matrix suffix from the job key (#11925)
+#                                         grouping on, also keys a red-main run on (smallest failing
+#                                         pytest node id, branch) as `red-main-test-group=` (also for the
+#                                         scheduled nightly self-test, #12803) and strips a ` (N)` matrix
+#                                         suffix from the job key (#11925)
 #   WORKFLOW_HEAL_CONSUMER_REGISTRY       consumer registry (default .github/ai/consumer_repos.json)
 #   WORKFLOW_HEAL_PY                      path of workflow_failure_heal.py
 #   WORKFLOW_HEAL_PROMPT_FILE             diagnosis prompt (default prompts/mode-workflow-failure-heal.txt)
@@ -260,6 +280,20 @@
 #                                         (default empty, which rejects a recovery_scan report)
 #   WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE  recovery_scan only: that heal issue's number in
 #                                         this repository (default empty, which rejects)
+#                                         rescope_scan (P3, Refs #12667) is set only by the same
+#                                         scan for a held heal issue whose scope verifies; it is
+#                                         accepted only on a `schedule` event, for a workflow_run
+#                                         report, with HEAL_SCOPE_RECOVERY_ENABLED and
+#                                         HEAL_SCOPE_RESCOPE_ENABLED on, and reuses the two
+#                                         EXPECTED_* values above (else reason=rescope_scan_invalid)
+#   HEAL_SCOPE_RESCOPE_ENABLED            default on (P3). Unset, empty or "true" (any letter
+#                                         case) accepts rescope_scan; "false" rejects it, and
+#                                         any other value also rejects it with a warning
+#   HEAL_RESCOPE_PRIORITY_PATHS_FILE      rescope_scan only (default empty, which rejects): a
+#                                         regular, non-symlink file of at most 64 KiB holding a
+#                                         JSON array of 1-50 strings, the held plan's denied
+#                                         paths; they go first in the re-rendered scope, which
+#                                         keeps only paths its own derivation produced
 #   WORKFLOW_HEAL_REPORT_IDENTITY_FILE    0600 file holding the report's OIDC token
 #                                         (default ${RUNTIME_DIR}/report_identity.jwt)
 #   WORKFLOW_HEAL_REPORT_IDENTITY_STATE   present | absent | malformed (default absent),
@@ -381,6 +415,32 @@ case "${SCOPE_RECOVERY_SWITCH,,}" in
 		;;
 esac
 unset SCOPE_RECOVERY_SWITCH
+# Heal plan-hold rescope (P3, Refs #12667): on by default; "false" turns it off
+# and any other value also turns it off with a warning (the value is not
+# echoed). See _heal_scope_rescope_evaluate.
+SCOPE_RESCOPE_SWITCH="${HEAL_SCOPE_RESCOPE_ENABLED-}"
+case "${SCOPE_RESCOPE_SWITCH,,}" in
+	''|true) SCOPE_RESCOPE_ENABLED="true" ;;
+	false) SCOPE_RESCOPE_ENABLED="false" ;;
+	*)
+		SCOPE_RESCOPE_ENABLED="false"
+		echo "::warning::WORKFLOW_HEAL heal_rescope outcome=skip reason=invalid_switch" >&2
+		;;
+esac
+unset SCOPE_RESCOPE_SWITCH
+# Linked-run scope (P1, Refs #12667): on by default; "false" turns it off and
+# any other value also turns it off with a warning (the value is not echoed).
+# See _heal_scope_linked_run_scope.
+LINKED_RUN_SCOPE_SWITCH="${WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED-}"
+case "${LINKED_RUN_SCOPE_SWITCH,,}" in
+	''|true) LINKED_RUN_SCOPE_ENABLED="true" ;;
+	false) LINKED_RUN_SCOPE_ENABLED="false" ;;
+	*)
+		LINKED_RUN_SCOPE_ENABLED="false"
+		echo "::warning::WORKFLOW_HEAL linked_run_scope outcome=skip reason=invalid_switch" >&2
+		;;
+esac
+unset LINKED_RUN_SCOPE_SWITCH
 # Re-issue lineage (Q147): on by default; "false" turns it off and any other
 # value also turns it off with a warning. See _heal_reissue_lookup.
 REISSUE_DEDUPE_SWITCH="${HEAL_REISSUE_DEDUPE_ENABLED-}"
@@ -559,7 +619,7 @@ case "${REQUIRE_REPORT_AUTH,,}" in
 esac
 REPORT_ORIGIN="${WORKFLOW_HEAL_REPORT_ORIGIN:-${GITHUB_EVENT_NAME:-repository_dispatch}}"
 case "${REPORT_ORIGIN}" in
-	repository_dispatch|workflow_run|workflow_dispatch|recovery_scan) ;;
+	repository_dispatch|workflow_run|workflow_dispatch|recovery_scan|rescope_scan) ;;
 	# Unknown origins take the strictest path.
 	*) REPORT_ORIGIN="repository_dispatch" ;;
 esac
@@ -793,6 +853,11 @@ REPORT_AUTH=""
 # the payload; a schedule event cannot be produced by a dispatch.
 RECOVERY_SCAN_EXPECTED_FP="${WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_FP:-}"
 RECOVERY_SCAN_EXPECTED_ISSUE="${WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE:-}"
+# rescope_scan (P3): set only by the origin gate below; HEAL_RESCOPE_ACTIVE only
+# by _heal_scope_rescope_evaluate.
+HEAL_RESCOPE_ORIGIN="false"
+HEAL_RESCOPE_ACTIVE="false"
+HEAL_RESCOPE_PRIORITY_COPY="${RUNTIME_DIR}/rescope_priority_paths.json"
 case "${REPORT_ORIGIN}" in
 	recovery_scan)
 		if [ "${GITHUB_EVENT_NAME:-}" != "schedule" ] || [ "${SCOPE_RECOVERY_ENABLED}" != "true" ] \
@@ -802,6 +867,31 @@ case "${REPORT_ORIGIN}" in
 			_report_auth_reject "recovery_scan_invalid"
 		fi
 		REPORT_AUTH="reconstructed"
+		;;
+	rescope_scan)
+		# Heal plan-hold rescope (P3, Refs #12667): the scan rebuilt this
+		# workflow_run report from the run read through the API for a held,
+		# scope-verified heal issue. The same reconstructed rules apply (the
+		# fingerprint and the duplicate decision must equal the scan's values),
+		# and only _heal_scope_rescope_evaluate may turn it into a replacement.
+		if [ "${GITHUB_EVENT_NAME:-}" != "schedule" ] || [ "${SCOPE_RECOVERY_ENABLED}" != "true" ] \
+			|| [ "${SCOPE_RESCOPE_ENABLED}" != "true" ] \
+			|| ! [[ "${RECOVERY_SCAN_EXPECTED_FP}" =~ ^[0-9a-f]{64}$ ]] \
+			|| ! [[ "${RECOVERY_SCAN_EXPECTED_ISSUE}" =~ ^[1-9][0-9]*$ ]] \
+			|| [ "${SOURCE_KIND}" != "workflow_run" ]; then
+			_report_auth_reject "rescope_scan_invalid"
+		fi
+		# The held paths: a bounded JSON array of strings, copied before use.
+		HEAL_RESCOPE_PRIORITY_SOURCE="${HEAL_RESCOPE_PRIORITY_PATHS_FILE:-}"
+		if [ -z "${HEAL_RESCOPE_PRIORITY_SOURCE}" ] || [ -L "${HEAL_RESCOPE_PRIORITY_SOURCE}" ] || [ ! -f "${HEAL_RESCOPE_PRIORITY_SOURCE}" ] \
+			|| [ "$(wc -c < "${HEAL_RESCOPE_PRIORITY_SOURCE}" 2>/dev/null || echo 65537)" -gt 65536 ] \
+			|| ! jq -c 'if type == "array" and length > 0 and length <= 50 and all(.[]; type == "string" and length > 0 and length <= 400) then . else error("invalid") end' \
+				"${HEAL_RESCOPE_PRIORITY_SOURCE}" > "${HEAL_RESCOPE_PRIORITY_COPY}" 2>/dev/null; then
+			rm -f "${HEAL_RESCOPE_PRIORITY_COPY}"
+			_report_auth_reject "rescope_scan_invalid"
+		fi
+		REPORT_AUTH="reconstructed"
+		HEAL_RESCOPE_ORIGIN="true"
 		;;
 	workflow_run)
 		REPORT_AUTH="event"
@@ -2262,7 +2352,7 @@ _compose_payload_file()
 		return 0
 	fi
 	local compose_file="${RUNTIME_DIR}/payload_compose.json"
-	jq '{schema_version, source_repo, source_kind, issue_number, run_refs, wrapper_sha, validation_stage, validation_reason, validation_signature, failure_reason, failure_streak, workflow_name, reporter_run_url, reported_at}
+	jq '{schema_version, source_repo, source_kind, issue_number, run_refs, wrapper_sha, validation_stage, validation_reason, validation_signature, failure_reason, failure_streak, workflow_name, reporter_run_url, reported_at, harness_family}
 		| with_entries(select(.value != null))' "${PAYLOAD_FILE}" > "${compose_file}" || return 1
 	printf '%s' "${compose_file}"
 }
@@ -3071,16 +3161,18 @@ _heal_cause_key || { CAUSE_KEY=""; CAUSE_SHAPE=""; log "cause outcome=skipped re
 
 # --- Red-main grouping (#9823, plan Phase 2) ----------------------------------
 # Behind WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED (default true): a failed push
-# CI run on the default branch gets a key over (workflow name, failing job,
+# or scheduled CI run on the default branch gets a key over (workflow name, failing job,
 # branch), so every red-main run failing in the same job records on one open
 # heal issue whatever its error text. The run facts (event, head branch,
 # workflow path) come from the provenance-verified run object saved above and
 # the failing job from the jobs listing (SUMMARIES_FILE): local files only, no
 # API call. Any failure leaves grouping off for this report (fail open).
 # Red-main test grouping (#11925, WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED,
-# default true) adds a second key over (workflow name, smallest failing pytest
-# node id of the failing run's own job logs, branch) and strips a ` (N)`
+# default true) adds a second key over (smallest failing pytest node id of the
+# failing run's own job logs, branch), also for the scheduled nightly self-test
+# (#12803: that run gets only this key, never the job key), and strips a ` (N)`
 # matrix suffix from the job key; the logs are already on disk (no API call).
+# Which runs are eligible is decided by the helper (reason / test_reason).
 _heal_red_main_group_key()
 {
 	local red_main_run_id="" red_main_run_json="" red_main_event="" red_main_branch="" red_main_path=""
@@ -3752,6 +3844,168 @@ _heal_scope_recovery_evaluate()
 	return 0
 }
 
+# --- Heal plan-hold rescope (P3, Refs #12667) ---------------------------------
+# A rescope_scan replay (HEAL_RESCOPE_ORIGIN=true) of a held heal issue whose
+# scope verifies. On eligibility the duplicate decision becomes an open, like
+# heal-scope recovery: the budget re-runs without the original and the
+# HEAL_SCOPE_RECOVERY_* state is set, so the existing replacement helpers
+# (scope guard, dedup-gate exemption, _heal_scope_recovery_finalize) accept it;
+# _open_issue then files the replacement only when every held path is in the
+# re-rendered scope. Every skip logs `heal_rescope issue=<n> outcome=skip
+# reason=<token>` and exits 0 (the scan records the attempt).
+# §14 audit: the heal issue list carries no body edit history, no comments and
+# no token identity, so this adds one GraphQL issue read (with its edit
+# history), one paginated comments read and, only when no earlier /user result
+# exists, one /user read.
+
+# The budget re-run without the original. A copy of the argument filter in
+# _heal_scope_recovery_evaluate (kept in step by a contract test), so the
+# recovery path stays unchanged: --issues-json is swapped, and the cause,
+# red-main and heal-of-heal keys, which are not caps, are dropped.
+_heal_scope_rescope_budget()
+{
+	local rescope_issues="$1" rescope_decision="$2"
+	local rescope_budget_args=() rescope_arg_index=0
+	while [ "${rescope_arg_index}" -lt "${#BUDGET_ARGS[@]}" ]; do
+		if [ "${BUDGET_ARGS[${rescope_arg_index}]}" = "--issues-json" ]; then
+			rescope_budget_args+=(--issues-json "${rescope_issues}")
+			rescope_arg_index=$((rescope_arg_index + 2))
+			continue
+		fi
+		case "${BUDGET_ARGS[${rescope_arg_index}]}" in
+			--cause|--cause-window-days)
+				rescope_arg_index=$((rescope_arg_index + 2))
+				continue
+				;;
+			--red-main-group)
+				rescope_arg_index=$((rescope_arg_index + 2))
+				continue
+				;;
+			--red-main-test-group)
+				rescope_arg_index=$((rescope_arg_index + 2))
+				continue
+				;;
+			--report-issue)
+				rescope_arg_index=$((rescope_arg_index + 2))
+				continue
+				;;
+		esac
+		rescope_budget_args+=("${BUDGET_ARGS[${rescope_arg_index}]}")
+		rescope_arg_index=$((rescope_arg_index + 1))
+	done
+	python3 "${HEAL_PY}" budget "${rescope_budget_args[@]}" > "${rescope_decision}" 2>/dev/null
+}
+
+_heal_rescope_skip()
+{
+	log "heal_rescope issue=${RECOVERY_SCAN_EXPECTED_ISSUE} outcome=skip reason=$1 fp=${FP}"
+	exit 0
+}
+
+_heal_scope_rescope_evaluate()
+{
+	local rescope_issue rescope_repo rescope_url rescope_login rescope_reason rescope_action
+	local rescope_query="${RUNTIME_DIR}/heal_rescope_issue_query.graphql"
+	local rescope_raw="${RUNTIME_DIR}/heal_rescope_issue_raw.json"
+	local rescope_record="${RUNTIME_DIR}/heal_rescope_issue.json"
+	local rescope_comments="${RUNTIME_DIR}/heal_rescope_comments.json"
+	local rescope_check="${RUNTIME_DIR}/heal_rescope_check.json"
+	local rescope_issues="${RUNTIME_DIR}/heal_issues_rescope.json"
+	local rescope_decision="${RUNTIME_DIR}/decision_rescope.json"
+	local rescope_node="${RUNTIME_DIR}/heal_rescope_node.json"
+	local rescope_recheck="${RUNTIME_DIR}/heal_rescope_recheck.jsonl"
+	local rescope_max_attempts="${HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS:-3}"
+	if [ "${SCOPE_RECOVERY_ENABLED,,}" != "true" ] || [ "${SCOPE_RESCOPE_ENABLED,,}" != "true" ]; then
+		_heal_rescope_skip "rescope_disabled"
+	fi
+	[ "${ACTION}" = "duplicate" ] || _heal_rescope_skip "decision_mismatch"
+	# The same match preconditions as _heal_scope_recovery_evaluate: only a
+	# fingerprint match on the issue itself may be replaced.
+	case "$(jq -r '.match // ""' "${DECISION_FILE}")" in
+		reissue|cause|heal_source|red_main_group) _heal_rescope_skip "decision_mismatch" ;;
+	esac
+	rescope_issue="$(jq -r '.existing_issue // ""' "${DECISION_FILE}")"
+	rescope_repo="$(jq -r '.existing_repo // ""' "${DECISION_FILE}")"
+	[ -n "${rescope_repo}" ] || rescope_repo="${SELF_REPO}"
+	rescope_url="$(jq -r '.existing_url // ""' "${DECISION_FILE}")"
+	if ! [[ "${rescope_issue}" =~ ^[1-9][0-9]*$ ]] || [ "${rescope_issue}" != "${RECOVERY_SCAN_EXPECTED_ISSUE}" ] || [ "${rescope_repo}" != "${SELF_REPO}" ]; then
+		_heal_rescope_skip "decision_mismatch"
+	fi
+	if ! jq -e --argjson n "${rescope_issue}" --arg r "${rescope_repo}" \
+		'[.[] | select(.number == $n and (.repository // "") == $r)] | first | type == "object"' "${ISSUES_FILE}" >/dev/null 2>&1; then
+		_heal_rescope_skip "issue_record_missing"
+	fi
+	# Every candidate below is a /user result for the intake's own token.
+	rescope_login="${PROVENANCE_LOGIN:-}"
+	[ -n "${rescope_login}" ] || rescope_login="${HEAL_TRUSTED_AUTHOR:-}"
+	if [ -z "${rescope_login}" ]; then
+		rescope_login="$(gh_retry gh api --method GET user --jq '.login // empty' 2>/dev/null || true)"
+	fi
+	[ -n "${rescope_login}" ] || _heal_rescope_skip "identity_unavailable"
+	# shellcheck disable=SC2016  # GraphQL variables, not shell expansions.
+	printf '%s\n' 'query HealRescopeIssue($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){state body lastEditedAt author{login} labels(first:100){nodes{name}} userContentEdits(first:100){totalCount pageInfo{hasNextPage} nodes{editor{login} deletedAt diff}} timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:20){totalCount nodes{... on CrossReferencedEvent{source{... on PullRequest{state}}}}}}}}' > "${rescope_query}"
+	if ! gh_retry gh api graphql -F query=@"${rescope_query}" -f owner="${rescope_repo%%/*}" -f name="${rescope_repo#*/}" -F number="${rescope_issue}" > "${rescope_raw}" 2>/dev/null \
+		|| ! jq -e '(.data.repository.issue | type == "object") and ((.errors // []) | length == 0)' "${rescope_raw}" >/dev/null 2>&1; then
+		_heal_rescope_skip "issue_unavailable"
+	fi
+	jq --argjson n "${rescope_issue}" '.data.repository.issue as $i | {number: $n, state: ($i.state // ""), body: ($i.body // ""),
+		author: ($i.author.login // ""), last_edited_at: $i.lastEditedAt, labels: [($i.labels.nodes // [])[] | .name? | strings],
+		edits: $i.userContentEdits.nodes, edits_total: $i.userContentEdits.totalCount, edits_has_next_page: $i.userContentEdits.pageInfo.hasNextPage, timeline_items: $i.timelineItems}' \
+		"${rescope_raw}" > "${rescope_record}"
+	if ! gh_retry gh api --method GET --paginate "repos/${rescope_repo}/issues/${rescope_issue}/comments" -F per_page=100 \
+		--jq '.[] | {id, body: (.body // ""), user: (.user // {}), created_at}' 2>/dev/null \
+		| jq -s '.' > "${rescope_comments}" 2>/dev/null \
+		|| ! jq -e 'type == "array"' "${rescope_comments}" >/dev/null 2>&1; then
+		_heal_rescope_skip "comments_unavailable"
+	fi
+	if ! python3 "${HEAL_PY}" heal-scope-rescope check --issue-json "${rescope_record}" --comments-json "${rescope_comments}" \
+		--pipeline-login "${rescope_login}" > "${rescope_check}" 2>/dev/null; then
+		_heal_rescope_skip "check_failed"
+	fi
+	if [ "$(jq -r '.eligible // false' "${rescope_check}")" != "true" ]; then
+		rescope_reason="$(jq -r '.reason // "unknown"' "${rescope_check}" | tr -cd 'a-z_' | head -c 40)"
+		_heal_rescope_skip "${rescope_reason:-unknown}"
+	fi
+	# The scan listed this issue from a snapshot taken before the intake ran:
+	# re-run the same candidate filter over the fresh comments, so a newer plan
+	# comment, a rescope marker posted meanwhile or other held paths skip it.
+	# The fresh cross-reference timeline goes in too, so a pull request opened
+	# after listing (or a missing or cut timeline) also skips it (fail closed).
+	[[ "${rescope_max_attempts}" =~ ^[1-9][0-9]{0,2}$ ]] || rescope_max_attempts=3
+	if ! jq -n --slurpfile rescope_rec "${rescope_record}" --slurpfile rescope_c "${rescope_comments}" \
+		'[{number: $rescope_rec[0].number, state: "OPEN", body: $rescope_rec[0].body, author: {login: $rescope_rec[0].author},
+		comments: {nodes: [$rescope_c[0][] | {body: (.body // ""), author: {login: (.user.login // "")}, createdAt: .created_at, databaseId: .id}]},
+		timelineItems: ($rescope_rec[0].timeline_items // null)}]' > "${rescope_node}" 2>/dev/null; then
+		_heal_rescope_skip "check_failed"
+	fi
+	python3 "${HEAL_PY}" heal-scope rescope-candidates --nodes "${rescope_node}" --login "${rescope_login}" \
+		--max-attempts "${rescope_max_attempts}" > "${rescope_recheck}" 2>/dev/null || _heal_rescope_skip "check_failed"
+	if ! jq -e -s --argjson n "${rescope_issue}" --slurpfile rescope_p "${HEAL_RESCOPE_PRIORITY_COPY}" \
+		'any(.[]; .number == $n and ((.paths_b64 | @base64d | fromjson | unique) == ($rescope_p[0] | unique)))' "${rescope_recheck}" >/dev/null 2>&1; then
+		_heal_rescope_skip "hold_superseded"
+	fi
+	jq --argjson n "${rescope_issue}" --arg r "${rescope_repo}" \
+		'[.[] | select((.number == $n and (.repository // "") == $r) | not)]' "${ISSUES_FILE}" > "${rescope_issues}"
+	_heal_scope_rescope_budget "${rescope_issues}" "${rescope_decision}" || _heal_rescope_skip "budget_failed"
+	rescope_action="$(jq -r '.action // "unknown"' "${rescope_decision}" | tr -cd 'a-z_' | head -c 40)"
+	[ "${rescope_action}" = "open" ] || _heal_rescope_skip "budget_${rescope_action:-unknown}"
+	DECISION_FILE="${rescope_decision}"
+	ACTION="open"
+	GEN="$(jq -r '.gen // 1' "${DECISION_FILE}")"
+	ROOT="$(jq -r '.root // ""' "${DECISION_FILE}")"
+	[ -n "${ROOT}" ] || ROOT="${FP}"
+	HEAL_SCOPE_RECOVERY_ACTIVE="true"
+	HEAL_SCOPE_RECOVERY_ISSUE="${rescope_issue}"
+	HEAL_SCOPE_RECOVERY_REPO="${rescope_repo}"
+	HEAL_SCOPE_RECOVERY_URL="${rescope_url:-https://github.com/${rescope_repo}/issues/${rescope_issue}}"
+	HEAL_RESCOPE_ACTIVE="true"
+	log "heal_rescope issue=${rescope_issue} outcome=eligible reason=check_passed fp=${FP} gen=${GEN}"
+	return 0
+}
+
+if [ "${HEAL_RESCOPE_ORIGIN}" = "true" ]; then
+	_heal_scope_rescope_evaluate
+fi
 _heal_scope_recovery_evaluate
 
 if [ "${NON_RETRYABLE_RECOVERY_DEFERRED}" = "true" ] && [ "${HEAL_SCOPE_RECOVERY_ACTIVE}" != "true" ]; then
@@ -4658,10 +4912,17 @@ _heal_fetch_linked_runs()
 	mapfile -t parent_logs < <(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE:-}" 2>/dev/null)
 	[ "${#parent_logs[@]}" -gt 0 ] || return 0
 	exclude_ids="$(jq -r '[.run_refs[]?.run_id | tostring] | join(",")' "${PAYLOAD_FILE:-}" 2>/dev/null || true)"
+	# --summaries-json (Refs #12667) only adds each entry's `parents` (the failed
+	# jobs whose own log names the run); selection, order and cap are unchanged.
 	linked_json="$(python3 "${HEAL_PY}" linked-runs --log-files "${parent_logs[@]}" --repo "${SOURCE_REPO}" \
-		--exclude-run-ids "${exclude_ids}" --limit "${MAX_LINKED_RUNS:-0}" 2>/dev/null)" || return 1
+		--exclude-run-ids "${exclude_ids}" --limit "${MAX_LINKED_RUNS:-0}" --summaries-json "${SUMMARIES_FILE:-}" 2>/dev/null)" || return 1
 	jq -e 'type == "array" and length > 0' <<< "${linked_json}" >/dev/null 2>&1 || return 0
 	mkdir -p "${linked_dir}" || return 1
+	# Parent log map for _heal_scope_linked_run_scope; a failure leaves no map,
+	# which only means no linked-run scope.
+	rm -f "${linked_dir}/parent_log_map.json"
+	jq -c '[.[] | {key: (.run_id | tostring), value: (.parents // [])}] | from_entries' <<< "${linked_json}" > "${linked_dir}/parent_log_map.json" 2>/dev/null \
+		|| rm -f "${linked_dir}/parent_log_map.json"
 	: > "${fetched_ids_file}" || return 1
 	while IFS= read -r linked_id; do
 		[[ "${linked_id}" =~ ^[0-9]+$ ]] || continue
@@ -4754,6 +5015,74 @@ _heal_scope_linked_paths()
 }
 _heal_scope_linked_paths || { LINKED_SCOPE_PATHS_JSON='[]'; log "scope_linked outcome=skipped paths=0 runs=0"; }
 jq -e 'type == "array" and all(.[]; type == "string")' <<< "${LINKED_SCOPE_PATHS_JSON}" >/dev/null 2>&1 || LINKED_SCOPE_PATHS_JSON='[]'
+
+# _heal_scope_linked_run_scope (P1, Refs #12667)
+#   Sets LINKED_RUN_SCOPE_WORKFLOWS_JSON and LINKED_RUN_SCOPE_RUNS_JSON from the
+#   linked runs that pass every provenance rule of `heal-scope linked-scope`
+#   (named in a failed job's own log, this repository's run, conclusion
+#   failure / cancelled / timed_out, created inside that job's window, same
+#   triggering actor as the parent, self-repo heal). Reads only the cached
+#   files: ${RUNTIME_DIR}/linked_runs/ (fetched_ids.txt, parent_log_map.json,
+#   run-<id>.json, -jobs.json) and the run loop's ${LOG_DIR}/run-<id>-info.json
+#   and -jobs.json copies. No gh or API call (CLAUDE.md §14). The run room is 3
+#   minus the unique parent, engine and blocker refs, so runs= never exceeds
+#   what _heal_scope_marker_shape_ok accepts; a run that does not fit is logged
+#   `reason=run_cap` by the helper and left out with its paths. Only with the
+#   switch on, a self-repo report and at least one qualifying run, it writes
+#   ${RUNTIME_DIR}/linked_scope.json (0444), which the script closure reads as
+#   extra seeds. A stale file is always removed first. Fails open: any failure
+#   leaves both lists `[]` and no file, today's scope. Defaults keep the freeze
+#   block runnable on its own (_run_scope_freeze, #8377).
+LINKED_RUN_SCOPE_WORKFLOWS_JSON='[]'
+LINKED_RUN_SCOPE_RUNS_JSON='[]'
+LINKED_RUN_SCOPE_FILE="${RUNTIME_DIR}/linked_scope.json"
+_heal_scope_linked_run_scope()
+{
+	local linked_run_scope_dir="${RUNTIME_DIR}/linked_runs"
+	local linked_run_scope_switch="${LINKED_RUN_SCOPE_ENABLED:-true}" linked_run_scope_self_repo="${SELF_REPO:-}"
+	local linked_run_scope_source_repo="${SOURCE_REPO:-}"
+	local linked_run_scope_verified="" linked_run_scope_run_id="" linked_run_scope_parent_refs='[]' linked_run_scope_room=0
+	local linked_run_scope_out=""
+	local -a linked_run_scope_pairs=()
+	LINKED_RUN_SCOPE_WORKFLOWS_JSON='[]'
+	LINKED_RUN_SCOPE_RUNS_JSON='[]'
+	LINKED_RUN_SCOPE_FILE="${RUNTIME_DIR}/linked_scope.json"
+	rm -f "${LINKED_RUN_SCOPE_FILE}"
+	[ -s "${linked_run_scope_dir}/fetched_ids.txt" ] || return 0
+	[ -s "${linked_run_scope_dir}/parent_log_map.json" ] || return 0
+	for linked_run_scope_verified in "${LOG_DIR:-}"/*.verified; do
+		[ -f "${linked_run_scope_verified}" ] || continue
+		linked_run_scope_run_id="$(jq -r '(.run_id // "") | tostring' "${linked_run_scope_verified}" 2>/dev/null || true)"
+		[[ "${linked_run_scope_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
+		if [ -s "${LOG_DIR:-}/run-${linked_run_scope_run_id}-info.json" ] && [ -s "${LOG_DIR:-}/run-${linked_run_scope_run_id}-jobs.json" ]; then
+			linked_run_scope_pairs+=(--parent-run-json "${LOG_DIR:-}/run-${linked_run_scope_run_id}-info.json" --parent-jobs-json "${LOG_DIR:-}/run-${linked_run_scope_run_id}-jobs.json")
+		fi
+	done
+	# The same parent refs the freeze writes to runs=.
+	linked_run_scope_parent_refs="$(jq -cn --argjson runs "$(_heal_slurp_verified_runs '[.[] | select(.run_id != null) | "'"${linked_run_scope_source_repo}"'" + ":" + (.run_id | tostring)] | unique')" \
+		--argjson engine_runs "${ENGINE_SCOPE_RUNS_JSON:-[]}" --argjson blocker_runs "${RELEASE_BLOCKER_SCOPE_RUNS_JSON:-[]}" \
+		'($runs + $engine_runs + $blocker_runs) | unique' 2>/dev/null)" || linked_run_scope_parent_refs=''
+	jq -e 'type == "array"' <<< "${linked_run_scope_parent_refs}" >/dev/null 2>&1 || return 0
+	linked_run_scope_room="$(jq -r '[3 - length, 0] | max' <<< "${linked_run_scope_parent_refs}" 2>/dev/null || echo 0)"
+	[[ "${linked_run_scope_room}" =~ ^[0-3]$ ]] || linked_run_scope_room=0
+	# stderr reaches the job log: one `linked_run_scope` line per linked run.
+	linked_run_scope_out="$(python3 "${HEAL_PY:-}" heal-scope linked-scope --linked-dir "${linked_run_scope_dir}" \
+		--parent-log-map "${linked_run_scope_dir}/parent_log_map.json" --repo "${linked_run_scope_source_repo}" \
+		--self-repo "${linked_run_scope_self_repo}" --enabled "${linked_run_scope_switch}" --max-runs "${linked_run_scope_room}" \
+		"${linked_run_scope_pairs[@]}")" || return 0
+	[ "${linked_run_scope_switch}" = "true" ] || return 0
+	[ -n "${linked_run_scope_self_repo}" ] && [ "${linked_run_scope_source_repo,,}" = "${linked_run_scope_self_repo,,}" ] || return 0
+	jq -e --argjson room "${linked_run_scope_room}" '.schema == "heal_linked_scope.v1" and (.runs | type == "array") and (.runs | length) > 0 and (.runs | length) <= $room
+		and all(.runs[]; (.ref | type == "string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[1-9][0-9]*$")) and (.workflow_paths | type == "array") and all(.workflow_paths[]; type == "string"))' \
+		<<< "${linked_run_scope_out}" >/dev/null 2>&1 || return 0
+	printf '%s\n' "${linked_run_scope_out}" > "${LINKED_RUN_SCOPE_FILE}" && chmod 0444 "${LINKED_RUN_SCOPE_FILE}" || { rm -f "${LINKED_RUN_SCOPE_FILE}"; return 0; }
+	LINKED_RUN_SCOPE_WORKFLOWS_JSON="$(jq -c '[.runs[].workflow_paths[]] | reduce .[] as $p ([]; if index([$p]) then . else . + [$p] end)' <<< "${linked_run_scope_out}" 2>/dev/null || echo '[]')"
+	LINKED_RUN_SCOPE_RUNS_JSON="$(jq -c '[.runs[].ref]' <<< "${linked_run_scope_out}" 2>/dev/null || echo '[]')"
+	return 0
+}
+_heal_scope_linked_run_scope || { LINKED_RUN_SCOPE_WORKFLOWS_JSON='[]'; LINKED_RUN_SCOPE_RUNS_JSON='[]'; rm -f "${RUNTIME_DIR}/linked_scope.json"; }
+jq -e 'type == "array" and all(.[]; type == "string")' <<< "${LINKED_RUN_SCOPE_WORKFLOWS_JSON:-[]}" >/dev/null 2>&1 || LINKED_RUN_SCOPE_WORKFLOWS_JSON='[]'
+jq -e 'type == "array" and length <= 3 and all(.[]; type == "string")' <<< "${LINKED_RUN_SCOPE_RUNS_JSON:-[]}" >/dev/null 2>&1 || LINKED_RUN_SCOPE_RUNS_JSON='[]'
 
 # _heal_scope_suspect_paths (P4 of the heal evidence plan, Refs #8434)
 #   Behind WORKFLOW_HEAL_SUSPECT_SCOPE_ENABLED (only the literal 'true'), sets
@@ -5040,6 +5369,11 @@ _heal_scope_source_step_scripts()
 	# Script closure (#12242): self-repo reports only; the Python side ignores it for a consumer.
 	if [ "${script_closure_self}" = true ] && [ "${script_closure_on}" = true ]; then
 		step_helpers_args+=(--closure-enabled true --default-branch "${script_closure_default_branch}")
+		# Linked-run scope (Refs #12667): qualifying linked runs seed the same walk.
+		if [ -f "${RUNTIME_DIR:-}/linked_scope.json" ] && [ ! -L "${RUNTIME_DIR:-}/linked_scope.json" ] && [ -s "${RUNTIME_DIR:-}/linked_scope.json" ]; then
+			# --closure-known-json: the #8360 linked paths go last before the closure cap (dedupe, not removal).
+			step_helpers_args+=(--linked-scope-json "${RUNTIME_DIR:-}/linked_scope.json" --linked-dir "${RUNTIME_DIR:-}/linked_runs" --closure-known-json "${LINKED_SCOPE_PATHS_JSON:-[]}")
+		fi
 	fi
 	if [ "${#step_helpers_logs[@]}" -gt 0 ]; then
 		step_helpers_args+=(--log-files "${step_helpers_logs[@]}")
@@ -5059,6 +5393,13 @@ _heal_scope_source_step_scripts()
 				script_closure_reads=0
 				script_closure_reason="helper_failed"
 			fi
+			# Linked closure seeds the helper skipped (Refs #12667); malformed entries are dropped.
+			jq -r '(.linked_seeds.skipped // []) | if type == "array" then .[] else empty end | select(type == "object")
+				| [((.run_id // "") | tostring), ((.reason // "") | tostring)] | @tsv' <<< "${step_scripts_out}" 2>/dev/null \
+				| while IFS=$'\t' read -r script_closure_seed_run script_closure_seed_reason; do
+					[[ "${script_closure_seed_run}" =~ ^[0-9]+$ ]] && [[ "${script_closure_seed_reason}" =~ ^[a-z_]+$ ]] || continue
+					log "scope_closure_seed_skipped run=${script_closure_seed_run} reason=${script_closure_seed_reason}" || true
+				done
 		fi
 		if [ "${step_helpers_consumer}" = true ]; then
 			step_helpers_added="$(jq -r '(.helpers_added // 0) | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
@@ -5112,6 +5453,26 @@ jq -e 'type == "array" and length <= 20 and all(.[]; type == "string")' <<< "${C
 if ! [[ "${CLOSURE_SCOPE_RESERVE:-}" =~ ^[0-9]{1,2}$ ]] || [ "$((10#${CLOSURE_SCOPE_RESERVE}))" -gt 20 ]; then CLOSURE_SCOPE_RESERVE=10; fi
 CLOSURE_SCOPE_RESERVE="$((10#${CLOSURE_SCOPE_RESERVE}))"
 
+# Harness family (issue #12802): a diagnosis_harness validation_failure report
+# may name the harness family the validate run rendered (already checked
+# against VALIDATION_HARNESS_FAMILIES by validate-payload). It is frozen here,
+# before the diagnosis, so a verdict cannot add or change it; `heal-scope
+# render` lists that family's templates and the _shared ones at the scope
+# commit, inside the 20-path cap and behind the subject reserve.
+# HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED=false (any case) turns it off, and the
+# snapshot is then byte-identical.
+HARNESS_FAMILY_SCOPE=""
+if [ "${SOURCE_KIND:-}" = "validation_failure" ] && [ "${VALIDATION_REASON:-}" = "diagnosis_harness" ]; then
+	if [ "$(printf '%s' "${HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
+		log "scope_harness_family family=none outcome=disabled"
+	else
+		HARNESS_FAMILY_SCOPE="$(_pf '.harness_family // ""' 2>/dev/null | tr -cd 'a-z0-9-' | head -c 40 || true)"
+		log "scope_harness_family family=${HARNESS_FAMILY_SCOPE:-none} outcome=frozen"
+	fi
+else
+	log "scope_harness_family family=none outcome=not_applicable"
+fi
+
 # In the freeze program below, 20 is the explicit-path cap of render_heal_scope_marker
 # and 8 is HEAL_SCOPE_SUBJECT_RESERVE (scripts/workflow_failure_heal.py); change them
 # together. The suspect_files `[:8]` (and the `length <= 8` checks above) is
@@ -5123,6 +5484,13 @@ CLOSURE_SCOPE_RESERVE="$((10#${CLOSURE_SCOPE_RESERVE}))"
 # HEAL_SCOPE_CLOSURE_MAX_PATHS (#12242); closure_paths and closure_reserve are
 # written only when the closure is non-empty, so with the switch off or an empty
 # closure the snapshot is byte-identical. The renderer applies the reserve.
+# linked_workflows / linked_runs (Refs #12667) are the qualifying linked runs'
+# workflow paths and refs (_heal_scope_linked_run_scope), written only when
+# non-empty, so with the switch off or nothing linked the snapshot is
+# byte-identical. linked_runs repeats the 3-ref cap after the parent refs; the
+# self-repo render input appends both, the consumer render input never reads them.
+# linked_workflows take what is left of $linked_room after the step scripts and
+# the #8360 linked paths, so the subject reserve and the 20 cap still hold.
 jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson failing_tests "${FAILING_TESTS_JSON}" \
 	--argjson engine_runs "${ENGINE_SCOPE_RUNS_JSON:-[]}" \
@@ -5134,6 +5502,9 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson step_scripts "${STEP_SCRIPTS_SCOPE_JSON:-[]}" \
 	--argjson closure_paths "${CLOSURE_SCOPE_JSON:-[]}" \
 	--argjson closure_reserve "${CLOSURE_SCOPE_RESERVE:-10}" \
+	--argjson linked_workflows "${LINKED_RUN_SCOPE_WORKFLOWS_JSON:-[]}" \
+	--argjson linked_runs "${LINKED_RUN_SCOPE_RUNS_JSON:-[]}" \
+	--arg harness_family "${HARNESS_FAMILY_SCOPE}" \
 	--argjson runs "$(_heal_slurp_verified_runs '[.[] | select(.run_id != null) | "'"${SOURCE_REPO}"'" + ":" + (.run_id | tostring)] | unique')" \
 	--argjson self_workflows "$(_heal_slurp_verified_runs '[.[] | .referenced_paths[]?] | unique')" \
 	--argjson consumer_workflows "$(_heal_slurp_verified_runs '[.[] | .path | select(type == "string" and . != "")] | unique')" \
@@ -5146,6 +5517,13 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	| (if ($step_kept | length) > 0 then {step_scripts: $step_kept} else {} end)
 	+ ((($ARGS.named.closure_paths // []) - $base - [$crash] - $step_kept)[:20] as $cp | if ($cp | length) > 0 then {closure_paths: $cp, closure_reserve: ($ARGS.named.closure_reserve // 10)} else {} end)
 	+ (($ARGS.named.suspect_files // [])[:8] as $sf | if ($sf | length) > 0 then {suspect_files: $sf} else {} end)
+	+ (($ARGS.named.harness_family // "") as $hf | if $hf != "" then {harness_family: $hf} else {} end)
+	+ ((($runs + $engine_runs + $blocker_runs) | unique) as $parent_runs
+		| (($base + (($linked_paths - $base)[:$linked_room])) as $self_kept
+			| ([$linked_room - (($self_kept | length) - ($base | length)), 0] | max) as $lw_room
+			| ((($ARGS.named.linked_workflows // []) - $self_kept - [$crash] - $step_kept)[:$lw_room]) as $lw
+			| if ($lw | length) > 0 then {linked_workflows: $lw} else {} end)
+		+ (((($ARGS.named.linked_runs // []) - $parent_runs)[: ([3 - ($parent_runs | length), 0] | max)]) as $lr | if ($lr | length) > 0 then {linked_runs: $lr} else {} end))
 	+ {crash_file: $crash, runs: (($runs + $engine_runs + $blocker_runs) | unique), self_workflows: ($base + (($linked_paths - $base)[:$linked_room])), consumer_workflows: $consumer_workflows, changed_files: $changed, failing_tests: $failing_tests}' > "${SCOPE_INPUTS_FROZEN}" \
 	&& jq -e '(.runs | type == "array") and (.changed_files | type == "array") and (.self_workflows | type == "array") and (.consumer_workflows | type == "array")' "${SCOPE_INPUTS_FROZEN}" >/dev/null 2>&1 \
 	&& chmod 0444 "${SCOPE_INPUTS_FROZEN}" || { rm -f "${SCOPE_INPUTS_FROZEN}"; log "warn scope_inputs_freeze_failed"; }
@@ -6497,7 +6875,24 @@ _heal_scope_recovery_finalize()
 	if [ -n "${finalize_number}" ]; then
 		finalize_marker="$(python3 "${HEAL_PY}" heal-scope-recovery marker --replaced-by "${finalize_number}" --repo "${finalize_repo}" 2>/dev/null || true)"
 	fi
-	if [ -n "${finalize_marker}" ]; then
+	if [ -n "${finalize_marker}" ] && [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ]; then
+		# Heal plan-hold rescope (P3): the rescope marker second to last, the
+		# recovery marker last (heal_scope_recovery_check reads the last line).
+		local finalize_run_id="${GITHUB_RUN_ID:-0}" finalize_rescope_marker=""
+		[[ "${finalize_run_id}" =~ ^[0-9]{1,20}$ ]] || finalize_run_id=0
+		finalize_rescope_marker="$(python3 "${HEAL_PY}" heal-scope-rescope marker --outcome replaced --reason denied_covered \
+			--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" --run-id "${finalize_run_id}" 2>/dev/null || true)"
+		{
+			echo "Workflow failure heal re-issued this held heal issue as ${finalize_url}: its plan was held because it changes files outside this issue's frozen scope, and the scope rendered again from the verified run now includes every one of them. This issue is closed as not planned."
+			echo
+			echo "Heal intake run: ${RUN_URL}"
+			echo
+			if [ -n "${finalize_rescope_marker}" ]; then
+				echo "${finalize_rescope_marker}"
+			fi
+			echo "${finalize_marker}"
+		} > "${finalize_comment}"
+	elif [ -n "${finalize_marker}" ]; then
 		{
 			echo "Workflow failure heal replaced this issue with ${finalize_url}: this issue has no verifiable \`ai:workflow-heal-scope:v1\` marker, so the implement step cannot run it. The replacement was filed from an authenticated failure report with a freshly rendered scope."
 			echo
@@ -6505,6 +6900,8 @@ _heal_scope_recovery_finalize()
 			echo
 			echo "${finalize_marker}"
 		} > "${finalize_comment}"
+	fi
+	if [ -n "${finalize_marker}" ]; then
 		if gh_retry gh api "repos/${HEAL_SCOPE_RECOVERY_REPO}/issues/${HEAL_SCOPE_RECOVERY_ISSUE}/comments" -F body=@"${finalize_comment}" >/dev/null 2>&1; then
 			finalize_comment_state="posted"
 		fi
@@ -6513,8 +6910,13 @@ _heal_scope_recovery_finalize()
 		finalize_close_state="done"
 	fi
 	log "heal_scope_recovery outcome=replaced issue=${HEAL_SCOPE_RECOVERY_ISSUE} repo=${HEAL_SCOPE_RECOVERY_REPO} replacement=${finalize_number:-unknown} replacement_repo=${finalize_repo} comment=${finalize_comment_state} close=${finalize_close_state} fp=${FP}"
+	if [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ]; then
+		log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=replaced reason=denied_covered replacement=${finalize_number:-unknown} comment=${finalize_comment_state} close=${finalize_close_state} fp=${FP}"
+	fi
 	if [ "${finalize_comment_state}" != "posted" ] || [ "${finalize_close_state}" != "done" ]; then
-		tg_send_msg "Workflow failure heal replaced ${HEAL_SCOPE_RECOVERY_URL} (no scope marker) with ${finalize_url}, but could not finish on the original (comment=${finalize_comment_state}, close=${finalize_close_state}). Close it by hand if it is still open."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+		local finalize_reason_text="no scope marker"
+		[ "${HEAL_RESCOPE_ACTIVE:-false}" != "true" ] || finalize_reason_text="plan held, re-issued with a wider scope"
+		tg_send_msg "Workflow failure heal replaced ${HEAL_SCOPE_RECOVERY_URL} (${finalize_reason_text}) with ${finalize_url}, but could not finish on the original (comment=${finalize_comment_state}, close=${finalize_close_state}). Close it by hand if it is still open."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 	fi
 	return 0
 }
@@ -7056,6 +7458,72 @@ _heal_dedup_gate_apply()
 	return 0
 }
 
+# Heal plan-hold rescope (P3, Refs #12667): called by _open_issue after the
+# scope render and the marker guard. Returns 0 when every held path is in the
+# rendered marker (exact membership; a glob or directory is always outside).
+# Otherwise a person decides: one needs_human comment (the outside paths, the
+# ai:heal-rescope:v1 marker last) on the held issue, one WARNING, exit 0 with
+# nothing filed. An unusable marker or helper result skips (exit 0); the scan
+# records that attempt.
+_heal_rescope_apply_coverage()
+{
+	local rescope_marker_file="$1" rescope_covers="${RUNTIME_DIR}/heal_rescope_covers.json"
+	local rescope_comment="${RUNTIME_DIR}/heal_rescope_needs_human.md" rescope_marker="" rescope_outside_count=0
+	local rescope_original="${RUNTIME_DIR}/heal_rescope_original_marker.txt" rescope_lost_count=0 rescope_reason_token="outside_scope"
+	local rescope_run_id="${GITHUB_RUN_ID:-0}"
+	[[ "${rescope_run_id}" =~ ^[0-9]{1,20}$ ]] || rescope_run_id=0
+	# The held issue's verified marker (heal-scope-rescope check): every explicit
+	# path it lists must stay, so promoting the held paths never drops one.
+	jq -r '.marker // ""' "${RUNTIME_DIR}/heal_rescope_check.json" > "${rescope_original}" 2>/dev/null || : > "${rescope_original}"
+	# A markerless extraction (jq -r prints a bare newline) is emptied so the -s check skips.
+	grep -q 'ai:workflow-heal-scope:v1' "${rescope_original}" 2>/dev/null || : > "${rescope_original}"
+	if [ ! -s "${rescope_marker_file}" ] || [ ! -s "${rescope_original}" ] || ! python3 "${HEAL_PY}" heal-scope-rescope covers --marker-file "${rescope_marker_file}" \
+		--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" --original-marker-file "${rescope_original}" > "${rescope_covers}" 2>/dev/null \
+		|| ! jq -e '(.covered | type == "boolean") and (.outside | type == "array") and (.lost | type == "array")' "${rescope_covers}" >/dev/null 2>&1; then
+		_heal_rescope_skip "scope_unresolved"
+	fi
+	if [ "$(jq -r '.covered' "${rescope_covers}")" = "true" ]; then
+		log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=covered reason=denied_covered fp=${FP}"
+		return 0
+	fi
+	rescope_outside_count="$(jq -r '.outside | length' "${rescope_covers}")"
+	rescope_lost_count="$(jq -r '.lost | length' "${rescope_covers}")"
+	[ "${rescope_outside_count}" != "0" ] || rescope_reason_token="scope_lost"
+	rescope_marker="$(python3 "${HEAL_PY}" heal-scope-rescope marker --outcome needs_human --reason "${rescope_reason_token}" \
+		--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" --run-id "${rescope_run_id}" 2>/dev/null || true)"
+	if [ -z "${rescope_marker}" ]; then
+		_heal_rescope_skip "marker_unavailable"
+	fi
+	{
+		echo "Workflow failure heal could not re-issue this held heal issue with a wider scope: the scope rendered again from the verified run does not include every path the held plan changes, or no longer lists every path of this issue's scope. A maintainer decides whether those paths belong to this fix."
+		echo
+		if [ "${rescope_outside_count}" != "0" ]; then
+			echo "Paths outside the re-rendered scope:"
+			echo
+			# Only path-shaped strings are quoted; anything else is counted, not shown.
+			jq -r '.outside[] | if test("^[A-Za-z0-9._/*?\\[\\]-]{1,400}$") then "- `" + . + "`" else "- (a path with unsupported characters)" end' "${rescope_covers}"
+		fi
+		if [ "${rescope_lost_count}" != "0" ]; then
+			[ "${rescope_outside_count}" = "0" ] || echo
+			echo "Paths of this issue's scope that the re-rendered scope no longer lists:"
+			echo
+			jq -r '.lost[] | if test("^[A-Za-z0-9._/*?\\[\\]-]{1,400}$") then "- `" + . + "`" else "- (a path with unsupported characters)" end' "${rescope_covers}"
+		fi
+		echo
+		echo "Heal intake run: ${RUN_URL}"
+		echo
+		echo "${rescope_marker}"
+	} > "${rescope_comment}"
+	if ! gh_retry gh api "repos/${HEAL_SCOPE_RECOVERY_REPO}/issues/${HEAL_SCOPE_RECOVERY_ISSUE}/comments" -F body=@"${rescope_comment}" >/dev/null 2>&1; then
+		_heal_rescope_skip "needs_human_comment_failed"
+	fi
+	local rescope_tg_cause="changes ${rescope_outside_count} path(s) outside its re-rendered scope (${rescope_lost_count} scope path(s) dropped)"
+	[ "${rescope_reason_token}" != "scope_lost" ] || rescope_tg_cause="would lose ${rescope_lost_count} path(s) of its scope in the re-rendered scope"
+	tg_send_msg "Workflow failure heal: held heal issue ${HEAL_SCOPE_RECOVERY_URL} ${rescope_tg_cause}, so it was not re-issued; a maintainer decides."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+	log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=needs_human reason=${rescope_reason_token} outside=${rescope_outside_count} lost=${rescope_lost_count} fp=${FP}"
+	exit 0
+}
+
 _open_issue()
 {
 	local repo="$1" target_branch="$2" integration_branch="${3:-}"
@@ -7095,11 +7563,24 @@ _open_issue()
 	# A missing pre-diagnosis snapshot leaves the scope unresolved (fail closed).
 	if [ -n "${scope_ref}" ] && [ -s "${SCOPE_INPUTS_FROZEN:-}" ] && git -C "${scope_checkout}" rev-parse --verify "${scope_ref}^{commit}" >/dev/null 2>&1; then
 		# suspect_files (P4), step_scripts (AUD-003) and closure_paths (#12242) feed a self-repo scope only; a consumer scope never gets them.
+		# harness_family (#12802) also feeds a self-repo scope only; the renderer adds that family's template paths.
+		# linked_workflows / linked_runs (Refs #12667) join a self-repo scope only.
 		jq --arg key "${scope_workflows_key}" '{crash_file: .crash_file, runs: .runs, workflow_paths: .[$key], changed_files: .changed_files, failing_tests: (.failing_tests // {names: [], files: []})}
+			+ (if $key == "self_workflows" and (((.linked_workflows // []) | length) > 0 or ((.linked_runs // []) | length) > 0)
+				then {workflow_paths: (.self_workflows + (((.linked_workflows // []) - .self_workflows) | reduce .[] as $p ([]; if index([$p]) then . else . + [$p] end))),
+					runs: (.runs + ((.linked_runs // []) - .runs))} else {} end)
 			+ (if $key == "self_workflows" and ((.suspect_files // []) | length) > 0 then {suspect_files: .suspect_files} else {} end)
 			+ (if $key == "self_workflows" and ((.step_scripts // []) | length) > 0 then {step_scripts: .step_scripts} else {} end)
-			+ (if $key == "self_workflows" and ((.closure_paths // []) | length) > 0 then {closure_paths: .closure_paths, closure_reserve: (.closure_reserve // 0)} else {} end)' \
+			+ (if $key == "self_workflows" and ((.closure_paths // []) | length) > 0 then {closure_paths: .closure_paths, closure_reserve: (.closure_reserve // 0)} else {} end)
+			+ (if $key == "self_workflows" and ((.harness_family // "") != "") then {harness_family: .harness_family} else {} end)' \
 			"${SCOPE_INPUTS_FROZEN}" > "${RUNTIME_DIR}/scope_inputs.json"
+		# Heal plan-hold rescope (P3): the held paths go first; render keeps only
+		# paths the derivation above produced, so they never widen the scope.
+		if [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ] && [ "${scope_workflows_key}" = self_workflows ]; then
+			jq --slurpfile rescope_priority "${HEAL_RESCOPE_PRIORITY_COPY}" '. + {priority_paths: $rescope_priority[0]}' \
+				"${RUNTIME_DIR}/scope_inputs.json" > "${RUNTIME_DIR}/scope_inputs.json.rescope" \
+				&& mv "${RUNTIME_DIR}/scope_inputs.json.rescope" "${RUNTIME_DIR}/scope_inputs.json"
+		fi
 		python3 "${HEAL_PY}" heal-scope render --input-json "${RUNTIME_DIR}/scope_inputs.json" --checkout "${scope_checkout}" --ref "${scope_ref}" > "${scope_marker_file}" || : > "${scope_marker_file}"
 	fi
 	log "scope paths=$(grep -o 'paths=[^ ]*' "${scope_marker_file}" | tr ',' '\n' | wc -l | tr -d ' ') runs=${SUMMARY_COUNT} outcome=$([ -s "${scope_marker_file}" ] && grep -q '<!--' "${scope_marker_file}" && echo written || echo unresolved)"
@@ -7128,6 +7609,9 @@ _open_issue()
 				fi
 				;;
 		esac
+	fi
+	if [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ]; then
+		_heal_rescope_apply_coverage "${scope_marker_file}"
 	fi
 	rm -f "${title_file}" "${body_file}"
 	local compose_payload_file
@@ -7207,6 +7691,11 @@ _open_issue()
 		log "error issue_compose_failed repo=${repo} fp=${FP} source=${SOURCE_LABEL}"
 		tg_send_msg "Workflow failure heal FAILED to compose a safe issue in ${repo} for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}')."$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
 		return 1
+	fi
+	if [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ]; then
+		# Appended after compose-issue validated the body: its routing guards
+		# refuse any `Re-issued from #` in composed text. No closing keyword.
+		printf '\nRe-issued from #%s (heal rescope)\n' "${HEAL_SCOPE_RECOVERY_ISSUE}" >> "${body_file}"
 	fi
 	local title
 	title="$(head -1 "${title_file}")"

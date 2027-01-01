@@ -611,6 +611,13 @@ review_prepush_test_gate_locate()
 			"${sd:+${sd}/review_untrusted_workspace.py}")"; then
 			install -m 0644 "${helper}" "${copy_dir}/review_untrusted_workspace.py" || true
 		fi
+		# Issue #12798: the wrapper prepares follow-class `.claude` live copies
+		# in its throwaway PR tree through its sibling sync_claude_live_copies.py
+		# (trusted copies only; best effort, a missing copy skips the preparation).
+		if helper="$(review_prepush_test_gate_pick "$(dirname -- "${found}")/sync_claude_live_copies.py" \
+			"${sd:+${sd}/sync_claude_live_copies.py}")"; then
+			install -m 0644 "${helper}" "${copy_dir}/sync_claude_live_copies.py" || true
+		fi
 	fi
 	if found="$(review_prepush_test_gate_pick \
 		"${pd:+${pd}/mode-implement-repair-tests.txt}" \
@@ -1314,7 +1321,9 @@ review_prepush_test_gate_acceptance_eval()
 
 # Repair loop (issue #8427, P3); replaces the single repair only with the
 # switch on. Uses review_prepush_test_gate_main's locals (final, pr_caused,
-# rpg_run_wall, rpg_started, rpg_step_budget, rpg_editor_reserve).
+# rpg_run_wall, rpg_started, rpg_step_budget, rpg_editor_reserve) and sums
+# its repair and re-run times into main's rpg_repair_secs / rpg_run2_secs
+# (via rpg_timing_mark) for the final line.
 review_prepush_test_gate_persist_loop()
 {
 	local turn=0 eff prev_eff="" stop="" last_reason="" run_dir status_line now caused rest
@@ -1344,7 +1353,9 @@ review_prepush_test_gate_persist_loop()
 		if [ "${turn}" -eq 0 ] && [ "${initial:-}" = fail ]; then
 			review_prepush_test_gate_initial_fail_detail "${final}"
 		fi
+		rpg_timing_mark="${SECONDS}"
 		review_prepush_test_gate_repair "${final}"
+		rpg_repair_secs=$(( ${rpg_repair_secs:-0} + SECONDS - rpg_timing_mark ))
 		if [ "${rpg_repair}" != ran ]; then
 			last_reason="${rpg_repair}"
 			case "${rpg_repair}" in reverted*) stop=reverted ;; *) stop=skipped ;; esac
@@ -1357,7 +1368,9 @@ review_prepush_test_gate_persist_loop()
 			break
 		fi
 		run_dir="${RUNTIME_DIR}/prepush_gate/run$((turn + 1))"
+		rpg_timing_mark="${SECONDS}"
 		review_prepush_test_gate_run_once "${run_dir}"
+		rpg_run2_secs=$(( ${rpg_run2_secs:-0} + SECONDS - rpg_timing_mark ))
 		final="${run_dir}/result.json"
 		status_line="$(review_prepush_test_gate_py status "${final}")" || status_line="unverified 0 0"
 		read -r now caused rest <<< "${status_line}"
@@ -1550,6 +1563,7 @@ review_prepush_test_gate_main()
 	local final initial pr_caused inherited status_line run1 run2 summary root rpg_final_reason=""
 	local rpg_gate_counts rpg_count_selected rpg_count_ran rpg_count_not_run
 	local rpg_started="${SECONDS}" rpg_step_budget=3300 rpg_editor_reserve=900 rpg_run_wall
+	local rpg_run1_secs=0 rpg_repair_secs=0 rpg_run2_secs=0 rpg_timing_mark=0
 	rpg_phase=review
 	rpg_repair="not needed"
 	review_prepush_test_gate_mode
@@ -1631,7 +1645,9 @@ review_prepush_test_gate_main()
 	if review_prepush_test_gate_persist_enabled; then
 		review_prepush_test_gate_acceptance_prep
 	fi
+	rpg_timing_mark="${SECONDS}"
 	review_prepush_test_gate_run_once "${run1}"
+	rpg_run1_secs=$(( SECONDS - rpg_timing_mark ))
 	final="${run1}/result.json"
 	status_line="$(review_prepush_test_gate_py status "${final}")" || status_line="unverified 0 0"
 	read -r initial pr_caused inherited <<< "${status_line}"
@@ -1647,13 +1663,17 @@ review_prepush_test_gate_main()
 			rm -f "${RUNTIME_DIR}/prepush_gate_restore_failed.flag"
 			# Issue #10978: what the repair turn is aiming at, from run 1.
 			review_prepush_test_gate_initial_fail_detail "${run1}/result.json"
+			rpg_timing_mark="${SECONDS}"
 			review_prepush_test_gate_repair "${final}"
+			rpg_repair_secs=$(( SECONDS - rpg_timing_mark ))
 			if [ "${rpg_repair}" = ran ] && [ $(( SECONDS - rpg_started + rpg_run_wall )) -gt "${rpg_step_budget}" ]; then
 				review_prepush_test_gate_log "outcome=warning reason=step_budget rerun=skipped"
 				rpg_repair="ran (re-run skipped: step time budget)"
 			elif [ "${rpg_repair}" = ran ]; then
 				run2="${RUNTIME_DIR}/prepush_gate/run2"
+				rpg_timing_mark="${SECONDS}"
 				review_prepush_test_gate_run_once "${run2}"
+				rpg_run2_secs=$(( SECONDS - rpg_timing_mark ))
 				final="${run2}/result.json"
 			fi
 		else
@@ -1685,7 +1705,7 @@ review_prepush_test_gate_main()
 	case "${rpg_repair}" in
 		*"reverted (it removed the review edit)"*) rpg_final_reason=" reason=repair_reverted_review_edit" ;;
 	esac
-	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason} selected=${rpg_count_selected} ran=${rpg_count_ran} not_run=${rpg_count_not_run}"
+	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason} selected=${rpg_count_selected} ran=${rpg_count_ran} not_run=${rpg_count_not_run} elapsed_secs=$(( SECONDS - rpg_started )) run1_secs=${rpg_run1_secs} repair_secs=${rpg_repair_secs} run2_secs=${rpg_run2_secs} timeout_secs=$(( rpg_timeout * 60 ))"
 	return 0
 }
 

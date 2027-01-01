@@ -28,6 +28,10 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DISCOVERY_FAILURE_EXIT = 10
 PROMPT_RENDER_FAILURE_EXIT = 11
 MODEL_EXTRACTION_FAILURE_EXIT = 12
+# The checkout this script lives in (#12828). The extraction prompt is always
+# rendered from here, never from the caller repository passed as --repo-root,
+# so a consumer checkout cannot supply render_prompt.sh or the prompt file.
+_EXTRACTOR_CHECKOUT_ROOT = Path(__file__).resolve().parent.parent
 
 # Claude engine path (Phase 2 of docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md).
 # AI_ENGINE_RESOLVED_MEMORY_LEARNINGS=claude runs the model through the
@@ -211,16 +215,33 @@ def discover_merged_learnings(repository_root: Path) -> dict[str, Any]:
 
 
 def render_extraction_prompt(repository_root: Path, source_items: list[dict[str, Any]]) -> str:
-	"""Render the existing extraction prompt with the discovered source items."""
+	"""Render the existing extraction prompt with the discovered source items.
+
+	``render_prompt.sh`` and ``mode-extract-learnings.txt`` come from the
+	extractor's own checkout, and the renderer runs with that checkout as its
+	working directory, because ``render_prompt.py`` reads contract and
+	reference files from ``Path.cwd()``. ``repository_root`` is not read: it
+	is kept for call compatibility, and discovery uses its own argument
+	(#12828).
+	"""
 	render_environment = os.environ.copy()
 	render_environment["LEARNINGS_SOURCE_JSON"] = json.dumps(
 		source_items,
 		ensure_ascii=False,
 		separators=(",", ":"),
 	)
+	render_script_path = _EXTRACTOR_CHECKOUT_ROOT / "scripts" / "render_prompt.sh"
+	extraction_prompt_path = _EXTRACTOR_CHECKOUT_ROOT / "prompts" / "mode-extract-learnings.txt"
+	for required_render_path in (render_script_path, extraction_prompt_path):
+		if required_render_path.is_symlink() or not required_render_path.is_file():
+			raise PromptRenderFailure("prompt render failed: extractor checkout incomplete")
 	result = subprocess.run(
-		["bash", "scripts/render_prompt.sh", "prompts/mode-extract-learnings.txt"],
-		cwd=repository_root,
+		[
+			"bash",
+			str(render_script_path),
+			str(extraction_prompt_path),
+		],
+		cwd=_EXTRACTOR_CHECKOUT_ROOT,
 		env=render_environment,
 		text=True,
 		capture_output=True,
@@ -437,8 +458,22 @@ def _write_json(path: Path, payload: Any, *, sort_keys: bool = False) -> None:
 	)
 
 
-def run_extraction(repository_root: Path, source_output: Path, learning_output: Path) -> None:
-	"""Run all extraction stages, raising a stage-specific failure on error."""
+def run_extraction(
+	repository_root: Path,
+	source_output: Path,
+	learning_output: Path,
+	*,
+	prompt_root: Path | None = None,
+) -> None:
+	"""Run all extraction stages, raising a stage-specific failure on error.
+
+	``repository_root`` is the repository whose memory branch is read.
+	``prompt_root`` is kept for call compatibility and has no effect: the
+	prompt always renders from this script's own checkout
+	(``_EXTRACTOR_CHECKOUT_ROOT``, #12828), so a consumer checkout passed as
+	``repository_root`` (issue #12826) never supplies the renderer or the
+	prompt file.
+	"""
 	try:
 		_write_json(source_output, {"source_refs": [], "items": []}, sort_keys=True)
 		_write_json(learning_output, [])
@@ -452,7 +487,7 @@ def run_extraction(repository_root: Path, source_output: Path, learning_output: 
 		return
 
 	try:
-		prompt = render_extraction_prompt(repository_root, source_items)
+		prompt = render_extraction_prompt(prompt_root or repository_root, source_items)
 	except PromptRenderFailure:
 		raise
 	except Exception as exc:
@@ -475,10 +510,30 @@ def main() -> int:
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--source-output", required=True, type=Path)
 	parser.add_argument("--learning-output", required=True, type=Path)
+	# Optional caller repository (issue #12826): memory is read from this
+	# checkout's origin. Omitted, it is this script's own repository (today's
+	# behaviour). The prompt always renders from this script's repository.
+	parser.add_argument("--repo-root", type=Path, default=None)
 	args = parser.parse_args()
 
 	try:
-		run_extraction(resolve_repo_root(), args.source_output, args.learning_output)
+		script_repository_root = resolve_repo_root()
+		memory_repository_root = script_repository_root
+		if args.repo_root is not None:
+			try:
+				caller_repository_root = args.repo_root.resolve()
+			except (OSError, RuntimeError):
+				caller_repository_root = None
+			if caller_repository_root is None or not caller_repository_root.is_dir():
+				print("memory_maintenance_extract_learnings: repo_root_invalid", file=sys.stderr)
+				return DISCOVERY_FAILURE_EXIT
+			memory_repository_root = caller_repository_root
+		run_extraction(
+			memory_repository_root,
+			args.source_output,
+			args.learning_output,
+			prompt_root=script_repository_root,
+		)
 	except DiscoveryFailure:
 		print("memory_maintenance_extract_learnings: source_discovery_failed", file=sys.stderr)
 		return DISCOVERY_FAILURE_EXIT

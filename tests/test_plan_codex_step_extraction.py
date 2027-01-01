@@ -74,10 +74,22 @@ from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
 # "42c05f8726f992b6e12d494921a127d2f0cbeddbbad92176eadc1c995b670d23" with
 # PRE_EXTRACTION_PROMPT_BYTES = 20_465.
 # Merging #10696 and #11134 keeps both rules (282 lines, 21_097 bytes).
+# That pin was PRE_EXTRACTION_PROMPT_SHA256
+# "bc3872e590d98e11b1d80cca4f9079f3f6f963b82f1fe22ff88d3faa7fbe480f" with
+# PRE_EXTRACTION_PROMPT_BYTES = 21_097.
+# Issue #12702 appended "Leave the `BLOCKED:` line out when nothing blocks the
+# plan; never write `BLOCKED: none`." to the "Run-time credentials" rule,
+# matching prompts/mode-plan.txt (282 lines, 21_097 -> 21_186 bytes).
+# That pin was PRE_EXTRACTION_PROMPT_SHA256
+# "a50007bd4a0959e44ad58a9fe51b7c49814ba5ccc05de78d882824c6e6c1e65e" with
+# PRE_EXTRACTION_PROMPT_BYTES = 21_186.
+# Issue #12829 appended the advisory "Expected files" sentence to the
+# "Missing scope" rule, matching prompts/mode-plan.txt (282 lines,
+# 21_186 -> 21_445 bytes).
 PRE_EXTRACTION_PROMPT_SHA256 = (
-	"bc3872e590d98e11b1d80cca4f9079f3f6f963b82f1fe22ff88d3faa7fbe480f"
+	"cc3a7b0df2be32887bb08cdbb66f7050ded31a90aece1727ef4503e59505b4bf"
 )
-PRE_EXTRACTION_PROMPT_BYTES = 21_097
+PRE_EXTRACTION_PROMPT_BYTES = 21_445
 PRE_EXTRACTION_PROMPT_LINES = 282
 
 

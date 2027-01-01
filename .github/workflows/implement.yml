@@ -727,6 +727,7 @@ jobs:
           ref: ${{ env.DUPLICATE_NOTICE_SCRIPT_REF }}
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Checkout support source fallback for duplicate PR notice
@@ -738,6 +739,7 @@ jobs:
           ref: main
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Checkout support source main snapshot for duplicate PR notice
@@ -749,6 +751,7 @@ jobs:
           ref: main
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src-main
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Telegram duplicate PR notification
@@ -1631,6 +1634,7 @@ jobs:
           ref: ${{ env.SCRIPT_REF }}
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Checkout workflow support source fallback
@@ -1641,6 +1645,7 @@ jobs:
           ref: main
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Ensure workflow support source checkout
@@ -1667,6 +1672,7 @@ jobs:
           ref: main
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src-main
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Stage workflow support files
@@ -2181,6 +2187,14 @@ jobs:
           if [ -f "${support_run_src}/codex_model_catalog.json" ]; then
             install -m 0644 "${support_run_src}/codex_model_catalog.json" "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/codex_model_catalog.json"
           fi
+          # Issue #12798: optional pre-editor copy of the live-copy helper, run
+          # dir only (the "Commit changes" step runs its follow-normalize; a
+          # missing copy skips it and the commit runs as before).
+          if [ -f .codex-workflow-src/scripts/sync_claude_live_copies.py ] && [ ! -L .codex-workflow-src/scripts/sync_claude_live_copies.py ]; then
+            install -m 0644 .codex-workflow-src/scripts/sync_claude_live_copies.py "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/sync_claude_live_copies.py"
+          else
+            echo "::notice::sync_claude_live_copies.py is unavailable on ${SCRIPT_REF}; the implement follow-normalize skips."
+          fi
           # Pre-push affected-test gate (#8190): optional pre-editor copies, run dir only.
           mkdir -p -- "${RUNTIME_DIR}/staged_support_run/prompts"
           for _gate_pair in scripts/implement_step_prepush_test_gate.sh:scripts scripts/prepush_test_gate_run.sh:scripts \
@@ -2193,6 +2207,16 @@ jobs:
               echo "::notice::Pre-push test gate file ${_gate_pair%%:*} is unavailable on ${SCRIPT_REF}; the gate skips."
             fi
           done
+          # Issue #12757: optional pre-editor copy of the check-triage helper for
+          # "Check triaged PR head before opening PR" (it imports
+          # workflow_failure_heal.py, already staged above). Run dir only;
+          # regular files only, never a symlink. Missing -> the check skips.
+          _triage_head_src=".codex-workflow-src/scripts/check_triage_resolution.py"
+          if [ -f "${_triage_head_src}" ] && [ ! -L "${_triage_head_src}" ]; then
+            install -m 0755 "${_triage_head_src}" "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/check_triage_resolution.py"
+          else
+            echo "::notice::scripts/check_triage_resolution.py is unavailable on ${SCRIPT_REF}; the implement head check is skipped."
+          fi
           # Workspace hooks that run after the editor (after_run) come from
           # this pre-editor copy: run_workspace_hook.sh resolves implement
           # hooks next to its own directory, so running it from the trusted
@@ -3959,6 +3983,10 @@ jobs:
           PREPUSH_TEST_GATE_TIMEOUT_MINUTES: ${{ vars.PREPUSH_TEST_GATE_TIMEOUT_MINUTES || '15' }}
           PREPUSH_TEST_GATE_LARGE_FILE_TESTS: ${{ vars.PREPUSH_TEST_GATE_LARGE_FILE_TESTS || '50' }}
           PREPUSH_TEST_GATE_SHARDS: ${{ vars.PREPUSH_TEST_GATE_SHARDS || '4' }}
+          PREPUSH_HEAD_RERUN_ENABLED: ${{ vars.PREPUSH_HEAD_RERUN_ENABLED || 'true' }}
+          # Issue #12798: the gate prepares follow-class live copies in its throwaway PR tree.
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           for gate_step in "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/implement_step_prepush_test_gate.sh" "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/implement_step_prepush_test_gate.sh"; do
@@ -3986,8 +4014,30 @@ jobs:
           # Only when the baseline checkout succeeded: on failure the run fell back
           # to the default ref, so the staged set is the whole change set.
           PRIOR_PR_BASELINE_BRANCH: ${{ steps.checkout_baseline.outcome == 'success' && steps.baseline_refctx.outputs.branch || '' }}
+          # Issue #12798: follow-after-merge for `.claude` commands and docs.
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
         run: |
           set -euo pipefail
+          # Issue #12798: keep follow-class `.claude` edits (commands/ and docs/
+          # `.md` files not in claude_template_divergence.json) on the template
+          # and restore the live half; the live copy follows after the merge.
+          # Only the trusted pre-editor copy runs; any failure leaves the tree as
+          # it is and the commit runs exactly as before (fail open).
+          implement_follow_helper="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/sync_claude_live_copies.py"
+          if [ -z "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}" ] || [ ! -f "${implement_follow_helper}" ] || [ -L "${implement_follow_helper}" ]; then
+            echo "CLAUDE_LIVE_FOLLOW phase=implement outcome=skipped moved=0 restored=0 kept=0 reason=helper_absent"
+          else
+            implement_follow_base=""
+            if [ -n "${PR_BASE_BRANCH:-}" ] && git check-ref-format --branch "${PR_BASE_BRANCH}" >/dev/null 2>&1; then
+              implement_follow_base="$(git rev-parse --verify -q "origin/${PR_BASE_BRANCH}^{commit}" 2>/dev/null || true)"
+            fi
+            [[ "${implement_follow_base}" =~ ^[0-9a-f]{40}$ ]] || implement_follow_base="$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null || true)"
+            if ! PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 -I -B "${implement_follow_helper}" --root "$(pwd -P)" follow-normalize \
+              --phase implement --base "${implement_follow_base}" --head-ref "${TARGET_BRANCH:-}" --repository "${GITHUB_REPOSITORY:-}" >/dev/null; then
+              echo "CLAUDE_LIVE_FOLLOW phase=implement outcome=error moved=0 restored=0 kept=0 reason=helper_error"
+            fi
+          fi
           bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/implement_commit_changes.sh"
 
       - name: Destructive-commit guard — label + alert on rejection
@@ -4895,8 +4945,100 @@ jobs:
             --pr-body-file "${PR_LINT_FILE}" \
             --repo "${GITHUB_REPOSITORY}"
 
-      - name: Create Pull Request
+      # Issue #12757 (refs #8671): a check-triage issue can reach this point
+      # after the original PR's own review already pushed the repair (head
+      # moved past the failed commit). Opening a PR then duplicates that fix
+      # and conflicts. The helper reads the PR number and Head SHA only from
+      # the trusted triage header and the PR once; on head_advanced the issue
+      # goes to ai:blocked (the check-triage resolution gate closes it once
+      # the new head passes, and triage of a new-head failure supersedes an
+      # ai:blocked issue), and Create Pull Request is skipped. Any other
+      # outcome, a helper failure or a failed label opens the PR as before.
+      - name: Check triaged PR head before opening PR
         if: env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true' && env.IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP != 'true'
+        id: triage_head_check
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
+        run: |
+          set -uo pipefail
+          sup="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}"
+          helper="${sup}/check_triage_resolution.py"
+          outcome=proceed reason=not_triage pr="" old_head="" new_head="" comment=""
+          _triage_head_log() {
+            printf 'CHECK_TRIAGE op=implement_head_check outcome=%s reason=%s pr=%s old_head=%s new_head=%s issue=%s\n' \
+              "$(printf '%s' "${outcome}" | tr -cd 'a-z_')" "$(printf '%s' "${reason}" | tr -cd 'a-z_')" \
+              "$(printf '%s' "${pr:-none}" | tr -cd '0-9a-z')" "$(printf '%s' "${old_head:-none}" | tr -cd '0-9a-z')" \
+              "$(printf '%s' "${new_head:-none}" | tr -cd '0-9a-z')" "$(printf '%s' "${ISSUE_NUMBER:-}" | tr -cd '0-9')"
+          }
+          if [ -z "${ISSUE_META_FILE:-}" ] || [ ! -s "${ISSUE_META_FILE}" ]; then
+            reason=issue_meta_missing; _triage_head_log; exit 0
+          fi
+          if ! jq -e '[.labels[]? | if type == "object" then .name else . end] | index("ai:check-triage")' "${ISSUE_META_FILE}" >/dev/null 2>&1; then
+            reason=not_triage; _triage_head_log; exit 0
+          fi
+          if [ -z "${sup}" ] || [ ! -f "${helper}" ] || [ -L "${helper}" ]; then
+            reason=helper_unavailable; _triage_head_log; exit 0
+          fi
+          verdict=""
+          if ! verdict="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/check_triage_resolution.py" implement-head-check --issue-json "${ISSUE_META_FILE}" --repo "${GITHUB_REPOSITORY}" --issue-number "${ISSUE_NUMBER}" 2>/dev/null)" \
+            || ! printf '%s' "${verdict}" | jq -e '.outcome == "skip" or .outcome == "proceed"' >/dev/null 2>&1; then
+            outcome=proceed reason=helper_failed; _triage_head_log; exit 0
+          fi
+          outcome="$(printf '%s' "${verdict}" | jq -r '.outcome')"
+          reason="$(printf '%s' "${verdict}" | jq -r '.reason // ""')"
+          pr="$(printf '%s' "${verdict}" | jq -r '.pr // ""')"
+          old_head="$(printf '%s' "${verdict}" | jq -r '.old_head // ""')"
+          new_head="$(printf '%s' "${verdict}" | jq -r '.new_head // ""')"
+          comment="$(printf '%s' "${verdict}" | jq -r '.comment // ""')"
+          if [ "${outcome}" != skip ] || [ -z "${comment}" ]; then
+            outcome=proceed; _triage_head_log; exit 0
+          fi
+          source "${sup}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+          source "${sup}/label_helpers.sh" 2>/dev/null || true
+          source "${sup}/tg_helpers.sh" 2>/dev/null || true
+          type ensure_label_exists >/dev/null 2>&1 && { ensure_label_exists "ai:blocked" "${REPO_SLUG}" || true; }
+          if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --add-label 'ai:blocked' \
+              --remove-label 'ai:implementing' --remove-label 'ai:awaiting-approval' >/dev/null 2>&1; then
+            # Never leave the issue ai:implementing with no PR: open it as before.
+            outcome=proceed reason=handoff_label_failed
+            echo "::warning::Could not label #${ISSUE_NUMBER} ai:blocked after PR #${pr}'s head moved; opening the pull request as before."
+            _triage_head_log; exit 0
+          fi
+          echo "IMPLEMENT_TRIAGE_HEAD_ADVANCED_SKIP=true" >> "$GITHUB_ENV"
+          # Comment only after the label landed, so a failed run does not post it twice.
+          comment_state=posted
+          gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="${comment}" >/dev/null 2>&1 || comment_state=failed
+          if [ "${comment_state}" = failed ]; then
+            echo "::warning::Could not post the head-advanced comment on #${ISSUE_NUMBER}; the issue is ai:blocked."
+          fi
+          _triage_head_log
+          tg_level=DEBUG
+          [ "${comment_state}" != failed ] || tg_level=WARNING
+          if type tg_send_tracked >/dev/null 2>&1; then
+            tg_send_tracked "${ISSUE_NUMBER}" "Implementation for check-triage #${ISSUE_NUMBER} opened no PR: PR #${pr} head moved past the failed commit; issue is ai:blocked (comment: ${comment_state})."$'\n'"Issue: ${ISSUE_URL:-}" "${tg_level}" || true
+          fi
+          run_id="$(printf '%s' "${GITHUB_RUN_ID:-}" | tr -cd '0-9')"
+          if source "${sup}/memory_helpers.sh" 2>/dev/null && type memory_record_run_event >/dev/null 2>&1; then
+            memory_record_run_event --run-id "${run_id:-0}" --workflow implement --event-type phase_completed \
+              --status blocked --message "Check-triage PR head moved past the failed commit; no PR opened" \
+              --issue-number "${ISSUE_NUMBER}" --actor "${GITHUB_ACTOR:-unknown}" || true
+          fi
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "- Check triage: PR #${pr} head moved past the failed commit; no pull request opened, issue #${ISSUE_NUMBER} is \`ai:blocked\`." >> "${GITHUB_STEP_SUMMARY}" || true
+          fi
+          exit 0
+
+      - name: Create Pull Request
+        if: env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true' && env.IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP != 'true' && env.IMPLEMENT_TRIAGE_HEAD_ADVANCED_SKIP != 'true'
         id: create_pr
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -5203,6 +5345,9 @@ jobs:
             outcome=fail
             [ "${PR_BASE_MISSING_HANDOFF_OUTCOME:-}" != success ] || outcome=blocked
           fi
+          # #12757: the check-triage head-advanced hand-off (ai:blocked, no PR)
+          # is a deliberate skip, not a failed attempt. Job env via GITHUB_ENV.
+          [ "${IMPLEMENT_TRIAGE_HEAD_ADVANCED_SKIP:-}" != true ] || outcome=blocked
           # The repair loop (issue #8427, P3) can leave its final result in run3..run6.
           for g in "${RUNTIME_DIR}"/prepush_gate/run{6,5,4,3}/result.json "${RUNTIME_DIR}/prepush_gate/run2/result.json" "${RUNTIME_DIR}/prepush_gate/run1/result.json"; do
             if [ -f "${g}" ]; then gate="${g}"; break; fi

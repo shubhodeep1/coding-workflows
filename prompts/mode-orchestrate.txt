@@ -118,6 +118,17 @@ File partitioning (prevents merge conflicts between parallel siblings):
   honest list. When several phases must edit the same files (a shared
   module, README.md, a db/contracts file), list them and declare
   `dependency_edges` so the phases run one after another.
+- Database contracts: for each issue, name every collection whose
+  documents it writes, or whose reads or queries it adds or changes, and
+  list `db/contracts/<collection>.yml` in `files_touched` for each one
+  that exists in the repository or that the issue creates. Check this
+  against every scope item of the issue, not only against the plan's
+  file table, which can be incomplete. Contract paths are never added to
+  an issue's scope by themselves, so a missing one stops planning for a
+  human. When the plan forbids a contract change that a scope item
+  needs, say so in the issue body instead of leaving the path out. Two
+  sibling issues that need the same contract still must not share it in
+  one wave: declare `dependency_edges` as the next rule says.
 - Two sibling issues in the SAME wave (neither depends on the other)
   MUST NOT share any entry in `files_touched`. If two tasks both need to
   edit the same file, declare an explicit `dependency_edges` entry so

@@ -1,0 +1,6 @@
+<!-- changelog: added -->
+- **Clarify-respond sees a workflow heal's fixed scope, and clarify never offers to widen it or re-issue the heal.** Refs #12667 (P4 of `docs/plans/heal-scope-linked-runs-script-closure-plan.md`).
+
+For a workflow-heal issue (`ai:workflow-heal`) whose body holds exactly one `ai:workflow-heal-scope` marker, the "Fetch GitHub facts for the questions" step of `orchestrate_clarify_respond.yml` now adds one line to GITHUB FACTS: `HEAL SCOPE (fixed by the pipeline; editable paths): <paths>`. It is read from the issue body only, with no extra GitHub API call. The clarify and clarify-respond prompts gain a rule: for a workflow heal, never ask, offer or choose an answer that widens the scope or re-issues the heal; decide within the scope, or say plainly that a path is outside it and let the plan gate hold the plan. Heal #8287 stalled after clarify-respond picked "re-issue with the correct scope", which no code does.
+
+What this means for operators: set the repository variable `HEAL_CLARIFY_SCOPE_FACTS_ENABLED` to `false` to drop the facts line. The prompt rule is plain text and rolls back only by revert. Consumer repositories see a prompt text change that applies only to workflow-heal issues.

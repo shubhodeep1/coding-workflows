@@ -177,7 +177,7 @@ def is_droplet(job: dict) -> bool:
 	return len(labels) == 1 and isinstance(labels[0], str) and bool(DO_SIZE_LABEL_RE.match(labels[0]))
 
 
-def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: int, errors: list[str] | None = None) -> list[dict]:
+def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: int, errors: list[str] | None = None, run_jobs_cache: dict | None = None) -> list[dict]:
 	"""Newest completed do-runner job, and newest failed one, per (workflow, job
 	name); failed jobs first.
 
@@ -186,6 +186,11 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 	top-level runs listing still raises, and so does a repository in which every
 	in-window run's jobs listing failed (nothing was checked, so it must not read
 	as a quiet hour).
+
+	run_jobs_cache (optional): the per-pass cache hosted_baseline reads, keyed by
+	(repo, run id). A run's jobs listing is stored there only when the read
+	succeeded and the run is completed (an in-progress run's jobs still change),
+	so the baseline lookup does not read the same listing again.
 	"""
 	created_after = (since - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
 	runs = client.get_json(f"/repos/{repo}/actions/runs?per_page=100&created=>={created_after}").get("workflow_runs", [])
@@ -205,6 +210,8 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 				raise
 			errors.append(f"{repo} run {run['id']}: jobs list failed: {error}")
 			continue
+		if run_jobs_cache is not None and run.get("status") == "completed":
+			run_jobs_cache[(repo, run["id"])] = run_jobs
 		for job in run_jobs:
 			# Skipped and cancelled-before-start jobs have no log.
 			if not is_droplet(job) or job.get("status") != "completed" or not job.get("completed_at"):
@@ -240,8 +247,9 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 
 
 # Newest completed runs walked per baseline lookup. Every jobs listing read is
-# cached for the pass (run_jobs_cache), so the cap bounds GH_PAT calls on the
-# budget every other pipeline job shares.
+# cached for the pass (run_jobs_cache; the window scan also seeds it with the
+# completed runs it read), so the cap bounds GH_PAT calls on the budget every
+# other pipeline job shares.
 HOSTED_BASELINE_MAX_RUNS = 10
 # (days back, runs walked): once a consumer routes a workflow to droplets, its
 # newest runs hold no hosted job, so the lookup also walks the newest runs
@@ -304,6 +312,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	# successful lookup (None included) is reused, a failed one is retried.
 	baseline_cache: dict[tuple[str, int, str], tuple[dict | None, dict | None]] = {}
 	# Jobs listings read for baselines, shared by every marker job of a pass.
+	# The window scan also seeds it, with completed runs only.
 	run_jobs_cache: dict = {}
 	# Repositories that listed, and droplet jobs found: a scan in which some
 	# repository listed and nothing failed to read is partial, not failed.
@@ -311,7 +320,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	jobs_found = 0
 	for repo in repos:
 		try:
-			jobs = recent_droplet_jobs(client, repo, since, max_jobs, errors)
+			jobs = recent_droplet_jobs(client, repo, since, max_jobs, errors, run_jobs_cache)
 		except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			repos_failed += 1

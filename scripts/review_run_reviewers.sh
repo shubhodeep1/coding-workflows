@@ -3352,7 +3352,22 @@ append_reviewer_checklist_block() {
     return 0
   fi
   echo
-  cat "${REVIEWER_CHECKLIST_PROMPT_TEMPLATE}"
+  # Issue #12798: the follow-after-merge sentence applies only while the rule
+  # is active (same test as review_apply_fixes.sh); otherwise it is left out.
+  local reviewer_follow_flags reviewer_follow_repo reviewer_follow_on=true
+  reviewer_follow_flags="$(printf '%s' "${CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'):$(printf '%s' "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "${reviewer_follow_flags}" in
+    false:*|0:*|no:*|off:*|*:false|*:0|*:no|*:off) reviewer_follow_on=false ;;
+  esac
+  reviewer_follow_repo="${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}"
+  if [ -z "${GITHUB_REPOSITORY:-}" ] || { [ "${reviewer_follow_repo}" != "*" ] && [ "${reviewer_follow_repo,,}" != "${GITHUB_REPOSITORY,,}" ]; }; then
+    reviewer_follow_on=false
+  fi
+  if [ "${reviewer_follow_on}" = "true" ]; then
+    cat "${REVIEWER_CHECKLIST_PROMPT_TEMPLATE}"
+  else
+    grep -v -F 'template inside a PR is expected (it follows after the merge)' "${REVIEWER_CHECKLIST_PROMPT_TEMPLATE}" || true
+  fi
 }
 
 REVIEWER_OVERLAYS_PROMPT_DIR="${SUPPORT_PROMPTS_DIR:-prompts}/overlays"

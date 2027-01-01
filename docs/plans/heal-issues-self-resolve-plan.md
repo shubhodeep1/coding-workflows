@@ -48,7 +48,7 @@
 >   permanent `--source-resolved` mode on that schedule, so the Phase 3 PR
 >   must update the entry in the same PR (CLAUDE.md §18.F "extended") so its
 >   removal keeps the mode, its job and the schedule.
->   `docs/plans/heal-scope-linked-runs-script-closure-plan.md` P3 extends the
+>   `docs/completed/heal-scope-linked-runs-script-closure-plan.md` P3 extends the
 >   same script and entry with its own rescope mode; the two edits are
 >   independent, and whichever phase lands second keeps the other's wording.
 
@@ -85,7 +85,7 @@
 >   after the step scripts and before the subject reserve, and keeps the
 >   suspect-file and step-script handling unchanged. The step-script glob
 >   special case it mirrors is `_HEAL_SCOPE_STEP_GLOB_RE` (about 5306).
->   `docs/plans/heal-scope-linked-runs-script-closure-plan.md` (P2) also
+>   `docs/completed/heal-scope-linked-runs-script-closure-plan.md` (P2) also
 >   reorders this function for self-repo `workflow_run` heals; the harness
 >   subjects apply only to `validation_failure` heals, so whichever plan lands
 >   second keeps the other's ordering for its own report kind.
@@ -97,6 +97,79 @@
 >   `.github/workflows/internal-orchestrate-poll.yml`) since the run-volume
 >   work, not `*/5`. Phase 4 runs once per poller tick either way; only the
 >   resume latency changes.
+
+> **Refresh (plan autopilot audit, 2026-12-31).** Goals, scope and phases are
+> unchanged. None of the four phases has shipped: `HEAL_MAIN_FIX_DEDUPE_ENABLED`,
+> `HEAL_HARNESS_SCOPE_ENABLED`, `HEAL_SOURCE_RESOLVED_CLOSE_ENABLED`,
+> `VALIDATION_HARNESS_INTEGRATION_RESUME_ENABLED`, `validation-route-fix`,
+> `source-resolved-scan`, `heal-source-resolved` and `harness_subjects` do not
+> exist under `scripts/`, `.github/` or `tests/`. What moved since the two
+> 2026-12-23 refreshes above (those refreshes' positions and their `.j2`
+> statement are out of date):
+> - **`.j2` is now admitted everywhere (issue #11336).** `SUFFIXES` in
+>   `scripts/review_untrusted_workspace.py` (about line 40) now contains
+>   `.j2`. Key-material names (`server.key.j2`) and credential-file templates
+>   (`.netrc.j2`, `id_rsa.j2`) stay excluded (`_KEY_MATERIAL_SUFFIXES`,
+>   `_CREDENTIAL_TEMPLATE_BASES`). This contradicts Phase 2 step 8 ("`SUFFIXES`
+>   itself is unchanged", "`.j2` elsewhere is refused"). That part of step 8 and
+>   its test are left unchanged until the open plan-autopilot decision is
+>   answered. The step-glob transfer fix in step 8 is still needed: the transfer
+>   scope-entry check (about line 1490) still accepts only `tests/**`,
+>   `changelog.d/*.md`, `[A-Za-z0-9_./-]+` and the `agents.d/<N>-*.md` glob.
+> - **`render_heal_scope_marker` has two more keywords.**
+>   `docs/completed/heal-scope-linked-runs-script-closure-plan.md` P2 shipped (issue
+>   #12242). The function (now about `scripts/workflow_failure_heal.py:5584`)
+>   also takes `closure_paths` and `closure_reserve` (the depth-3 script closure
+>   behind `WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED`, reserve
+>   `WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE`, default 10). Phase 2 step 6 keeps the
+>   closure slots unchanged and adds `harness_subjects` for `validation_failure`
+>   heals only. The closure applies only to self-repo reports.
+> - **Current positions** (locate by name): `_HEAL_SCOPE_STEP_GLOB_RE` about
+>   5487, `_heal_scope_marker_shape_ok` about 5669, `verify_heal_scope` about
+>   5724, `_safe_heal_path` about 5275, `extract_failing_tests` about 5322,
+>   `_SOFT_LOG_PATTERNS` about 878, `VALIDATION_WRAPPER_WORKFLOW_FILES` about
+>   201, `verify_run` about 6294, `budget_decision` about 7687,
+>   `compose_issue_body` about 10377, `compose_occurrence_comment` about 10633,
+>   `summarize_branch_progress` about 11790, `HEAL_QUEUE_JOBS` about 12141,
+>   `heal_queue_position` about 12186, `_heal_regular_file_at_ref` about 13029
+>   and `_cmd_heal_scope` about 13929 in `scripts/workflow_failure_heal.py`.
+>   In `scripts/workflow_failure_heal_intake.sh`: `_heal_fetch_issue_list` about
+>   1133 and `SCOPE_INPUTS_FROZEN` about 4613. In
+>   `scripts/review_untrusted_workspace.py`: `allowed()` about 322. In
+>   `scripts/validate_process.sh`: the three `VALIDATION_FAILURE_SUMMARY` lines
+>   about 61, 1605 and 2415. In `scripts/orchestrate_poll_process.sh`:
+>   `validation_harness_local_fp` about 25723,
+>   `_validation_harness_hold_issue_state` about 25881,
+>   `_validation_harness_hold_resume` about 26054 and
+>   `validation_harness_hold_tick` about 26140.
+
+> **Refresh (plan autopilot audit, 2027-01-01).** Goals, scope and phases are
+> unchanged. None of the four phases has shipped. What moved since the
+> 2026-12-31 refresh:
+> - **The heal-scope plan has fully shipped and is archived.** P1 (linked-run
+>   scope, `WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED`, `linked_scope.json`), P3
+>   (plan-hold rescope, `HEAL_SCOPE_RESCOPE_ENABLED`, the `rescope_scan` intake
+>   origin and `heal-scope rescope-candidates`) and P4 (the `HEAL SCOPE` clarify
+>   fact, `HEAL_CLARIFY_SCOPE_FACTS_ENABLED`) shipped under Refs #12667, after P2
+>   (#12242). The plan now lives at
+>   `docs/completed/heal-scope-linked-runs-script-closure-plan.md`; the notes
+>   above cite it there. Its edits are no longer pending, so "whichever lands
+>   second" now always means this plan.
+> - **`render_heal_scope_marker` has one more keyword.** It now takes
+>   `priority_paths` right after `crash_file` (the rescope render), and the
+>   self-repo render input also appends the linked-run workflow paths. Phase 2
+>   step 6 keeps both unchanged and adds `harness_subjects` for
+>   `validation_failure` heals only.
+> - **The recovery-scan registry entry already covers a second mode.** The
+>   `docs/scripts-pending-removal.md` entry for
+>   `scripts/workflow_failure_heal_recovery_scan.sh` now has a two-part removal
+>   trigger (markerless recovery, plan-hold rescope) and names the rescope
+>   operations. Phase 3 extends that entry with the `--source-resolved` mode as a
+>   further part and keeps the rescope wording. The script now also gates the
+>   rescope list on `HEAL_SCOPE_RESCOPE_ENABLED`; Phase 3's mode is dispatched
+>   before both gates. The script's listing query already returns comment
+>   `createdAt` / `databaseId` and cross-referenced PR `state`, which Phase 3's
+>   own listing may reuse.
 
 ## Summary
 

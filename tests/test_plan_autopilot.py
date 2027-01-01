@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +25,8 @@ assert _spec.loader is not None
 _spec.loader.exec_module(pa)
 
 NOW = dt.datetime(2026, 11, 25, 12, 0, 0, tzinfo=dt.timezone.utc)
+# Issue #12704: the default-branch tip the gate compares the checkout with.
+TIP = "c" * 40
 REGISTRY = """# Scripts Pending Removal
 
 Intro.
@@ -68,6 +72,9 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 	monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
 	monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 	monkeypatch.setattr(pa, "_sleep", lambda _s: None)
+	# Issue #12704: the gate's checkouts in these tests are not git repos; by
+	# default the checkout is the tip _gate_routes reports.
+	monkeypatch.setattr(pa, "_git_head", lambda _workdir: TIP)
 
 
 def _workdir(tmp_path: Path, wrapper: str = "ai-orchestrate.yml", plans: tuple[str, ...] = ("a.md", "b.md")) -> Path:
@@ -124,12 +131,13 @@ def _check(work: Path, result: dict[str, Any], in_flight: list[str] | None = Non
 
 # ---------------------------------------------------------------- gate
 
-def _gate_routes(tracking=None, prs=None, runs=None, status=None) -> dict[str, Any]:
+def _gate_routes(tracking=None, prs=None, runs=None, status=None, tip: Any = TIP) -> dict[str, Any]:
 	return {
 		"GET repos/o/r/issues?labels=ai:orchestrator-tracking": tracking or [],
 		"GET repos/o/r/pulls?state=open": prs or [],
 		"GET repos/o/r/actions/workflows/": {"workflow_runs": runs or []},
 		"GET repos/o/r/issues?labels=ai:plan-autopilot": status or [],
+		"GET repos/o/r/git/ref/heads/": tip if isinstance(tip, Exception) else {"object": {"sha": tip}},
 	}
 
 
@@ -223,6 +231,146 @@ def test_gate_proceeds_when_idle_and_reads_trusted_status_issue(tmp_path: Path, 
 	assert out["proceed"] is True and out["status_issue"] == "2"
 	assert out["prior_state"] == {"last_audit_sha": "abc"}
 	assert out["wrapper"] == "ai-orchestrate.yml"
+
+
+# Issue #12682: no same-day re-audit after the autopilot's own maintenance merge.
+OWN_LAST = "a" * 40
+OWN_HEAD = "b" * 40
+OWN_C1 = "c" * 40
+OWN_C2 = "d" * 40
+
+
+def _own_pr(number: int = 40, ref: str = "ai/plan-autopilot-20261125-abcdef0", repo: str = "o/r", merged: bool = True, base: str = "main") -> dict[str, Any]:
+	return {"number": number, "head": {"ref": ref, "repo": {"full_name": repo}}, "base": {"ref": base}, "merged_at": "2026-11-25T11:00:00Z" if merged else None, "title": "Plan autopilot maintenance"}
+
+
+def _own_routes(state: dict[str, Any], compare: Any = None, pulls: dict[str, Any] | None = None, tip: str = OWN_HEAD) -> dict[str, Any]:
+	marker = pa.render_state_marker(state)
+	# Issue #12704: the checkout must be the default-branch tip, or the gate
+	# stops at stale_checkout before the own_maintenance_only check.
+	routes = _gate_routes(status=[{"number": 2, "author_association": "OWNER", "body": f"{pa.TRACKER_MARKER}\n{marker}"}], tip=tip)
+	routes["GET repos/o/r/compare/"] = compare if compare is not None else {"status": "ahead", "behind_by": 0, "total_commits": 1, "commits": [{"sha": OWN_C1}]}
+	pulls_by_sha = pulls if pulls is not None else {OWN_C1: [_own_pr()]}
+	routes["GET repos/o/r/commits/"] = lambda path, _body: pulls_by_sha.get(path.split("/")[4], [])
+	return routes
+
+
+def _own_state(**overrides: Any) -> dict[str, Any]:
+	data = {"last_audit_sha": OWN_LAST, "last_audit_at": "2026-11-25T08:00:00Z", "last_audit_skip_reason": "no_recommendation"}
+	data.update(overrides)
+	return {k: v for k, v in data.items() if v is not None}
+
+
+def test_gate_skips_after_only_own_maintenance_merge_same_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("PLAN_AUTOPILOT_DEFAULT_BRANCH", raising=False)
+	monkeypatch.setattr(pa, "_git_head", lambda _w: OWN_HEAD)
+	fake = FakeGh(_own_routes(_own_state()))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "own_maintenance_only", True)
+	compares = [p for _, p, _ in fake.calls if p.startswith("repos/o/r/compare/")]
+	assert compares == [f"repos/o/r/compare/{OWN_LAST}...{OWN_HEAD}?per_page=10"]
+	assert [p for _, p, _ in fake.calls if p.startswith("repos/o/r/commits/")] == [f"repos/o/r/commits/{OWN_C1}/pulls"]
+	# The skip goes through report with the marker saved and the state unchanged.
+	report_fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", report_fake)
+	prior = pa.run_report("o/r", {"gate": {"proceed": True, "status_issue": "2", "prior_state": {}}, "audit": {"completed": True, "result": _result()}, "collect": {"input": {"head_sha": OWN_LAST}}, "dispatch": {"dispatched_plans": [], "skip_reason": "no_recommendation"}}, NOW)
+	assert prior["save_marker"] is True
+	prior_body = [b["body"] for m, p, b in report_fake.calls if m == "PATCH"][-1]
+	gate = dict(out, status_issue_body=prior_body, prior_state=pa.parse_state_marker(prior_body))
+	skip = pa.run_report("o/r", {"gate": gate}, NOW)
+	assert (skip["outcome"], skip["reason"], skip["save_marker"]) == ("skip", "own_maintenance_only", True)
+	body = [b["body"] for m, p, b in report_fake.calls if m == "PATCH"][-1]
+	assert "reason `own_maintenance_only`" in body
+	assert pa.parse_state_marker(body)["last_audit_skip_reason"] == "no_recommendation"
+
+
+def _copied_title_pulls() -> dict[str, Any]:
+	other = _own_pr(number=41, ref="feature/copy")
+	other["title"] = "Plan autopilot maintenance"
+	return {OWN_C1: [other]}
+
+
+@pytest.mark.parametrize("case", [
+	"previous_day", "other_commit", "recommended_plan_edited", "copied_title", "fork_head", "not_merged", "other_base",
+	"compare_failed", "pulls_failed", "diverged", "behind", "too_many", "old_state", "same_head", "invalid_sha", "commit_count_mismatch",
+])
+def test_gate_runs_when_own_maintenance_rule_does_not_apply(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("PLAN_AUTOPILOT_DEFAULT_BRANCH", raising=False)
+	head = OWN_HEAD
+	state = _own_state()
+	compare: Any = None
+	pulls: dict[str, Any] | None = None
+	two = {"status": "ahead", "behind_by": 0, "total_commits": 2, "commits": [{"sha": OWN_C1}, {"sha": OWN_C2}]}
+	if case == "previous_day":
+		state = _own_state(last_audit_at="2026-11-24T23:59:00Z")
+	elif case == "other_commit":
+		compare = two
+		pulls = {OWN_C1: [_own_pr()], OWN_C2: [_own_pr(number=50, ref="feature/x")]}
+	elif case == "recommended_plan_edited":
+		state = _own_state(last_audit_skip_reason="recommended_plan_edited")
+	elif case == "copied_title":
+		pulls = _copied_title_pulls()
+	elif case == "fork_head":
+		pulls = {OWN_C1: [_own_pr(repo="evil/r")]}
+	elif case == "not_merged":
+		pulls = {OWN_C1: [_own_pr(merged=False)]}
+	elif case == "other_base":
+		pulls = {OWN_C1: [_own_pr(base="release")]}
+	elif case == "compare_failed":
+		compare = pa.ReadError("boom")
+	elif case == "pulls_failed":
+		pulls = None
+	elif case == "diverged":
+		compare = {"status": "diverged", "behind_by": 1, "total_commits": 1, "commits": [{"sha": OWN_C1}]}
+	elif case == "behind":
+		compare = {"status": "ahead", "behind_by": 1, "total_commits": 1, "commits": [{"sha": OWN_C1}]}
+	elif case == "too_many":
+		compare = {"status": "ahead", "behind_by": 0, "total_commits": 6, "commits": [{"sha": f"{i}" * 40} for i in range(6)]}
+	elif case == "old_state":
+		state = _own_state(last_audit_skip_reason=None)
+	elif case == "same_head":
+		head = OWN_LAST
+	elif case == "invalid_sha":
+		state = _own_state(last_audit_sha="abc/../x")
+	elif case == "commit_count_mismatch":
+		compare = dict(two, commits=[{"sha": OWN_C1}])
+	monkeypatch.setattr(pa, "_git_head", lambda _w: head)
+	routes = _own_routes(state, compare, pulls, tip=head)
+	if case == "pulls_failed":
+		routes["GET repos/o/r/commits/"] = pa.ReadError("boom")
+	fake = FakeGh(routes)
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert out["proceed"] is True and out["reason"] == "idle"
+	compares = [p for _, p, _ in fake.calls if p.startswith("repos/o/r/compare/")]
+	lookups = [p for _, p, _ in fake.calls if p.startswith("repos/o/r/commits/")]
+	if case in ("previous_day", "recommended_plan_edited", "old_state", "same_head", "invalid_sha"):
+		assert compares == [] and lookups == []
+	else:
+		assert len(compares) == 1
+	if case in ("too_many", "diverged", "behind", "compare_failed", "commit_count_mismatch"):
+		assert lookups == []
+	if case == "other_commit":
+		assert len(lookups) == 2
+
+
+def test_next_state_records_last_audit_skip_reason() -> None:
+	def state(dispatch: Any = None, error: Any = None) -> dict[str, Any]:
+		out: dict[str, Any] = {"gate": {"prior_state": {"last_audit_skip_reason": "no_recommendation", "last_audit_sha": OWN_LAST}}, "audit": {"completed": True}, "collect": {"input": {"head_sha": OWN_HEAD}}}
+		if dispatch is not None:
+			out["dispatch"] = dispatch
+		if error is not None:
+			out["error"] = error
+		return out
+	edited = pa.next_state(state({"dispatched_plans": [], "skip_reason": "recommended_plan_edited"}), NOW)
+	assert edited["last_audit_skip_reason"] == "recommended_plan_edited" and edited["last_audit_sha"] == OWN_HEAD
+	dispatched = pa.next_state(state({"dispatched_plans": ["docs/plans/a.md"], "dispatched_run": "7", "skip_reason": ""}), NOW)
+	assert dispatched["last_audit_skip_reason"] == "none"
+	assert "last_audit_skip_reason" not in pa.next_state(state(), NOW)
+	errored = pa.next_state(state({"dispatched_plans": [], "skip_reason": "recommended_plan_edited"}, {"stage": "apply", "reason": "x"}), NOW)
+	assert errored["last_audit_skip_reason"] == "no_recommendation" and errored["last_audit_sha"] == OWN_LAST
+	assert pa.parse_state_marker(pa.render_state_marker(edited))["last_audit_skip_reason"] == "recommended_plan_edited"
 
 
 def test_wrapper_selection_prefers_consumer_wrapper(tmp_path: Path) -> None:
@@ -1545,6 +1693,8 @@ def test_apply_accepts_a_fully_auto_answered_plan_and_decisions_closes_it(tmp_pa
 	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
 	fake = FakeGh()
 	monkeypatch.setattr(pa, "gh_api", fake)
+	# Issue #12704: the default branch has not moved since the audit.
+	monkeypatch.setattr(pa, "audit_base_superseded", lambda _repo, _sha: False)
 	collect = _collect_with(monkeypatch, tmp_path / "collect", AUTO_Q, [_auto_comment(AUTO_Q)])
 	assert collect["answers"] == [PLAN_A]
 	monkeypatch.setattr(pa, "gh_api", fake)
@@ -1694,14 +1844,17 @@ WAIT_LOGIN = "pipeline-bot"
 OLD_HOLD_AT = "2026-11-23T12:00:00Z"
 
 
-def _tracking(number: int = 5, plan: str = "docs/plans/a.md", branch: str | None = None) -> dict[str, Any]:
+def _tracking(number: int = 5, plan: str = "docs/plans/a.md", branch: str | None = None, labels: list[Any] | None = None) -> dict[str, Any]:
 	# None: the orchestrate.yml default branch line; "": no branch line at all.
 	if branch is None:
 		branch = f"orchestrator/project-{number}"
 	body = f"Project for `{plan}`.\n"
 	if branch:
 		body += f"- Integration branch: `{branch}`\n"
-	return {"number": number, "title": f"[Orchestrator] project {number}", "body": body}
+	entry: dict[str, Any] = {"number": number, "title": f"[Orchestrator] project {number}", "body": body}
+	if labels is not None:
+		entry["labels"] = labels
+	return entry
 
 
 def _sub(number: int, tracking: int = 5, blocked: bool = True, bold: bool = False) -> dict[str, Any]:
@@ -1928,6 +2081,272 @@ def test_skip_report_keeps_unheaded_lines_after_waiting_projects(monkeypatch: py
 	assert "Maintenance PR: " in skip and "Project started: " in skip and "<summary>Audit report</summary>" in skip
 
 
+# ---------------------------------------------------------------- finished projects (issue #12665)
+
+VALIDATED_LABELS = [{"name": "ai:orchestrator-tracking"}, {"name": "ai:validated"}]
+FINAL_MERGE_BODY = "## ✅ Final merge complete\n\nIntegration branch `orchestrator/project-5` was squash-merged into `main` via PR #9."
+
+
+def _final_merge(login: str = WAIT_LOGIN, body: str = FINAL_MERGE_BODY, association: str = "NONE") -> dict[str, Any]:
+	return {"user": {"login": login}, "author_association": association, "created_at": "2026-11-24T00:00:00Z", "body": body}
+
+
+def _runs_route(path: str, _body: Any) -> Any:
+	return {"workflow_runs": [{"id": 77, "created_at": "2026-11-25T12:00:05Z"}] if "event=workflow_dispatch" in path else []}
+
+
+def test_finished_project_does_not_block_or_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	# A single finished project: no open sub-issue, no integration PR, the pipeline's final-merge comment.
+	tracking = [_tracking(5, labels=VALIDATED_LABELS)]
+	fake = FakeGh(_wait_routes(tracking, [], {5: [_final_merge()]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	verdict = pa.classify_open_projects("o/r", tracking, NOW, prs=[], default_branch="main")
+	assert verdict["proceed"] is True and verdict["read_failed"] is False
+	assert (verdict["projects"][0]["verdict"], verdict["projects"][0]["reason"]) == ("finished", "project_complete")
+	assert "PLAN_AUTOPILOT_PROJECT_WAIT tracking=5 verdict=finished reason=project_complete" in capsys.readouterr().out
+	# Three open (one finished, two waiting): only two count, so the autopilot proceeds.
+	tracking = [_tracking(5, labels=VALIDATED_LABELS), _tracking(7, "docs/plans/b.md"), _tracking(9, "docs/plans/c.md")]
+	fake = FakeGh(_wait_routes(tracking, [_sub(8, 7), _sub(10, 9)], {5: [_final_merge()], 8: [_hold(8)], 10: [_hold(10)]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	verdict = pa.classify_open_projects("o/r", tracking, NOW, prs=[], default_branch="main")
+	assert verdict["proceed"] is True
+	assert {p["number"]: p["verdict"] for p in verdict["projects"]} == {5: "finished", 7: "waiting", 9: "waiting"}
+	# The GET user read is shared between the finished check and the hold reads.
+	assert _paths(fake).count("user") == 1
+	# Four open (one finished, three others): the three active ones hit the cap.
+	tracking.append(_tracking(11, "docs/plans/d.md"))
+	fake = FakeGh(_wait_routes(tracking, [_sub(8, 7), _sub(10, 9), _sub(12, 11)], {5: [_final_merge()]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	verdict = pa.classify_open_projects("o/r", tracking, NOW, prs=[], default_branch="main")
+	assert verdict["proceed"] is False
+	assert {p["number"]: p["reason"] for p in verdict["projects"]} == {5: "project_complete", 7: "open_cap", 9: "open_cap", 11: "open_cap"}
+	# The gate passes, lists the finished project and keeps its plan in flight.
+	work = _workdir(tmp_path)
+	fake = FakeGh(_wait_routes([_tracking(5, labels=VALIDATED_LABELS)], [], {5: [_final_merge()]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	gate = pa.run_gate("o/r", work, 24, NOW)
+	assert (gate["proceed"], gate["reason"]) == (True, "idle")
+	assert gate["finished_projects"] == [{"number": 5, "title": "[Orchestrator] project 5", "plans": ["docs/plans/a.md"]}]
+	assert gate["in_flight"] == ["docs/plans/a.md"] and gate["waiting_projects"] == []
+	# Next to an active project the gate skips, but still names the finished one.
+	fake = FakeGh(_wait_routes([_tracking(5, labels=VALIDATED_LABELS), _tracking(7, "docs/plans/b.md")], [_sub(8, 7, blocked=False)], {5: [_final_merge()]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	gate = pa.run_gate("o/r", _workdir(tmp_path / "skip"), 24, NOW)
+	assert (gate["proceed"], gate["reason"], gate["save_marker"]) == (False, "project_open", True)
+	assert [p["number"] for p in gate["finished_projects"]] == [5]
+
+
+def test_finished_project_each_missing_condition_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	integration_pr = {"number": 9, "base": {"ref": "orchestrator/project-5"}, "head": {"ref": "ai/issue-6"}, "title": "x"}
+	cases = {
+		"no label": ("no_open_subissue", dict(tracking=[_tracking(5)])),
+		"empty labels": ("no_open_subissue", dict(tracking=[_tracking(5, labels=[])])),
+		"open sub-issue": ("subissue_not_blocked", dict(subs=[_sub(6, blocked=False)])),
+		"integration PR open": ("no_open_subissue", dict(prs=[integration_pr])),
+		"no comment": ("no_open_subissue", dict(comments=[])),
+		"other login (OWNER)": ("no_open_subissue", dict(comments=[_final_merge(login="alice", association="OWNER")])),
+		"job token login": ("no_open_subissue", dict(comments=[_final_merge(login="github-actions[bot]")])),
+		"heading quoted on a later line": ("no_open_subissue", dict(comments=[_final_merge(body="Status update.\n\n## ✅ Final merge complete")])),
+		"heading in a quote": ("no_open_subissue", dict(comments=[_final_merge(body="> ## ✅ Final merge complete")])),
+		"default branch": ("no_open_subissue", dict(tracking=[_tracking(5, branch="main", labels=VALIDATED_LABELS)])),
+		"no branch line": ("no_open_subissue", dict(tracking=[_tracking(5, branch="", labels=VALIDATED_LABELS)])),
+	}
+	for name, (expected, case) in cases.items():
+		tracking = case.get("tracking", [_tracking(5, labels=VALIDATED_LABELS)])
+		fake = FakeGh(_wait_routes(tracking, case.get("subs", []), {5: case.get("comments", [_final_merge()])}))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		verdict = pa.classify_open_projects("o/r", tracking, NOW, prs=case.get("prs", []), default_branch="main")
+		project = verdict["projects"][0]
+		assert verdict["proceed"] is False, name
+		assert (project["verdict"], project["reason"]) == ("blocking", expected), (name, verdict)
+		assert verdict["read_failed"] is False, name
+		if name == "no label":
+			# An unlabelled project with no sub-issue costs no comment read.
+			assert not [p for p in _paths(fake) if "/comments" in p or p == "user"]
+	# The label must still be there in the fresh listing when the entries have no bodies.
+	fake = FakeGh(_wait_routes([_tracking(5)], [], {5: [_final_merge()]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	verdict = pa.classify_open_projects("o/r", [{"number": 5, "title": "p", "labels": VALIDATED_LABELS}], NOW, prs=[], default_branch="main")
+	assert (verdict["proceed"], verdict["projects"][0]["reason"]) == (False, "no_open_subissue")
+	# A failed or truncated read keeps the project blocking and is retried.
+	full_page = lambda _path, _b: [_final_merge()] * 100  # noqa: E731 - every page full: truncated
+	failures = {
+		"comments": dict(comments=pa.ReadError("boom")),
+		"truncated comments": dict(comments=full_page),
+		"pulls": dict(prs=pa.ReadError("boom")),
+		"user": dict(user=pa.ReadError("boom")),
+		"empty login": dict(user={"login": ""}),
+		"tracking re-listing": dict(entry={"number": 5, "title": "p", "labels": VALIDATED_LABELS}, tracking_route=pa.ReadError("boom")),
+	}
+	for name, case in failures.items():
+		routes = _wait_routes([_tracking(5, labels=VALIDATED_LABELS)], [], {5: case.get("comments", [_final_merge()])}, prs=case.get("prs"), user=case.get("user"))
+		if "tracking_route" in case:
+			routes["GET repos/o/r/issues?labels=ai:orchestrator-tracking"] = case["tracking_route"]
+		monkeypatch.setattr(pa, "gh_api", FakeGh(routes))
+		verdict = pa.classify_open_projects("o/r", [case.get("entry", _tracking(5, labels=VALIDATED_LABELS))], NOW, default_branch="main")
+		assert (verdict["proceed"], verdict["read_failed"]) == (False, True), name
+		assert verdict["projects"][0]["reason"] == "read_failed", (name, verdict)
+	for case in (dict(comments=pa.ReadError("boom")), dict(user=pa.ReadError("boom")), dict(user={"login": ""})):
+		monkeypatch.setattr(pa, "gh_api", FakeGh(_wait_routes([_tracking(5, labels=VALIDATED_LABELS)], [], {5: case.get("comments", [_final_merge()])}, user=case.get("user"))))
+		out = pa.run_gate("o/r", _workdir(tmp_path / str(len(list(tmp_path.iterdir())))), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "project_open", False)
+		assert out["finished_projects"] == []
+
+
+def test_finished_project_plan_is_not_started_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	work = _workdir(tmp_path)
+	routes = _wait_routes([_tracking(5, labels=VALIDATED_LABELS)], [], {5: [_final_merge()]})
+	routes["GET repos/o/r/actions/workflows/ai-orchestrate.yml/runs"] = _runs_route
+	fake = FakeGh(routes)
+	monkeypatch.setattr(pa, "gh_api", fake)
+	gate = pa.run_gate("o/r", work, 24, NOW)
+	assert gate["proceed"] is True
+	collected = pa.run_collect("o/r", work, {"gate": gate}, "20261125", "a" * 40, "main")
+	assert collected["input"]["open_tracking"] == [{"number": 5, "title": "[Orchestrator] project 5", "plans": ["docs/plans/a.md"]}]
+	state = _dispatch_state("single", ["docs/plans/a.md"])
+	state["gate"].update(finished_projects=gate["finished_projects"], in_flight=gate["in_flight"])
+	assert pa.run_dispatch("o/r", work, state, NOW)["skip_reason"] == "recommended_plan_in_flight"
+	state = _dispatch_state("single", ["docs/plans/b.md"])
+	state["gate"].update(finished_projects=gate["finished_projects"], in_flight=gate["in_flight"])
+	out = pa.run_dispatch("o/r", work, state, NOW)
+	assert out["skip_reason"] == "" and out["dispatched_plans"] == ["docs/plans/b.md"]
+	assert len([c for c in fake.calls if c[0] == "POST"]) == 1
+
+
+def test_dispatch_recheck_follows_finished_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	work = _workdir(tmp_path)
+	finished = [{"number": 5, "title": "p", "plans": ["docs/plans/a.md"]}]
+
+	def state(projects: list[dict[str, Any]]) -> dict[str, Any]:
+		out = _dispatch_state("single", ["docs/plans/b.md"])
+		out["gate"].update(finished_projects=projects, in_flight=["docs/plans/a.md"])
+		return out
+
+	def routes(subs: Any = (), comments: Any = None, prs: Any = None) -> dict[str, Any]:
+		out = _wait_routes([_tracking(5, labels=VALIDATED_LABELS)], list(subs), {5: comments if comments is not None else [_final_merge()]}, prs=prs)
+		out["GET repos/o/r/actions/workflows/ai-orchestrate.yml/runs"] = _runs_route
+		return out
+
+	# Still finished: the dispatch runs.
+	fake = FakeGh(routes())
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_dispatch("o/r", work, state(finished), NOW)
+	assert out["skip_reason"] == "" and len([c for c in fake.calls if c[0] == "POST"]) == 1
+	# A sub-issue reopened, or a pull request into the integration branch opened, since the gate.
+	integration_pr = {"number": 9, "base": {"ref": "orchestrator/project-5"}}
+	for fake in (FakeGh(routes(subs=[_sub(6, blocked=False)])), FakeGh(routes(prs=[integration_pr]))):
+		monkeypatch.setattr(pa, "gh_api", fake)
+		assert pa.run_dispatch("o/r", work, state(finished), NOW)["skip_reason"] == "project_open"
+		assert not [c for c in fake.calls if c[0] == "POST"]
+	# A project the gate saw neither waiting nor finished is refused without reading its sub-issues.
+	fake = FakeGh(routes())
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.run_dispatch("o/r", work, state([]), NOW)["skip_reason"] == "project_open"
+	assert not [p for p in _paths(fake) if "orchestrator-managed" in p] and not [c for c in fake.calls if c[0] == "POST"]
+	# A failed re-check read is an error, never a dispatch.
+	fake = FakeGh(routes(comments=pa.ReadError("boom")))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	with pytest.raises(pa.ReadError):
+		pa.run_dispatch("o/r", work, state(finished), NOW)
+	assert not [c for c in fake.calls if c[0] == "POST"]
+
+
+def test_status_issue_lists_finished_projects(monkeypatch: pytest.MonkeyPatch) -> None:
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	finished = [{"number": 5, "title": "project five", "plans": ["docs/plans/a.md"]}]
+	waiting = [{"number": 7, "title": "project seven", "plans": ["docs/plans/b.md"], "holds": []}]
+	audited = {
+		"gate": {"proceed": True, "status_issue": "8", "prior_state": {}, "waiting_projects": waiting, "finished_projects": finished},
+		"audit": {"completed": True, "result": _result(summary="the audit")},
+		"collect": {"input": {"head_sha": "b" * 40}},
+	}
+	pa.run_report("o/r", audited, NOW)
+	prior = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
+	assert "## Waiting projects" in prior and "## Finished projects still open" in prior
+	assert "- #5 project five — merged and validated; its tracking issue is still open and can be closed" in prior
+	gate = {"proceed": False, "reason": "project_open", "save_marker": True, "status_issue": "8", "status_issue_body": prior, "prior_state": pa.parse_state_marker(prior), "waiting_projects": [], "finished_projects": finished}
+	pa.run_report("o/r", {"gate": gate}, NOW)
+	skip = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
+	assert skip.count("**Finished project #5 project five") == 1
+	# Both stale audited sections are dropped on a skip; the audit details stay.
+	assert "## Finished projects still open" not in skip and "## Waiting projects" not in skip
+	assert "- #5 project five" not in skip and "- #7 project seven" not in skip
+	assert skip.count("## Classification") == 1 and "Maintenance PR: " in skip
+	pa.run_report("o/r", {"gate": dict(gate, status_issue_body=skip, finished_projects=[])}, NOW)
+	final = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
+	assert "**Finished project #" not in final and "## Finished projects still open" not in final
+	assert final.count("## Classification") == 1
+
+
+def test_projects_subcommand_counts_finished_project_from_tracking_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	output = tmp_path / "out.txt"
+	monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+	tracking_file = tmp_path / "tracking_issues.json"
+	tracking_file.write_text(json.dumps([{"number": 5, "title": "p", "labels": [{"name": "ai:validated", "color": "0e8a16"}]}]), encoding="utf-8")
+	fake = FakeGh(_wait_routes([_tracking(5, labels=VALIDATED_LABELS)], [], {5: [_final_merge()]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.main(["projects", "--repo", "o/r", "--tracking-file", str(tracking_file)]) == 0
+	assert output.read_text(encoding="utf-8").splitlines()[-1] == "proceed=true"
+	# The file has no bodies: the branch comes from one tracking re-listing.
+	assert len([p for p in _paths(fake) if "orchestrator-tracking" in p]) == 1
+	tracking_file.write_text(json.dumps([{"number": 5, "title": "p", "labels": []}]), encoding="utf-8")
+	fake = FakeGh(_wait_routes([_tracking(5, labels=VALIDATED_LABELS)], [], {5: [_final_merge()]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.main(["projects", "--repo", "o/r", "--tracking-file", str(tracking_file)]) == 0
+	assert output.read_text(encoding="utf-8").splitlines()[-1] == "proceed=false"
+	assert not [p for p in _paths(fake) if "/comments" in p]
+	# Only string label names are kept; a non-list value gives none.
+	tracking_file.write_text(json.dumps([{"number": 5, "title": "p", "labels": [{"name": 3}, "ai:validated", {"name": "x"}]}, {"number": 7, "title": "q", "labels": "ai:validated"}]), encoding="utf-8")
+	assert pa._tracking_from_file(str(tracking_file)) == [{"number": 5, "title": "p", "labels": [{"name": "x"}]}, {"number": 7, "title": "q", "labels": []}]
+
+
+def _signed_final_merge(secret: str, issue: int = 5, login: str = WAIT_LOGIN, issue_url: str | None = "https://api.github.com/repos/o/r/issues/5") -> dict[str, Any]:
+	spec = importlib.util.spec_from_file_location("test_plan_autopilot_comment_signature", REPO_ROOT / "scripts" / "comment_signature.py")
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	comment = _final_merge(login="github-actions[bot]", body=module.sign_body(secret, "o/r", issue, login, "User", FINAL_MERGE_BODY))
+	if issue_url is not None:
+		comment["issue_url"] = issue_url
+	return comment
+
+
+def test_finished_project_counts_validly_signed_final_merge_comment(monkeypatch: pytest.MonkeyPatch) -> None:
+	# post_tracking_comment's final-merge comment is posted signed as github-actions[bot] when the poller signs comments.
+	tracking = [_tracking(5, labels=VALIDATED_LABELS)]
+
+	def reason(comment: dict[str, Any]) -> str:
+		monkeypatch.setattr(pa, "gh_api", FakeGh(_wait_routes(tracking, [], {5: [comment]})))
+		return pa.classify_open_projects("o/r", tracking, NOW, prs=[], default_branch="main")["projects"][0]["reason"]
+
+	monkeypatch.setenv("AI_COMMENT_SIGNING_SECRET", "s3cret")
+	assert reason(_signed_final_merge("s3cret")) == "project_complete"
+	# No issue_url on the object: the signature is still bound to this issue.
+	assert reason(_signed_final_merge("s3cret", issue_url=None)) == "project_complete"
+	assert reason(_signed_final_merge("s3cret", issue=6, issue_url=None)) == "no_open_subissue"
+	# Wrong key, another signing login, or a signature for another issue: not counted.
+	assert reason(_signed_final_merge("other")) == "no_open_subissue"
+	assert reason(_signed_final_merge("s3cret", login="alice")) == "no_open_subissue"
+	assert reason(_signed_final_merge("s3cret", issue=6, issue_url="https://api.github.com/repos/o/r/issues/6")) == "no_open_subissue"
+	# Without the secret a signed comment stays an unverified bot comment.
+	monkeypatch.delenv("AI_COMMENT_SIGNING_SECRET")
+	assert reason(_signed_final_merge("s3cret")) == "no_open_subissue"
+
+
+def test_finished_project_comment_reads_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+	count = pa.MAX_WAIT_COMMENT_READS + 1
+	tracking = [_tracking(n, f"docs/plans/p{n}.md", labels=VALIDATED_LABELS) for n in range(1, count + 1)]
+	fake = FakeGh(_wait_routes(tracking, [], {n: [_final_merge()] for n in range(1, count + 1)}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	verdict = pa.classify_open_projects("o/r", tracking, NOW, prs=[], default_branch="main")
+	assert verdict["proceed"] is False
+	# Every candidate is capped before any read; with more than MAX_OPEN_PROJECTS active the cap reason wins.
+	assert {p["verdict"] for p in verdict["projects"]} == {"blocking"}
+	assert {p["reason"] for p in verdict["projects"]} == {"open_cap"}
+	assert not [p for p in _paths(fake) if "/comments" in p or p == "user"]
+
+
 # ---------------------------------------------------------------- decision re-ask guard (#12598)
 
 def _git_out(work: Path, *args: str) -> str:
@@ -2124,3 +2543,501 @@ def test_record_kept_when_close_response_is_lost(monkeypatch: pytest.MonkeyPatch
 	with pytest.raises(pa.ReadError):
 		pa.run_decisions("o/r", state, None, sink)
 	assert list(sink) == ["docs/plans/a.md"] and sink["docs/plans/a.md"]["issue"] == 3
+
+
+# ---------------------------------------------------------------- guard-hold release (issue #12671)
+
+GUARD_Q_ROUTING = "Q1: Move the terminal routing to ai:review-blocked?\nA) Yes (RECOMMENDED)\nB) No\n"
+GUARD_Q_MONEY = "Q1: Which position sizing for the BTC ladder?\nA) One percent (RECOMMENDED)\nB) Two percent\n"
+GUARD_RELEASE_LINE = "PLAN_AUTOPILOT_GUARD_HOLD outcome=released"
+
+
+def _broad_guard(monkeypatch: pytest.MonkeyPatch) -> Any:
+	"""Simulate the guard before #12397: a bare "routing" also matched."""
+	original = pa.HUMAN_ONLY_GUARD_RE
+	monkeypatch.setattr(pa, "HUMAN_ONLY_GUARD_RE", re.compile(original.pattern + r"|\brouting\b", original.flags))
+	return original
+
+
+def test_guard_only_hold_is_released_after_the_guard_narrows(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	original = _broad_guard(monkeypatch)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 91}}))
+	entry = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING))["decision_issues"][PLAN_A]
+	assert entry["guard_hold_ids"] == ["Q1"] and entry["human_only_ids"] == ["Q1"] and entry["auto_decided"] == 0
+	assert GUARD_RELEASE_LINE not in capsys.readouterr().out
+	# The guard narrows (#12397): the same question is released and auto-decided.
+	monkeypatch.setattr(pa, "HUMAN_ONLY_GUARD_RE", original)
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, GUARD_Q_ROUTING))
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, dict(entry, comments=1), asked))["decision_issues"][PLAN_A]
+	assert again["human_only_ids"] == [] and again["guard_hold_ids"] == [] and again["auto_decided"] == 1
+	assert any("(plan-autopilot, Q1)" in str(b) for _m, _p, b in fake.calls)
+	assert "PLAN_AUTOPILOT_GUARD_HOLD outcome=released plan=docs/plans/a.md issue=3 qid=Q1" in capsys.readouterr().out
+
+
+def test_model_tagged_hold_survives_a_guard_change(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	original = _broad_guard(monkeypatch)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 92}}))
+	entry = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, human_only=["Q1"]))["decision_issues"][PLAN_A]
+	assert entry["guard_hold_ids"] == [] and entry["human_only_ids"] == ["Q1"]
+	monkeypatch.setattr(pa, "HUMAN_ONLY_GUARD_RE", original)
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, GUARD_Q_ROUTING))
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, dict(entry, comments=1), asked))["decision_issues"][PLAN_A]
+	assert again["human_only_ids"] == ["Q1"] and again["guard_hold_ids"] == [] and again["auto_decided"] == 0
+	assert not any("(plan-autopilot, Q1)" in str(b) for _m, _p, b in fake.calls)
+	assert GUARD_RELEASE_LINE not in capsys.readouterr().out
+
+
+def test_hold_that_still_matches_the_guard_stays(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 93}}))
+	entry = pa.run_decisions("o/r", _decisions_state(GUARD_Q_MONEY))["decision_issues"][PLAN_A]
+	assert entry["guard_hold_ids"] == ["Q1"] and entry["human_only_ids"] == ["Q1"]
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, GUARD_Q_MONEY))
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(GUARD_Q_MONEY, dict(entry, comments=1), asked))["decision_issues"][PLAN_A]
+	assert again["human_only_ids"] == ["Q1"] and again["guard_hold_ids"] == ["Q1"] and again["auto_decided"] == 0
+	assert not any("(plan-autopilot, Q1)" in str(b) for _m, _p, b in fake.calls)
+	assert GUARD_RELEASE_LINE not in capsys.readouterr().out
+
+
+def test_state_without_guard_hold_ids_releases_nothing(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	# A hold stored before #12671 (no guard_hold_ids) on a question the current guard does not match.
+	stored = {"number": 3, "comments": 1, "asked_at": "2026-11-24T00:00:00Z", "auto_comment_id": 94, "human_only_open": ["Q1"], "human_only_ids": ["Q1"], "member_qids": []}
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, GUARD_Q_ROUTING))
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, stored, asked))["decision_issues"][PLAN_A]
+	assert again["human_only_ids"] == ["Q1"] and again["guard_hold_ids"] == [] and again["auto_decided"] == 0
+	assert not any("(plan-autopilot, Q1)" in str(b) for _m, _p, b in fake.calls)
+	assert GUARD_RELEASE_LINE not in capsys.readouterr().out
+
+
+def test_member_answered_guard_hold_is_not_released(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	stored = {"number": 3, "comments": 1, "asked_at": "2026-11-24T00:00:00Z", "auto_comment_id": 95, "human_only_open": [], "human_only_ids": ["Q1"], "guard_hold_ids": ["Q1"], "member_qids": ["Q1"]}
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, GUARD_Q_ROUTING))
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, stored, asked))["decision_issues"][PLAN_A]
+	assert again["human_only_ids"] == ["Q1"] and again["guard_hold_ids"] == [] and again["auto_decided"] == 0
+	assert not any("(plan-autopilot, Q1)" in str(b) for _m, _p, b in fake.calls)
+	assert GUARD_RELEASE_LINE not in capsys.readouterr().out
+
+
+def test_collect_carries_guard_hold_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 0, "body": pa.decision_body(PLAN_A, GUARD_Q_MONEY)}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues": listing}))
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": 0, "asked_at": "", "human_only_ids": ["Q1"], "guard_hold_ids": ["Q1"]}}}
+	out = pa.run_collect("o/r", _workdir(tmp_path / "a"), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert out["decision_issues"][PLAN_A]["guard_hold_ids"] == ["Q1"]
+	# A replaced issue for the same plan starts clean.
+	listing[0]["number"] = 4
+	out = pa.run_collect("o/r", _workdir(tmp_path / "b"), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert "guard_hold_ids" not in out["decision_issues"][PLAN_A]
+
+
+def test_guard_hold_released_in_a_refused_run_keeps_its_origin(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	# A refused run holds every question again: the guard-only hold keeps its origin and no release is logged.
+	stored = {"number": 3, "comments": 1, "asked_at": "2026-11-24T00:00:00Z", "auto_comment_id": 96, "human_only_open": ["Q1"], "human_only_ids": ["Q1"], "guard_hold_ids": ["Q1"], "member_qids": [], "auto_refused": True}
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, GUARD_Q_ROUTING))
+	monkeypatch.setattr(pa, "gh_api", FakeGh())
+	held = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, stored, asked))["decision_issues"][PLAN_A]
+	assert held["human_only_ids"] == ["Q1"] and held["guard_hold_ids"] == ["Q1"] and held["auto_decided"] == 0
+	assert GUARD_RELEASE_LINE not in capsys.readouterr().out
+	# Once the refusal clears, the same hold is released.
+	cleared = {k: v for k, v in held.items() if k != "auto_refused"}
+	cleared["comments"] = 1
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, cleared, asked))["decision_issues"][PLAN_A]
+	assert again["human_only_ids"] == [] and again["guard_hold_ids"] == [] and again["auto_decided"] == 1
+	assert "PLAN_AUTOPILOT_GUARD_HOLD outcome=released plan=docs/plans/a.md issue=3 qid=Q1" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- stale checkout and conflicting maintenance PR (issue #12704)
+
+PIPELINE_LOGIN = "pipeline-bot"
+PR_HEAD = "e" * 40
+MOVED_TIP = "d" * 40
+
+
+def _status_with(data: dict[str, Any]) -> list[dict[str, Any]]:
+	return [{"number": 2, "author_association": "OWNER", "body": f"{pa.TRACKER_MARKER}\n{pa.render_state_marker(data)}"}]
+
+
+def _bot_commit(subject: str | None = None, author: str = "github-actions[bot]", committer: str = "github-actions[bot]") -> dict[str, Any]:
+	message = (subject or pa.MAINTENANCE_COMMIT_SUBJECTS["refresh"]) + "\n\nRefs #2"
+	return {"author": {"login": author}, "committer": {"login": committer}, "commit": {"message": message}}
+
+
+def _conflict_routes(mergeable: Any, prior: dict[str, Any] | None = None, commits: Any = None, comments: Any = None, author: str = PIPELINE_LOGIN) -> dict[str, Any]:
+	pr = {"number": 9, "user": {"login": author}, "head": {"ref": "ai/plan-autopilot-20261125-abcdef0", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}, "created_at": "2026-11-25T11:00:00Z"}
+	data = {pa.MAINTENANCE_CONFLICT_KEY: prior} if prior is not None else {}
+	routes = _gate_routes(prs=[pr], status=_status_with(data))
+	# More specific prefixes first: FakeGh matches the first route by prefix.
+	routes["GET repos/o/r/pulls/9/commits"] = commits if commits is not None else [_bot_commit()]
+	routes["GET repos/o/r/pulls/9/comments"] = comments if comments is not None else []
+	routes["GET repos/o/r/pulls/9"] = {"number": 9, "mergeable": mergeable, "head": {"sha": PR_HEAD}}
+	routes["GET user"] = {"login": PIPELINE_LOGIN}
+	return routes
+
+
+def _observed(minutes_ago: int) -> dict[str, Any]:
+	return {"pr": 9, "head_sha": PR_HEAD, "first_seen_at": pa._iso(NOW - dt.timedelta(minutes=minutes_ago))}
+
+
+def _writes(fake: FakeGh) -> list[tuple[str, str, Any]]:
+	return [c for c in fake.calls if c[0] != "GET"]
+
+
+def test_gate_proceeds_when_checkout_is_tip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	fake = FakeGh(_gate_routes())
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert ("GET", "repos/o/r/git/ref/heads/main", None) in fake.calls
+
+
+def test_gate_skips_stale_checkout_without_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.setattr(pa, "gh_api", FakeGh(_gate_routes(status=_status_with({"last_audit_sha": "x"}), tip=MOVED_TIP)))
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "stale_checkout", False)
+	assert "ccccccc" in capsys.readouterr().out
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	report = pa.run_report("o/r", {"gate": out}, NOW)
+	assert (report["outcome"], report["reason"], report["save_marker"]) == ("skip", "stale_checkout", False)
+	assert "PLAN_AUTOPILOT outcome=skip reason=stale_checkout" in report["line"]
+
+
+def test_gate_tip_read_failure_is_read_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	for tip in (pa.ReadError("boom"), "not-a-sha"):
+		monkeypatch.setattr(pa, "gh_api", FakeGh(_gate_routes(tip=tip)))
+		out = pa.run_gate("o/r", _workdir(tmp_path / str(len(list(tmp_path.iterdir())))), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "read_failed", False)
+	# A checkout whose HEAD cannot be read is no proof either.
+	monkeypatch.setattr(pa, "_git_head", lambda _w: "")
+	monkeypatch.setattr(pa, "gh_api", FakeGh(_gate_routes()))
+	out = pa.run_gate("o/r", _workdir(tmp_path / "nohead"), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "read_failed", False)
+
+
+def _dropped_state(work: Path) -> dict[str, Any]:
+	head = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+	result = _result(refreshed=[{"path": "docs/plans/a.md", "stale": "x", "changed": "y"}], recommendation={"kind": "single", "plans": ["docs/plans/b.md"], "rationale": "r"})
+	return {
+		"repo": "o/r",
+		"gate": {"proceed": True, "status_issue": "8", "wrapper": "ai-orchestrate.yml", "prior_state": {"last_audit_sha": "old"}},
+		"audit": {"completed": True, "result": result},
+		"collect": {"input": {"head_sha": head}, "answers": []},
+	}
+
+
+def test_apply_drops_audit_when_plans_changed_on_default_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	work = _git_repo(tmp_path)
+	head = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+	(work / "docs" / "plans" / "a.md").write_text("# Plan a.md\n\nRefreshed goal.\n", encoding="utf-8")
+	state = _dropped_state(work)
+	fake = FakeGh({
+		"GET repos/o/r/git/ref/heads/main": {"object": {"sha": MOVED_TIP}},
+		"GET repos/o/r/compare/": {"status": "ahead", "files": [{"filename": "scripts/x.py"}, {"filename": "docs/plans/a.md"}]},
+	})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	applied = pa.run_apply("o/r", work, tmp_path, state, "t", "20261125")
+	assert applied == {"pr_number": "", "edited_plans": [], "branch": "", "dropped": "default_branch_moved"}
+	assert ("GET", f"repos/o/r/compare/{head}...{MOVED_TIP}", None) in fake.calls
+	# Nothing committed, pushed, created or opened.
+	assert _writes(fake) == []
+	assert subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip() == head
+	state["apply"] = applied
+	# Dispatch and decisions do nothing.
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	dispatch = pa.run_dispatch("o/r", work, state, NOW)
+	assert dispatch["skip_reason"] == "default_branch_moved" and dispatch["dispatched_plans"] == [] and fake.calls == []
+	pa.save_state(state)
+	assert pa.cmd_decisions(argparse.Namespace(repo="o/r", workdir=str(work))) == 0
+	assert "decisions" not in pa.load_state() and fake.calls == []
+	# Report: outcome skip, no marker, the last audit stays the recorded one.
+	report = pa.run_report("o/r", state, NOW)
+	assert (report["outcome"], report["reason"], report["save_marker"]) == ("skip", "default_branch_moved", False)
+	assert "PLAN_AUTOPILOT outcome=skip reason=default_branch_moved" in report["line"]
+	body = next(b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/8")
+	assert pa.parse_state_marker(body)["last_audit_sha"] == "old" and "## Classification" not in body
+
+
+def test_apply_goes_on_when_only_code_changed_on_default_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	work = _git_repo(tmp_path)
+	state = _dropped_state(work)
+	fake = FakeGh({
+		"GET repos/o/r/git/ref/heads/main": {"object": {"sha": MOVED_TIP}},
+		"GET repos/o/r/compare/": {"status": "ahead", "files": [{"filename": "scripts/x.py"}, {"filename": "docs/other.md"}]},
+	})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	head = state["collect"]["input"]["head_sha"]
+	applied = pa.run_apply("o/r", work, tmp_path, state, "t", "20261125")
+	assert applied == {"pr_number": "", "edited_plans": [], "branch": ""}
+	# The moved tip was compared, and only code changed: apply went on.
+	assert ("GET", f"repos/o/r/compare/{head}...{MOVED_TIP}", None) in fake.calls
+	state["apply"] = applied
+	assert pa.decide_outcome(state)[1] != "default_branch_moved"
+
+
+def test_audit_base_superseded_fails_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+	base = "a" * 40
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/git/ref/heads/main": {"object": {"sha": base}}}))
+	assert pa.audit_base_superseded("o/r", base) is False
+	for compare, expected in (
+		({"status": "ahead", "files": [{"filename": "src/a.py"}]}, False),
+		({"status": "ahead", "files": [{"filename": "docs/completed/a.md"}]}, True),
+		({"status": "ahead", "files": [{"filename": "src/a.md", "previous_filename": "docs/plans/a.md"}]}, True),
+		({"status": "ahead", "files": [{"filename": pa.REGISTRY_PATH}]}, True),
+		({"status": "diverged", "files": []}, True),
+		({"status": "ahead"}, True),
+		({"status": "ahead", "files": [{"filename": "src/a.py"}] * pa.COMPARE_FILES_CAP}, True),
+	):
+		monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/git/ref/heads/main": {"object": {"sha": MOVED_TIP}}, "GET repos/o/r/compare/": compare}))
+		assert pa.audit_base_superseded("o/r", base) is expected, compare
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/git/ref/heads/main": pa.ReadError("boom")}))
+	with pytest.raises(pa.ReadError):
+		pa.audit_base_superseded("o/r", base)
+
+
+def test_gate_waits_on_first_conflict_observation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	fake = FakeGh(_conflict_routes(False))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", False)
+	assert out[pa.MAINTENANCE_CONFLICT_KEY] == {"pr": 9, "head_sha": PR_HEAD, "first_seen_at": pa._iso(NOW)}
+	assert _writes(fake) == []
+	# The report stores the observation in the status issue's state marker.
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	pa.run_report("o/r", {"gate": out}, NOW)
+	body = next(b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/2")
+	assert pa.parse_state_marker(body)[pa.MAINTENANCE_CONFLICT_KEY] == out[pa.MAINTENANCE_CONFLICT_KEY]
+
+
+def test_gate_closes_own_conflicting_maintenance_pr_after_two_observations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Seen once: wait.
+	fake = FakeGh(_conflict_routes(False))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	first = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert first["reason"] == "maintenance_pr_open" and _writes(fake) == []
+	observation = first[pa.MAINTENANCE_CONFLICT_KEY]
+	# Ten minutes later: still waiting, the first observation is kept.
+	fake = FakeGh(_conflict_routes(False, prior=observation))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	early = pa.run_gate("o/r", _workdir(tmp_path / "2"), 24, NOW + dt.timedelta(minutes=10))
+	assert (early["reason"], early["save_marker"]) == ("maintenance_pr_open", False) and _writes(fake) == []
+	assert pa.MAINTENANCE_CONFLICT_KEY not in early
+	# A new head commit starts the wait again.
+	fake = FakeGh(_conflict_routes(False, prior=dict(observation, head_sha="f" * 40)))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	moved = pa.run_gate("o/r", _workdir(tmp_path / "3"), 24, NOW + dt.timedelta(minutes=20))
+	assert moved["reason"] == "maintenance_pr_open" and _writes(fake) == []
+	assert moved[pa.MAINTENANCE_CONFLICT_KEY]["first_seen_at"] == pa._iso(NOW + dt.timedelta(minutes=20))
+	# Seen again 15 minutes after the first: closed, the audit runs.
+	fake = FakeGh(_conflict_routes(False, prior=observation))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "4"), 24, NOW + dt.timedelta(minutes=15))
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert out[pa.MAINTENANCE_CONFLICT_KEY] is None and out["stale_pr"] == ""
+	writes = _writes(fake)
+	assert writes[0] == ("PATCH", "repos/o/r/pulls/9", {"state": "closed"})
+	assert writes[1][:2] == ("POST", "repos/o/r/issues/9/comments") and "not mergeable since 2026-11-25T12:00:00Z" in writes[1][2]["body"]
+	assert len(writes) == 2  # the branch is not deleted
+	data = pa.next_state({"gate": dict(out, prior_state={pa.MAINTENANCE_CONFLICT_KEY: observation})}, NOW)
+	assert pa.MAINTENANCE_CONFLICT_KEY not in data
+
+
+def test_gate_close_failure_closes_nothing_and_comment_failure_goes_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	routes = _conflict_routes(False, prior=_observed(20))
+	routes["PATCH repos/o/r/pulls/9"] = pa.ReadError("boom")
+	monkeypatch.setattr(pa, "gh_api", FakeGh(routes))
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "read_failed", False)
+	routes = _conflict_routes(False, prior=_observed(20))
+	routes["POST repos/o/r/issues/9/comments"] = pa.ReadError("boom")
+	monkeypatch.setattr(pa, "gh_api", FakeGh(routes))
+	assert pa.run_gate("o/r", _workdir(tmp_path / "2"), 24, NOW)["proceed"] is True
+
+
+def test_gate_never_closes_conflicting_pr_with_foreign_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	for commits in (
+		[_bot_commit(), _bot_commit(author="alice")],
+		[_bot_commit(committer="alice")],
+		[_bot_commit(subject="fix: tweak the plan by hand")],
+		[{"author": None, "committer": {"login": "github-actions[bot]"}, "commit": {"message": pa.MAINTENANCE_COMMIT_SUBJECTS["archive"]}}],
+	):
+		fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=commits))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / str(len(list(tmp_path.iterdir())))), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", True), commits
+		assert _writes(fake) == []
+	# A PR some other account opened is never closed and never inspected.
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), author="alice"))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "other"), 24, NOW)
+	assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == []
+	assert "repos/o/r/pulls/9" not in [p for _m, p, _b in fake.calls]
+
+
+def test_gate_never_closes_conflicting_pr_with_person_review_comment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	comments = [{"user": {"login": "some-bot[bot]", "type": "Bot"}}, {"user": {"login": "alice", "type": "User"}}]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), comments=comments))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", True)
+	assert _writes(fake) == []
+
+
+def test_gate_mergeable_null_is_no_observation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	for prior in (None, _observed(20)):
+		fake = FakeGh(_conflict_routes(None, prior=prior))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / str(len(list(tmp_path.iterdir())))), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", False)
+		assert pa.MAINTENANCE_CONFLICT_KEY not in out and _writes(fake) == []
+		assert not [p for _m, p, _b in fake.calls if "/commits" in p]
+	# mergeable=true clears a recorded observation and waits for the merge.
+	fake = FakeGh(_conflict_routes(True, prior=_observed(20)))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "true"), 24, NOW)
+	assert (out["reason"], out["save_marker"], out[pa.MAINTENANCE_CONFLICT_KEY]) == ("maintenance_pr_open", True, None)
+	# A failed read closes nothing.
+	routes = _conflict_routes(False, prior=_observed(20))
+	routes["GET repos/o/r/pulls/9"] = pa.ReadError("boom")
+	fake = FakeGh(routes)
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "fail"), 24, NOW)
+	assert (out["reason"], out["save_marker"]) == ("read_failed", False) and _writes(fake) == []
+
+
+def test_next_state_sets_and_clears_maintenance_conflict() -> None:
+	observation = _observed(0)
+	key = pa.MAINTENANCE_CONFLICT_KEY
+	assert pa.next_state({"gate": {key: observation, "prior_state": {}}}, NOW)[key] == observation
+	assert key not in pa.next_state({"gate": {key: None, "prior_state": {key: observation}}}, NOW)
+	assert pa.next_state({"gate": {"prior_state": {key: observation}}}, NOW)[key] == observation
+
+
+def _autofix_commit(subject: str | None = None, author_email: str = "claude-bot@users.noreply.invalid", committer_email: str = "codex-bot@users.noreply.invalid") -> dict[str, Any]:
+	# How GitHub lists a review autofix commit: its .invalid emails link it to
+	# no account, so the author and committer objects are null.
+	return {
+		"author": None,
+		"committer": None,
+		"commit": {"message": subject or pa.PIPELINE_FIX_COMMIT_SUBJECT, "author": {"email": author_email}, "committer": {"email": committer_email}},
+	}
+
+
+def test_gate_closes_conflicting_pr_with_pipeline_review_fix_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	commits = [_bot_commit(), _autofix_commit(), _autofix_commit(subject=pa.PIPELINE_RESOLVE_COMMIT_SUBJECT)]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=commits))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert ("PATCH", "repos/o/r/pulls/9", {"state": "closed"}) in _writes(fake)
+	# The audit input no longer lists the closed PR as open.
+	assert [p["number"] for p in out["open_prs"]] == []
+	for index, foreign in enumerate((
+		# A person's manual fix from the operator-step commands.
+		_bot_commit(subject="Apply the review fix to docs/plans/a.md (PR #9)", author=PIPELINE_LOGIN, committer=PIPELINE_LOGIN),
+		# The autofix subject from a linked account is not an autofix commit.
+		_bot_commit(subject=pa.PIPELINE_FIX_COMMIT_SUBJECT),
+		# An unlinked commit with another email or another subject.
+		_autofix_commit(author_email="alice@example.com"),
+		_autofix_commit(subject="[ai-autofix] apply PR fixes and more"),
+		_autofix_commit(subject=pa.PIPELINE_RESOLVE_COMMIT_SUBJECT, author_email="alice@example.com"),
+	)):
+		fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), foreign]))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / f"foreign{index}"), 24, NOW)
+		assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == [], foreign
+
+
+def test_gate_pipeline_login_review_comment_counts_as_a_person(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# The pipeline login can be a person's account: its own review comment blocks the close.
+	comments = [{"user": {"login": PIPELINE_LOGIN, "type": "User"}, "body": "Please keep this plan."}]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), comments=comments))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == []
+	# A pipeline thread-resolution reply does not.
+	comments = [{"user": {"login": PIPELINE_LOGIN, "type": "User"}, "body": f"{pa.PIPELINE_REVIEW_REPLY_MARKER}PRRT_x -->\nAI autofix did not apply this suggestion"}]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), comments=comments))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.run_gate("o/r", _workdir(tmp_path / "2"), 24, NOW)["proceed"] is True
+
+
+def test_gate_drops_conflict_record_when_no_maintenance_pr_is_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setattr(pa, "gh_api", FakeGh(_gate_routes(status=_status_with({pa.MAINTENANCE_CONFLICT_KEY: _observed(20)}))))
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert out["proceed"] is True and out[pa.MAINTENANCE_CONFLICT_KEY] is None
+	assert pa.MAINTENANCE_CONFLICT_KEY not in pa.next_state({"gate": out}, NOW)
+
+
+def _update_branch_commit(author: str = PIPELINE_LOGIN, committer: str = "web-flow", subject: str = "Merge branch 'main' into ai/plan-autopilot-20261125-abcdef0", parents: int = 2, verified: bool = True) -> dict[str, Any]:
+	# How GitHub lists the merge commit PUT pulls/{n}/update-branch writes.
+	return {
+		"author": {"login": author},
+		"committer": {"login": committer},
+		"parents": [{"sha": str(i) * 40} for i in range(parents)],
+		"commit": {"message": subject, "verification": {"verified": verified}},
+	}
+
+
+def test_gate_closes_conflicting_pr_with_pipeline_update_branch_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12704: the review pipeline's base sync merges main into the PR.
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), _update_branch_commit()]))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert ("PATCH", "repos/o/r/pulls/9", {"state": "closed"}) in _writes(fake)
+	for index, foreign in enumerate((
+		# A person's "Update branch" click.
+		_update_branch_commit(author="alice"),
+		# Not committed by GitHub.
+		_update_branch_commit(committer=PIPELINE_LOGIN),
+		# Another subject, another base, or a non-merge commit.
+		_update_branch_commit(subject="Merge branch 'dev' into ai/plan-autopilot-20261125-abcdef0"),
+		_update_branch_commit(subject="Merge branch 'main' into ai/plan-autopilot-20261125-abcdef0 and more"),
+		_update_branch_commit(parents=1),
+		# An unverified signature.
+		_update_branch_commit(verified=False),
+	)):
+		fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), foreign]))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / f"foreign{index}"), 24, NOW)
+		assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == [], foreign
+
+
+def test_gate_does_not_close_when_pr_changes_during_conflict_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12704: the PR is read again right before the close; a push or a
+	# review comment that landed after the listings closes nothing.
+	for index, changed in enumerate(({"head": {"sha": "f" * 40}}, {"state": "closed"}, {"review_comments": 1})):
+		reads: list[int] = []
+
+		def detail(_path: str, _body: Any, changed: dict[str, Any] = changed, reads: list[int] = reads) -> dict[str, Any]:
+			reads.append(1)
+			base = {"number": 9, "mergeable": False, "head": {"sha": PR_HEAD}, "state": "open", "review_comments": 0}
+			return dict(base, **changed) if len(reads) > 1 else base
+
+		routes = _conflict_routes(False, prior=_observed(20))
+		routes["GET repos/o/r/pulls/9"] = detail
+		fake = FakeGh(routes)
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / f"changed{index}"), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", False), changed
+		assert _writes(fake) == [] and len(reads) == 2

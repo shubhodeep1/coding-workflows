@@ -125,8 +125,8 @@ def _sources(tmp_path: Path, reports: dict[str, str], processed: set[str] | None
 	return out
 
 
-def _file(transport, sources, digest=None, cap=10, logs=None, max_open=0, today_name=""):
-	return act.file_issues(transport, sources, digest if digest is not None else {"audit_fix_listing_ok": True, "audit_fix_markers": {}}, host=HOST, login=LOGIN, run_url=RUN_URL, cap=cap, log=(logs.append if logs is not None else (lambda line: None)), max_open=max_open, today_name=today_name)
+def _file(transport, sources, digest=None, cap=10, logs=None, max_open=0, today_name="", max_report_age_days=0):
+	return act.file_issues(transport, sources, digest if digest is not None else {"audit_fix_listing_ok": True, "audit_fix_markers": {}}, host=HOST, login=LOGIN, run_url=RUN_URL, cap=cap, log=(logs.append if logs is not None else (lambda line: None)), max_open=max_open, today_name=today_name, max_report_age_days=max_report_age_days)
 
 
 # --- parsing -------------------------------------------------------------------------
@@ -181,7 +181,7 @@ def test_twelve_plans_file_ten_then_two_newest_report_first(tmp_path: Path) -> N
 	assert state["filed_reports"] == ["issue-pr-audit-2026-11-30.md"]
 	remaining = [source for source in sources if source["name"] not in state["filed_reports"]]
 	second = _file(transport, remaining, digest={"audit_fix_listing_ok": False})
-	assert second["counts"] == {"filed": 2, "exists": 5, "tracked": 0, "capped": 0, "failed": 0, "delivered": 0}
+	assert second["counts"] == {"filed": 2, "exists": 5, "tracked": 0, "capped": 0, "failed": 0, "delivered": 0, "expired": 0}
 	assert second["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
 	third = _file(transport, sources, digest={"audit_fix_listing_ok": False})
 	assert third["counts"]["filed"] == 0 and third["counts"]["exists"] == 12
@@ -202,6 +202,61 @@ def test_tracking_url_and_processed_report_count_as_tracked(tmp_path: Path) -> N
 	assert set(result["complete_reports"]) == {"issue-pr-audit-2026-11-29.md", "issue-pr-audit-2026-11-30.md"}
 	assert any("op=file_issue report=issue-pr-audit-2026-11-30.md aud=AUD-001" in line and "outcome=tracked" in line for line in logs)
 	assert all("tracked plan" not in line and "new plan" not in line for line in logs)
+
+
+def test_tracking_field_starting_with_none_files_the_plan(tmp_path: Path) -> None:
+	"""#12669: `none. <url> (closed)`, a bare `None`, and a bulleted, backticked or emphasised `none` name no tracker."""
+	closed = f"https://github.com/{HOST}/issues/12467 (closed)"
+	text = _report(["closed tracker plan", "bare none plan", "bulleted none plan", "backticked none plan", "emphasised none plan"], tracking={
+		1: f"none. {closed} covered only part of it",
+		2: "None",
+		3: f"\n  - none. {closed}",
+		4: f"`none`. {closed}",
+		5: f"**none**. {closed}",
+	})
+	plans = act.parse_plans(text)
+	assert plans[2]["fields"]["existing tracking"].startswith("- none.")
+	assert [act.plan_tracking_url(plan) for plan in plans] == ["", "", "", "", ""]
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-30.md": text})
+	transport = FakeTransport()
+	result = _file(transport, sources)
+	assert result["counts"]["filed"] == 5 and result["counts"]["tracked"] == 0
+	assert [payload["title"] for payload in transport.created] == [
+		"Audit fix: closed tracker plan", "Audit fix: bare none plan", "Audit fix: bulleted none plan",
+		"Audit fix: backticked none plan", "Audit fix: emphasised none plan",
+	]
+	assert result["complete_reports"] == ["issue-pr-audit-2026-11-30.md"]
+
+
+def test_tracking_url_also_in_evidence_files_the_plan(tmp_path: Path) -> None:
+	"""#12669: the evidence item is not its own tracker, in any case or as /pull/; a later real tracker still counts."""
+	evidence = f"https://github.com/{HOST}/issues/12281 is blocked"
+	text = _report(["upper case self", "pull self", "self then tracker"], tracking={
+		1: f"https://github.com/{HOST.upper()}/issues/12281 covers only scoping the gate",
+		2: f"https://github.com/{HOST}/pull/12281",
+		3: f"https://github.com/{HOST}/issues/12281 (blocked item), fixed by https://github.com/{HOST}/pull/77 (open)",
+	}, evidence=evidence)
+	plans = act.parse_plans(text)
+	assert [act.plan_tracking_url(plan) for plan in plans] == ["", "", f"https://github.com/{HOST}/pull/77"]
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-30.md": text})
+	transport = FakeTransport()
+	result = _file(transport, sources)
+	rows = result["issues"]
+	assert rows["issue-pr-audit-2026-11-30.md|AUD-001"]["outcome"] == "filed"
+	assert rows["issue-pr-audit-2026-11-30.md|AUD-002"]["outcome"] == "filed"
+	for key in ("issue-pr-audit-2026-11-30.md|AUD-001", "issue-pr-audit-2026-11-30.md|AUD-002"):
+		assert rows[key]["url"].startswith(f"https://github.com/{HOST}/issues/1")
+		assert not rows[key]["url"].endswith("/12281")
+	assert rows["issue-pr-audit-2026-11-30.md|AUD-003"] == {"number": None, "url": f"https://github.com/{HOST}/pull/77", "fp": act.plan_fp(plans[2]), "outcome": "tracked"}
+	assert result["counts"]["filed"] == 2 and result["counts"]["tracked"] == 1
+
+
+def test_prompts_say_a_tracking_url_stops_filing() -> None:
+	"""#12669: the audit model is told that a URL under Existing tracking stops filing."""
+	for rel in ("prompts/_templates/mode-issue-pr-audit.txt", "prompts/mode-issue-pr-audit.txt"):
+		text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+		assert "a URL there stops the plan from being filed" in text, rel
+		assert "Otherwise write `none`" in text, rel
 
 
 def test_all_tracked_makes_no_api_call(tmp_path: Path) -> None:
@@ -493,9 +548,9 @@ def _cli_setup(tmp_path: Path) -> tuple[Path, Path]:
 	return checkout, work
 
 
-def _cli(env: dict[str, str], checkout: Path, work: Path) -> subprocess.CompletedProcess:
+def _cli(env: dict[str, str], checkout: Path, work: Path, today_report: str = "") -> subprocess.CompletedProcess:
 	return subprocess.run(
-		[sys.executable, "-B", str(ACT_SCRIPT), "file-issues", "--workdir", str(work), "--checkout", str(checkout), "--host", HOST, "--run-url", RUN_URL, "--today-report", ""],
+		[sys.executable, "-B", str(ACT_SCRIPT), "file-issues", "--workdir", str(work), "--checkout", str(checkout), "--host", HOST, "--run-url", RUN_URL, "--today-report", today_report],
 		env=env, capture_output=True, text=True, timeout=120,
 	)
 
@@ -841,7 +896,7 @@ def test_older_plan_with_merged_referencing_pr_is_delivered(tmp_path: Path) -> N
 	assert any("op=file_issue report=issue-pr-audit-2026-11-29.md aud=AUD-001" in line and line.endswith("outcome=delivered pr=90") for line in logs)
 	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=1 queries=1 outcome=ok" in logs
 	assert result["counts"]["delivered"] == 1
-	assert logs[-1].endswith("failed=0 delivered=1")
+	assert logs[-1].endswith("failed=0 delivered=1 expired=0")
 	assert result["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
 	assert "e77: issueOrPullRequest(number: 77)" in transport.graphql_queries[0]
 	assert 'repository(owner: "owner", name: "host")' in transport.graphql_queries[0]
@@ -1018,3 +1073,106 @@ def test_delivered_check_stops_splitting_after_the_deadline(monkeypatch: pytest.
 	assert act.fetch_delivered(transport, HOST, list(range(1, 51)), log=logs.append) is None
 	assert len(transport.graphql_queries) == 1
 	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=50 queries=1 outcome=failed" in logs
+
+
+# --- #12799: plans of old reports expire instead of being filed ------------------------
+
+
+AGE_TODAY = "analysis/issue-pr-audit-2026-12-31.md"
+
+
+def test_plan_from_report_older_than_limit_is_expired(tmp_path: Path) -> None:
+	# #12677: report 2026-12-18, run 2026-12-31 (13 days).
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-12-18.md": _windowed_report(["Stale plan"], EVIDENCE_77, "2026-12-18T06:00:00Z")})
+	transport = FakeTransport()
+	logs: list[str] = []
+	result = _file(transport, sources, logs=logs, today_name=AGE_TODAY, max_report_age_days=7)
+	entry = result["issues"]["issue-pr-audit-2026-12-18.md|AUD-001"]
+	assert entry["outcome"] == "expired" and entry["number"] is None and entry["url"] == ""
+	assert transport.created == [] and transport.calls == [] and transport.graphql_queries == []
+	assert result["complete_reports"] == ["issue-pr-audit-2026-12-18.md"]
+	assert result["counts"]["expired"] == 1 and result["counts"]["filed"] == 0
+	assert any("op=file_issue report=issue-pr-audit-2026-12-18.md aud=AUD-001" in line and line.endswith("outcome=expired") for line in logs)
+	assert logs[-1].endswith("failed=0 delivered=0 expired=1")
+
+
+def test_report_age_boundary_and_recent_plan_is_filed(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {
+		"issue-pr-audit-2026-12-28.md": _report(["Three days"]),
+		"issue-pr-audit-2026-12-24.md": _report(["Seven days"]),
+		"issue-pr-audit-2026-12-23.md": _report(["Eight days"]),
+	})
+	transport = FakeTransport()
+	result = _file(transport, sources, today_name=AGE_TODAY, max_report_age_days=7)
+	outcomes = {key: value["outcome"] for key, value in result["issues"].items()}
+	assert outcomes == {
+		"issue-pr-audit-2026-12-28.md|AUD-001": "filed",
+		"issue-pr-audit-2026-12-24.md|AUD-001": "filed",
+		"issue-pr-audit-2026-12-23.md|AUD-001": "expired",
+	}
+	assert [payload["title"] for payload in transport.created] == ["Audit fix: Three days", "Audit fix: Seven days"]
+
+
+def test_report_age_limit_zero_files_old_plan(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-12-18.md": _report(["Stale plan"])})
+	transport = FakeTransport()
+	result = _file(transport, sources, today_name=AGE_TODAY, max_report_age_days=0)
+	assert result["issues"]["issue-pr-audit-2026-12-18.md|AUD-001"]["outcome"] == "filed"
+	assert len(transport.created) == 1
+
+
+def test_report_age_check_off_without_a_run_report_name(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-18.md": _report(["Old plan"])})
+	for today_name in ("", "analysis/not-a-report.md"):
+		transport = FakeTransport()
+		result = _file(transport, sources, today_name=today_name, max_report_age_days=7)
+		assert result["issues"]["issue-pr-audit-2026-11-18.md|AUD-001"]["outcome"] == "filed", today_name
+	assert act._report_age_cutoff("", 7) == ""
+	assert act._report_age_cutoff(AGE_TODAY, 0) == ""
+	assert act._report_age_cutoff(AGE_TODAY, 7) == "2026-12-24"
+
+
+def test_expired_plan_leaves_room_for_a_fresh_plan(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {
+		"issue-pr-audit-2026-12-30.md": _report(["Fresh plan"]),
+		"issue-pr-audit-2026-12-01.md": _report(["Old plan"]),
+	})
+	transport = FakeTransport()
+	result = _file(transport, sources, cap=1, today_name=AGE_TODAY, max_report_age_days=7)
+	assert result["issues"]["issue-pr-audit-2026-12-30.md|AUD-001"]["outcome"] == "filed"
+	assert result["issues"]["issue-pr-audit-2026-12-01.md|AUD-001"]["outcome"] == "expired"
+	assert result["counts"]["capped"] == 0
+	assert set(result["complete_reports"]) == {"issue-pr-audit-2026-12-30.md", "issue-pr-audit-2026-12-01.md"}
+
+
+def test_old_plan_with_a_marker_stays_exists(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-12-01.md": _report(["Already filed"])})
+	markers = {act.plan_fp({"title": "Already filed"}): {"number": 5, "url": "u5"}}
+	result = _file(FakeTransport(), sources, digest={"audit_fix_listing_ok": True, "audit_fix_markers": markers}, today_name=AGE_TODAY, max_report_age_days=7)
+	entry = result["issues"]["issue-pr-audit-2026-12-01.md|AUD-001"]
+	assert entry["outcome"] == "exists" and entry["number"] == 5
+
+
+def test_max_report_age_env_range() -> None:
+	name = "ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS"
+	assert act.MAX_REPORT_AGE_DAYS_DEFAULT == 7
+	assert ipa._env_int({}, name, act.MAX_REPORT_AGE_DAYS_DEFAULT, 0, act.MAX_REPORT_AGE_DAYS_HIGH) == 7
+	for raw, expected in (("", 7), ("abc", 7), ("-1", 7), ("366", 7), ("0", 0), ("30", 30), ("365", 365)):
+		assert ipa._env_int({name: raw}, name, act.MAX_REPORT_AGE_DAYS_DEFAULT, 0, act.MAX_REPORT_AGE_DAYS_HIGH) == expected, raw
+
+
+def test_cli_report_age_default_expires_old_plans(tmp_path: Path) -> None:
+	checkout, work = _cli_setup(tmp_path)
+	env = _fake_env(tmp_path)
+	proc = _cli(env, checkout, work, today_report="analysis/issue-pr-audit-2026-12-12.md")
+	assert proc.returncode == 0, proc.stderr
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=0 exists=0 tracked=0 capped=0 failed=0 delivered=0 expired=12" in proc.stdout, proc.stdout
+	result = json.loads((work / "act-issues.json").read_text(encoding="utf-8"))
+	assert all(entry["outcome"] == "expired" for entry in result["issues"].values())
+	assert set(result["complete_reports"]) == {"issue-pr-audit-2026-11-29.md", "issue-pr-audit-2026-11-30.md"}
+	assert not any(call[:3] == ["api", "-X", "POST"] for call in _calls(tmp_path))
+	# An invalid value falls back to the 7-day default; 0 turns the check off.
+	proc = _cli(_fake_env(tmp_path, ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS="abc"), checkout, work, today_report="analysis/issue-pr-audit-2026-12-12.md")
+	assert "expired=12" in proc.stdout
+	proc = _cli(_fake_env(tmp_path, ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS="0", ISSUE_PR_AUDIT_ACT_MAX_OPEN="0"), checkout, work, today_report="analysis/issue-pr-audit-2026-12-12.md")
+	assert "filed=10 " in proc.stdout and "expired=0" in proc.stdout

@@ -55,6 +55,10 @@ GitHub API budget (CLAUDE.md §14 / §15), per run
   of the host (at most ``EARLIER_REPORT_LIST_PAGES`` = 3 pages), then 1 files
   listing and 1 contents read per matching PR, at most
   ``EARLIER_REPORT_MAX_PRS`` = 3 PRs tried, so up to 9 calls.
+* Plan autopilot switch (#12684): 1 ``GET repos/{r}/actions/variables/PLAN_AUTOPILOT_ENABLED``
+  per act-scope repository whose status issue's ``last_audit_at`` is over 48
+  hours old with no tracking issue updated within 24 hours (404 = unset);
+  none otherwise. Counted like every other REST call.
 * Retries: every API attempt, retries included, is counted.
 
 State: per-repository ``cursor`` and ``last_run``, plus ``recent_titles``
@@ -81,7 +85,8 @@ the listings here are arrays, so this module carries its own small wrapper.
 Log lines (stable prefixes): ``ISSUE_PR_AUDIT_REPOS``, ``ISSUE_PR_AUDIT_CURSOR``,
 ``ISSUE_PR_AUDIT_API``, ``ISSUE_PR_AUDIT_REPO``, ``ISSUE_PR_AUDIT_PURGE``,
 ``ISSUE_PR_AUDIT_ACTIONS`` (#10515, counts only), ``ISSUE_PR_AUDIT_PRIVATE``
-(#10730, counts only; the two private subcommands make no GitHub API call).
+(#10730, counts only; the two private subcommands make no GitHub API call),
+``ISSUE_PR_AUDIT_AUTOPILOT`` (#12684, outcome tokens and counts only).
 
 Audit fix issues (#10602): ``collect`` also lists ``ai:audit-fix`` issues of
 the host (``state=all``, at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 10 pages, 1
@@ -139,6 +144,26 @@ WIP_CAP_QUEUED_LATCH = "queued:wip_cap"
 # A WIP-cap queue entry older than ISSUE_PR_AUDIT_QUEUED_MAX_HOURS: blocked.
 WIP_CAP_STALLED_LATCH = "stalled_queue:wip_cap"
 NEVER_BLOCKED_LABEL = "ai:waiting-on-dependency"
+# #12684: a plan autopilot that stopped auditing. Its status issue is a tracker
+# (below) and its job is skipped, not failed, while a project is open, so
+# nothing else reports the silence. collect flags the status issue (written by
+# the pipeline login) when its ai:plan-autopilot-state:v1 last_audit_at is
+# more than AUTOPILOT_SILENT_HOURS old, no ai:orchestrator-tracking issue was updated
+# within AUTOPILOT_PROJECT_ACTIVE_HOURS and PLAN_AUTOPILOT_ENABLED is on (or
+# unreadable); blocked_latch then latches it before the tracker exclusion.
+# Constants, not settings (the issue asks for no new setting).
+AUTOPILOT_STATUS_LABEL = "ai:plan-autopilot"
+AUTOPILOT_TRACKING_LABEL = "ai:orchestrator-tracking"
+AUTOPILOT_SILENT_LATCH = "autopilot_silent"
+AUTOPILOT_SILENT_HOURS = 48
+AUTOPILOT_PROJECT_ACTIVE_HOURS = 24
+AUTOPILOT_SWITCH_VARIABLE = "PLAN_AUTOPILOT_ENABLED"
+# A local variable in scripts/plan_autopilot.py (run_apply), so it cannot be
+# imported; a test keeps the copy in sync.
+AUTOPILOT_MAINTENANCE_PR_TITLE = "Plan autopilot: refresh, archive and sweep plans"
+AUTOPILOT_HOLDERS_MAX = 5
+# Outcomes counted under Coverage only (status not readable): never blocked.
+AUTOPILOT_UNREADABLE_OUTCOMES = ("no_status_issue", "marker_unreadable", "parser_unavailable")
 # Pipeline-owned parking labels (#10454): an open item that carries one of these
 # is a tracker, never a blocked item. ISSUE_PR_AUDIT_TRACKER_LABELS replaces the
 # list; "none" turns the exclusion off. ai:plan-autopilot (#12369) is the status
@@ -185,6 +210,9 @@ UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 #   ci-budget-watch              scripts/ci_budget_watch.py
 #   security-audit               scripts/security_audit.sh and the review
 #                                security pass advisories (same marker)
+#   issue-pr-audit-fix           scripts/issue_pr_audit_act.py (first line,
+#                                build_issue); fields copy AUDIT_FIX_MARKER_RE
+#                                (AUD-002, #12800)
 # Body text is untrusted, so creating_automation() honours these only for a
 # trusted author (is_trusted_author). normalize_item matches them against the
 # uncut body and keeps the first match in ``body_marker_automation``, because the
@@ -196,6 +224,7 @@ AUTOMATION_BODY_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
 	("check-triage", re.compile(r"^<!-- check-failure-triage:fp=[0-9a-f]{64} -->[ \t]*\r?$", re.MULTILINE)),
 	("ci-budget-watch", re.compile(r"^<!-- ai:ci-budget:v1 kind=[^\r\n<>]{1,500} -->[ \t]*\r?$", re.MULTILINE)),
 	("security-audit", re.compile(r"^<!-- ai:security-finding:[A-Za-z0-9][A-Za-z0-9._:-]{0,119} -->[ \t]*\r?$", re.MULTILINE)),
+	("issue-pr-audit-fix", re.compile(r"^<!-- ai:audit-fix:v1 fp=[0-9a-f]{12} report=[0-9]{4}-[0-9]{2}-[0-9]{2} aud=AUD-[0-9]{3} -->[ \t]*\r?$", re.MULTILINE)),
 )
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 # AUD-005 (#12468): the ai/plan-autopilot-<YYYYMMDD>-<sha7>[-2|-3] part copies
@@ -238,6 +267,17 @@ FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
 # footer line (optional bold/italic markers and the warning sign before it) so
 # prose or a ">" quote that only mentions the phrase does not count.
 AUDIT_REISSUE_FROM_RE = re.compile(r"^[ \t]*(?:[*_]{1,2})?(?:\u26a0\ufe0f?[ \t]*)?Re-issued from\s+#([1-9][0-9]{0,9})\b", re.MULTILINE)
+# AUD-006 (#12675): an issue and the PR that implements it share a title. A PR
+# body line "Refs|Closes|Fixes|Resolves #<n>" links issue <n>; only a bare "#<n>"
+# counts (whitespace must come right before "#", so "owner/repo#<n>" does not
+# match), and the trailing \b keeps "#12" from matching inside "#123".
+AUDIT_PR_ISSUE_LINK_RE = re.compile(r"\b(?:refs|closes|fixes|resolves)[ \t]*:?[ \t]+#([1-9][0-9]{0,9})\b", re.IGNORECASE)
+# AUD-006 (#12675): the implement PR head for issue <n>, matched as the whole ref.
+# Not RELEASE_GATE_PR_HEAD_RE: that also accepts orchestrator/project-<n>, whose
+# number is a tracking issue, not the implemented issue.
+AUDIT_PR_ISSUE_HEAD_RE = re.compile(r"^ai/issue-([1-9][0-9]{0,9})$")
+# Upper bound on the body links kept per PR (AUD-006, #12675).
+AUDIT_PR_ISSUE_LINKS_MAX = 20
 # Eager orchestrator integration PR heads (AUD-004 of issue-pr-audit-2026-12-06, #12102).
 ORCHESTRATOR_INTEGRATION_REF_RE = re.compile(r"^orchestrator/project-[0-9]{1,10}$")
 # Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token
@@ -544,6 +584,64 @@ def item_actionable(item: dict[str, Any], detail: dict[str, Any] | None, pipelin
 	return True
 
 
+# --- plan autopilot marker (#12684) ----------------------------------------------
+
+# Cache for _plan_autopilot_module: {"module": <module or None>} once loaded.
+_PLAN_AUTOPILOT_MODULE_CACHE: dict[str, Any] = {}
+
+
+def _plan_autopilot_module() -> Any:
+	"""``scripts/plan_autopilot.py`` loaded once from this script's directory, or ``None``.
+
+	The issue asks to import the state-marker parser instead of copying it.
+	This script is otherwise staged alone (see the copied markers above), so
+	the import is lazy and fails open: a missing file, an exception while
+	loading or a missing name returns ``None`` and the repository is counted
+	as ``parser_unavailable`` (never blocked). plan_autopilot.py imports only
+	the standard library at module level.
+	"""
+	if "module" in _PLAN_AUTOPILOT_MODULE_CACHE:
+		return _PLAN_AUTOPILOT_MODULE_CACHE["module"]
+	module: Any = None
+	try:
+		import importlib.util
+
+		path = Path(__file__).with_name("plan_autopilot.py")
+		if path.is_file():
+			spec = importlib.util.spec_from_file_location("plan_autopilot_for_issue_pr_audit", path)
+			if spec is not None and spec.loader is not None:
+				loaded = importlib.util.module_from_spec(spec)
+				spec.loader.exec_module(loaded)
+				if all(hasattr(loaded, name) for name in ("parse_state_marker", "STATE_MARKER_PREFIX", "MAINTENANCE_BRANCH_RE")):
+					module = loaded
+	except Exception:  # noqa: BLE001 - fail open: the audit must not depend on this module loading
+		module = None
+	_PLAN_AUTOPILOT_MODULE_CACHE["module"] = module
+	return module
+
+
+def _autopilot_marker_fields(body: str) -> tuple[str, str]:
+	"""``(autopilot_marker, autopilot_last_audit_at)`` of a status issue body.
+
+	``autopilot_marker`` is ``ok``, ``missing`` (no state marker),
+	``unreadable`` (marker present, but no JSON object or no parseable
+	``last_audit_at``) or ``parser_unavailable``.
+	"""
+	module = _plan_autopilot_module()
+	if module is None:
+		return "parser_unavailable", ""
+	try:
+		if str(module.STATE_MARKER_PREFIX) not in (body or ""):
+			return "missing", ""
+		data = module.parse_state_marker(body or "")
+	except Exception:  # noqa: BLE001 - an imported parser error is an unreadable marker
+		return "unreadable", ""
+	last = parse_time(data.get("last_audit_at")) if isinstance(data, dict) else None
+	if last is None:
+		return "unreadable", ""
+	return "ok", fmt_time(last)
+
+
 # --- transport -----------------------------------------------------------------
 
 
@@ -687,7 +785,7 @@ def normalize_item(repo: str, row: dict[str, Any]) -> dict[str, Any] | None:
 	labels = [label.get("name") for label in row.get("labels") or [] if isinstance(label, dict) and isinstance(label.get("name"), str)]
 	head = row.get("head") if isinstance(row.get("head"), dict) else {}
 	body = row.get("body") if isinstance(row.get("body"), str) else ""
-	return {
+	item = {
 		"repo": repo,
 		"number": number,
 		"url": row.get("html_url") if isinstance(row.get("html_url"), str) else f"https://github.com/{repo}/{'pull' if is_pr else 'issues'}/{number}",
@@ -714,7 +812,28 @@ def normalize_item(repo: str, row: dict[str, Any]) -> dict[str, Any] | None:
 		# cut of a long implement PR body, so it is parsed from the uncut body;
 		# honoured only by _acceptance_unmet_exempt.
 		"prepush_caused_failures": _caused_failure_count(body),
+		# AUD-006 (#12675): issue numbers a PR body links (Refs/Closes/Fixes/Resolves
+		# #<n>), parsed from the uncut body because the link line of a long implement
+		# PR body can sit past the BODY_MAX * 2 cut; [] for issues. Honoured only
+		# by _own_pr_issue_numbers (trusted author, not a redacted repository).
+		"pr_issue_links": _pr_issue_links(body) if is_pr else [],
 	}
+	if not is_pr and AUTOPILOT_STATUS_LABEL in item["labels"]:
+		# #12684: the state marker is the body's last line, after a table of up
+		# to 200 rows, so it is parsed from the uncut body. Honoured only by
+		# evaluate_autopilot, on an issue written by the pipeline login.
+		item["autopilot_marker"], item["autopilot_last_audit_at"] = _autopilot_marker_fields(body)
+	return item
+
+
+def _pr_issue_links(body: str) -> list[int]:
+	"""The first ``AUDIT_PR_ISSUE_LINKS_MAX`` distinct issue numbers linked by ``AUDIT_PR_ISSUE_LINK_RE``, in body order, then sorted (AUD-006, #12675).
+
+	The cap is applied in body order, not numeric order, so a long list of
+	older links cannot push out the (usually newest, largest) implemented issue.
+	"""
+	distinct = dict.fromkeys(int(number) for number in AUDIT_PR_ISSUE_LINK_RE.findall(body or ""))
+	return sorted(list(distinct)[:AUDIT_PR_ISSUE_LINKS_MAX])
 
 
 def _single_plan_decision_plan(body: str) -> str:
@@ -981,8 +1100,10 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 	pipeline login or a TRUSTED_ASSOCIATIONS association), because body text is
 	untrusted. Branch, orchestrator and heal attribution are checked first.
 
-	``body_markers=False`` skips the pipeline producer body markers (#12099), so
-	a redacted item's body cannot shape its public signals or clean category (D7).
+	``body_markers=False`` skips the pipeline producer body markers (#12099) and
+	the ``ai-orchestrator-provenance`` body text (AUD-003 #12807), so a redacted
+	item's body cannot shape its public signals, clean category or automation
+	category (D7).
 	"""
 	head = (detail or {}).get("head_ref") or item.get("head_ref") or ""
 	labels = set(item.get("labels") or [])
@@ -994,7 +1115,7 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 		return f"auto:{match.group(1) if match else 'branch'}"
 	if ORCHESTRATOR_PROJECT_HEAD_RE.fullmatch(head):
 		return "orchestrator"
-	if "ai-orchestrator-provenance" in body or "ai:orchestrator-managed" in labels or "ai:orchestrator-tracking" in labels:
+	if (body_markers and "ai-orchestrator-provenance" in body) or "ai:orchestrator-managed" in labels or "ai:orchestrator-tracking" in labels:
 		return "orchestrator"
 	if "ai:workflow-heal" in labels:
 		heal = re.search(r"source=([a-z0-9_-]{1,40})", body)
@@ -1017,6 +1138,29 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 		if UNBLOCK_FOLLOWUP_FIRST_LINE_RE.match(first_line):
 			return "unblock-judge"
 	return ""
+
+
+# AUD-003 (#12807): the only creating-automation values a redacted (private)
+# item shows in a public report. ``unknown`` is the fail-closed fallback, so no
+# branch slug, heal source, bot login or body-marker name leaves the redaction.
+REDACTED_AUTOMATION_CATEGORIES = ("ai-implement", "orchestrator", "workflow-heal", "auto", "bot", "person", "unknown")
+
+
+def redacted_automation_category(automation: str) -> str:
+	"""Map a ``creating_automation`` value onto REDACTED_AUTOMATION_CATEGORIES (AUD-003 #12807)."""
+	if not isinstance(automation, str):
+		return "unknown"
+	if automation == "":
+		return "person"
+	if automation in ("ai-implement", "orchestrator"):
+		return automation
+	if automation == "workflow-heal" or automation.startswith("workflow-heal:"):
+		return "workflow-heal"
+	if automation.startswith("auto:"):
+		return "auto"
+	if automation.endswith("[bot]"):
+		return "bot"
+	return "unknown"
 
 
 def normalize_title(title: str) -> str:
@@ -1280,6 +1424,38 @@ def _reissue_source_numbers(entry: dict[str, Any], settings: dict[str, Any]) -> 
 	return frozenset(int(number) for number in AUDIT_REISSUE_FROM_RE.findall(str(entry.get("body") or "")))
 
 
+def _own_pr_issue_numbers(entry: dict[str, Any], head: str, settings: dict[str, Any]) -> frozenset[int]:
+	"""Issue numbers a trusted PR implements (AUD-006, #12675).
+
+	State peers (no ``title`` key), issues and untrusted authors return the
+	empty set; the trust check is the one ``_reissue_source_numbers`` uses and
+	it covers the head ref too, because a forked PR can name its branch
+	``ai/issue-<n>``. A head ref of exactly ``ai/issue-<n>`` adds ``<n>``. Body
+	links (``Refs|Closes|Fixes|Resolves #<n>``) add their numbers unless the
+	repository is redacted (D7); the head ref is not body text, so it still
+	counts there.
+	"""
+	if not isinstance(entry, dict) or "title" not in entry:
+		return frozenset()
+	if not entry.get("is_pr"):
+		return frozenset()
+	if not is_trusted_author(entry.get("author", ""), entry.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return frozenset()
+	numbers: set[int] = set()
+	head_match = AUDIT_PR_ISSUE_HEAD_RE.match(head if isinstance(head, str) else "")
+	if head_match:
+		numbers.add(int(head_match.group(1)))
+	# D7: body-derived facts about a redacted (private) item stay out of the public report.
+	if not settings.get("redacted_repo"):
+		if "pr_issue_links" in entry:
+			links = entry.get("pr_issue_links")
+			links = links if isinstance(links, list) else []
+		else:
+			links = _pr_issue_links(str(entry.get("body") or ""))
+		numbers.update(number for number in links if isinstance(number, int) and not isinstance(number, bool))
+	return frozenset(numbers)
+
+
 def _forward_merge_overlap(item: dict[str, Any], peer: dict[str, Any]) -> bool:
 	"""Whether two PRs' open intervals ``[created, merged or closed)`` overlap (AUD-007).
 
@@ -1319,8 +1495,13 @@ def _acceptance_unmet_exempt(item: dict[str, Any], detail: dict[str, Any] | None
 	return isinstance(count, int) and not isinstance(count, bool) and count == 0
 
 
-def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: list[dict[str, Any]], settings: dict[str, Any]) -> list[str]:
-	"""Tier-1 waste signals of one in-window item (see the issue's list)."""
+def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: list[dict[str, Any]], settings: dict[str, Any], *, duplicate_match: dict[str, int] | None = None) -> list[str]:
+	"""Tier-1 waste signals of one in-window item (see the issue's list).
+
+	``duplicate_match`` (AUD-003 #12807), when given, receives ``number``: the
+	listed same-repository peer that matched ``duplicate_title``. State peers
+	(no ``repo``) and peers of another repository record nothing.
+	"""
 	signals: list[str] = []
 	detail = detail or {}
 	events = detail.get("events") or []
@@ -1395,6 +1576,20 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				if same and item_fixed_session and peer.get("is_pr") and normalize_title(peer.get("title", "")) in FIXED_SESSION_TITLE_KEYS \
 					and peer_head and peer_head != item_head:
 					same = False
+				# AUD-006 (#12675): an issue and the PR that implements it share a
+				# title (#11508 and #11509, "Refs #11508"). The link comes from the
+				# PR body as well as an ai/issue-<n> head, because #11509's head was
+				# ai/scheduled-review-jobs-do-runner. Only a trusted PR author's
+				# link counts (_own_pr_issue_numbers), and only for one issue plus
+				# one PR, both listed: a PR missing from the window or open lists is
+				# only a state peer (no body, no head ref) and is never exempted.
+				if same and "title" in peer and bool(item["is_pr"]) != bool(peer.get("is_pr")):
+					if item["is_pr"]:
+						own_pr, own_pr_head, own_issue = item, item_head, peer
+					else:
+						own_pr, own_pr_head, own_issue = peer, peer_head, item
+					if own_issue.get("number") in _own_pr_issue_numbers(own_pr, own_pr_head, settings):
+						same = False
 			# AUD-004 (#11991): trusted stall/no-op re-issues repeat the original's
 			# title on purpose; untrusted bodies never count. Either side naming the
 			# other's number exempts the pair. Coverage limit: normalize_item keeps
@@ -1407,6 +1602,10 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				same = False
 			if same:
 				signals.append("duplicate_title")
+				peer_number = peer.get("number")
+				if duplicate_match is not None and isinstance(peer_number, int) and not isinstance(peer_number, bool) \
+					and isinstance(peer.get("repo"), str) and peer.get("repo") == item.get("repo"):
+					duplicate_match["number"] = peer_number
 				break
 	if any(event.get("type") == "ReopenedEvent" for event in events):
 		signals.append("reopened")
@@ -1592,6 +1791,10 @@ def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.d
 	labels = set(item.get("labels") or [])
 	if NEVER_BLOCKED_LABEL in labels:
 		return ""
+	# #12684: runs before the tracker exclusion, for this one label only. Only
+	# collect (evaluate_autopilot) sets the flag, on the trusted status issue.
+	if item.get("autopilot_silent") is True and AUTOPILOT_STATUS_LABEL in labels:
+		return AUTOPILOT_SILENT_LATCH
 	if is_tracker_item(item, settings):
 		return ""
 	hard = sorted(labels.intersection(HARD_BLOCK_LABELS))
@@ -1669,6 +1872,157 @@ def tail_log(text: str) -> str:
 	return "\n".join(lines)[-LOG_TAIL_MAX_CHARS:]
 
 
+def _autopilot_holders(record: dict[str, Any], details: dict[str, dict[str, Any]], login: str, now: dt.datetime) -> tuple[list[dict[str, Any]], bool]:
+	"""``(holders, project_running)`` from the open snapshot (#12684); no API call.
+
+	Holders: open ``ai:orchestrator-tracking`` issues (any author: the label
+	needs write access) and open maintenance PRs written by the pipeline login.
+	Only numbers and ``updated_at`` are kept, never titles.
+	"""
+	module = _plan_autopilot_module()
+	branch_re = getattr(module, "MAINTENANCE_BRANCH_RE", None) if module is not None else None
+	holders: list[dict[str, Any]] = []
+	running = False
+	for item in record.get("open") or []:
+		if not isinstance(item, dict) or item.get("state") != "open" or not isinstance(item.get("number"), int):
+			continue
+		if not item.get("is_pr") and AUTOPILOT_TRACKING_LABEL in (item.get("labels") or []):
+			updated = parse_time(item.get("updated_at"))
+			if updated is not None and (now - updated) < dt.timedelta(hours=AUTOPILOT_PROJECT_ACTIVE_HOURS):
+				running = True
+			holders.append({"kind": "tracking", "number": item["number"], "updated_at": item.get("updated_at") or ""})
+			continue
+		if item.get("is_pr") and login and str(item.get("author") or "").lower() == login:
+			detail = details.get(item_key(str(item.get("repo") or ""), item["number"])) or {}
+			head = str(detail.get("head_ref") or item.get("head_ref") or "")
+			branch_match = bool(head) and branch_re is not None and bool(branch_re.fullmatch(head))
+			if branch_match or item.get("title") == AUTOPILOT_MAINTENANCE_PR_TITLE:
+				holders.append({"kind": "maintenance_pr", "number": item["number"], "updated_at": item.get("updated_at") or ""})
+	holders.sort(key=lambda holder: (0 if holder["kind"] == "tracking" else 1, holder["number"]))
+	return holders, running
+
+
+def evaluate_autopilot(transport: Any, record: dict[str, Any], details: dict[str, dict[str, Any]], pipeline_login: str, now: dt.datetime, log: Callable[[str], None] = print) -> dict[str, Any]:
+	"""Is this repository's plan autopilot silent? (#12684) -> ``record["autopilot"]``.
+
+	Input: one act-scope repository record with ``status == "ok"`` and its open
+	snapshot. Output: ``{outcome, issue, last_audit_at, age_hours, switch,
+	holders, holders_total, snapshot_truncated}``; ``outcome`` is one of
+	``ok``, ``no_status_issue``, ``marker_unreadable``, ``parser_unavailable``,
+	``project_running``, ``switched_off``, ``variable_missing`` or ``silent``.
+	On ``silent`` the status issue's dict in ``record["open"]`` gets
+	``autopilot_silent = True`` (blocked_latch reads it). At most one API call,
+	only for a status issue whose last audit is more than AUTOPILOT_SILENT_HOURS old with
+	no tracking issue updated within AUTOPILOT_PROJECT_ACTIVE_HOURS.
+	"""
+	display = record.get("display") or record.get("name") or ""
+	login = str(pipeline_login or "").lower()
+	info: dict[str, Any] = {
+		"outcome": "no_status_issue",
+		"issue": None,
+		"last_audit_at": "",
+		"age_hours": None,
+		"switch": "not_read",
+		"holders": [],
+		"holders_total": 0,
+		"snapshot_truncated": bool(record.get("open_truncated")),
+	}
+	floor = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+	# An empty pipeline login matches nobody: the marker is trusted only on an
+	# issue the pipeline wrote.
+	status_items = [
+		item for item in record.get("open") or []
+		if isinstance(item, dict) and not item.get("is_pr") and item.get("state") == "open" and isinstance(item.get("number"), int)
+		and AUTOPILOT_STATUS_LABEL in (item.get("labels") or []) and login and str(item.get("author") or "").lower() == login
+	]
+	if status_items:
+		status = max(status_items, key=lambda item: (parse_time(item.get("updated_at")) or floor, item["number"]))
+		info["issue"] = status["number"]
+		marker = status.get("autopilot_marker")
+		last = parse_time(status.get("autopilot_last_audit_at"))
+		if marker == "parser_unavailable":
+			info["outcome"] = "parser_unavailable"
+		elif marker != "ok" or last is None:
+			info["outcome"] = "marker_unreadable"
+		else:
+			info["last_audit_at"] = fmt_time(last)
+			age = now - last
+			info["age_hours"] = max(int(age.total_seconds() // 3600), 0)
+			if age <= dt.timedelta(hours=AUTOPILOT_SILENT_HOURS):
+				# Silent only when more than AUTOPILOT_SILENT_HOURS old; a
+				# timestamp in the future counts as fresh.
+				info["outcome"] = "ok"
+			else:
+				holders, running = _autopilot_holders(record, details, login, now)
+				info["holders_total"] = len(holders)
+				info["holders"] = holders[:AUTOPILOT_HOLDERS_MAX]
+				if running:
+					info["outcome"] = "project_running"
+				else:
+					# CLAUDE.md §14: neither the open snapshot nor the detail GraphQL
+					# query carries repository variables, and the stage switch watch's
+					# actions/variables listing runs in another step, for the host
+					# only. So this is one REST read, only for a repository that
+					# passed the age and running-project tests above.
+					try:
+						reply = transport.rest(f"repos/{record['name']}/actions/variables/{AUTOPILOT_SWITCH_VARIABLE}")
+					except ApiError as exc:
+						info["switch"] = "missing" if "status=404" in str(exc) else "read_failed"
+					else:
+						if isinstance(reply, dict):
+							value = reply.get("value")
+							info["switch"] = "on" if isinstance(value, str) and value.strip().lower() == "true" else "off"
+						else:
+							info["switch"] = "read_failed"
+					if info["switch"] == "off":
+						info["outcome"] = "switched_off"
+					elif info["switch"] == "missing":
+						info["outcome"] = "variable_missing"
+					else:
+						# On, or unreadable: fail toward reporting.
+						info["outcome"] = "silent"
+						status["autopilot_silent"] = True
+	if info["outcome"] == "no_status_issue":
+		info["issue"] = None
+	# Tokens and counts only; the variable's value is never logged.
+	log(
+		f"ISSUE_PR_AUDIT_AUTOPILOT repo={display} outcome={info['outcome']} issue={info['issue'] if info['issue'] is not None else 'none'}"
+		f" age_hours={info['age_hours'] if info['age_hours'] is not None else 'unknown'} switch={info['switch']} holders={info['holders_total']}"
+		+ (" snapshot_truncated=true" if info["snapshot_truncated"] else "")
+	)
+	return info
+
+
+def autopilot_note(info: dict[str, Any], now: dt.datetime) -> str:
+	"""Script-written report line for a silent autopilot (#12684).
+
+	Numbers, ISO times and fixed words only (no titles, no repository names),
+	so it is safe for a redacted repository.
+	"""
+	info = info if isinstance(info, dict) else {}
+	last_text = str(info.get("last_audit_at") or "")
+	last = parse_time(last_text)
+	parts = [f"plan autopilot has not audited for {format_age(last, now)} (last audit {fmt_time(last) if last else 'unknown'})"]
+	holder_texts: list[str] = []
+	for holder in info.get("holders") or []:
+		if not isinstance(holder, dict) or not isinstance(holder.get("number"), int):
+			continue
+		if holder.get("kind") == "tracking":
+			updated = parse_time(holder.get("updated_at"))
+			holder_texts.append(f"tracking issue #{holder['number']} " + (f"(no update for {format_age(updated, now)})" if updated else "(last update unknown)"))
+		elif holder.get("kind") == "maintenance_pr":
+			holder_texts.append(f"maintenance PR #{holder['number']}")
+	total = info.get("holders_total")
+	if isinstance(total, int) and total > len(holder_texts) and holder_texts:
+		holder_texts.append(f"{total - len(holder_texts)} more")
+	parts.append("likely holder: " + ("; ".join(holder_texts) if holder_texts else "none found in open items"))
+	if info.get("snapshot_truncated"):
+		parts.append("holder list may be incomplete (open snapshot truncated)")
+	if info.get("switch") == "read_failed":
+		parts.append(f"{AUTOPILOT_SWITCH_VARIABLE} could not be read")
+	return "; ".join(parts)
+
+
 def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], settings: dict[str, Any], checkout: Path, now: dt.datetime | None = None, log: Callable[[str], None] = print) -> dict[str, Any]:
 	"""Read everything the audit needs; see the module docstring for the call budget."""
 	now = now or utc_now()
@@ -1685,6 +2039,9 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 		f"ISSUE_PR_AUDIT_REPOS discovered={stats['discovered']} audited={stats['audited']} skipped_archived={stats['skipped_archived']} "
 		f"excluded={stats['excluded']} truncated={stats['truncated']}" + (f" fallback={stats['fallback']}" if stats["fallback"] else "")
 	)
+	# Act scope (#10515): read from the checkout, no API call. Computed once,
+	# before the repository pass, for the plan autopilot check (#12684).
+	scope = act_scope_repos(checkout, host, log)
 	records: list[dict[str, Any]] = []
 	for repo in repos:
 		display = repo_display(repo["name"], repo["redacted"])
@@ -1728,6 +2085,11 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 		if record["name"] in failed_repos and record["status"] == "ok":
 			record["status"] = "read_failed"
 			record["error"] = "details_failed"
+	# #12684: plan autopilot silence, per act-scope repository read in full.
+	scope_set = set(scope)
+	for record in records:
+		if record["status"] == "ok" and str(record["name"]).lower() in scope_set:
+			record["autopilot"] = evaluate_autopilot(transport, record, details, pipeline_login, now, log)
 	# Log tails for new blocked items.
 	logs: dict[str, str] = {}
 	log_budget = settings["max_blocked_logs"]
@@ -1741,7 +2103,8 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 			key = item_key(item["repo"], item["number"])
 			latch = blocked_latch(item, details.get(key), now, {**settings, "pipeline_login": pipeline_login})
 			state_key = item_key(record["display"], item["number"])
-			if not latch or is_queued_latch(latch) or (isinstance(known.get(state_key), dict) and known[state_key].get("fingerprint") == blocked_fingerprint(item, latch)):
+			# A silent autopilot (#12684) has no run log to read.
+			if not latch or is_queued_latch(latch) or latch == AUTOPILOT_SILENT_LATCH or (isinstance(known.get(state_key), dict) and known[state_key].get("fingerprint") == blocked_fingerprint(item, latch)):
 				continue
 			run = _run_id_from_comments(item, details.get(key) or {}, pipeline_login)
 			if run is None:
@@ -1785,7 +2148,7 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 		"listing_start": fmt_time(now),
 		"host": host,
 		# Act scope (#10515): read from the checkout, no API call.
-		"act_scope_repos": act_scope_repos(checkout, host, log),
+		"act_scope_repos": scope,
 		"host_private": host_private,
 		"pipeline_login": pipeline_login,
 		"discovery": stats,
@@ -2000,6 +2363,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		cursor = parse_time(record.get("cursor")) or now
 		window = record.get("window") or []
 		cov = {"repo": display, "items": 0, "flagged": 0, "blocked": 0, "queued": 0, "status": record.get("status", "ok"), "clamped": bool(record.get("clamped")), "cursor": record.get("cursor"), "truncated": bool(record.get("window_truncated")), "open_truncated": bool(record.get("open_truncated"))}
+		if isinstance(record.get("autopilot"), dict) and record["autopilot"].get("outcome"):
+			# #12684: plan autopilot outcome under Coverage.
+			cov["autopilot"] = str(record["autopilot"]["outcome"])
 		if record.get("status") != "ok":
 			failed_displays.add(display)
 			log(f"ISSUE_PR_AUDIT_REPO repo={display} items=0 flagged=0 blocked=0 outcome=read_failed")
@@ -2042,12 +2408,16 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			detail = details.get(key)
 			if not in_window(item, cursor) and not reopened_since(detail, cursor):
 				continue
-			signals = waste_signals(item, detail, peers, repo_signal_settings)
+			peer_match: dict[str, int] = {}
+			signals = waste_signals(item, detail, peers, repo_signal_settings, duplicate_match=peer_match)
 			if redacted:
 				# nonactionable_followup is derived from the body; keep body-derived
 				# facts about a private item out of the public report (D7).
 				signals = [signal for signal in signals if signal != "nonactionable_followup"]
 			entry = _digest_item(item, detail, redacted, raw, settings, now=now)
+			# AUD-003 (#12807): the matched twin, rendered for redacted entries.
+			if "duplicate_title" in signals and "number" in peer_match:
+				entry["duplicate_peer"] = peer_match["number"]
 			# Window items are not blocked entries: validate_actions accepts only
 			# digest["blocked"], so they never carry the actionable marker (#10515).
 			entry["actionable"] = False
@@ -2080,10 +2450,18 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			old = old_blocked.get(state_key) if isinstance(old_blocked.get(state_key), dict) else None
 			since = parse_time(old.get("since")) if old else None
 			is_new = old is None or old.get("fingerprint") != fingerprint
+			if since is None and latch == AUTOPILOT_SILENT_LATCH:
+				# #12684: silent since the last audit, not the issue's last edit.
+				since = parse_time(item.get("autopilot_last_audit_at"))
 			if since is None:
 				since = parse_time(item.get("updated_at")) or now
 			entry = _digest_item(item, detail, redacted, raw, settings, now=now)
 			entry.update({"latch": latch, "since": fmt_time(since), "new": is_new, "fingerprint": fingerprint})
+			if latch == AUTOPILOT_SILENT_LATCH:
+				entry["autopilot_note"] = autopilot_note(record.get("autopilot") or {}, now)
+				# A report-only alarm on the pipeline's own status tracker: never
+				# offered for an action, so the hold step leaves the issue alone.
+				entry["actionable"] = False
 			entry["log_tail"] = (raw.get("logs") or {}).get(key, "") if not redacted else ""
 			blocked.append(entry)
 			cov["blocked"] += 1
@@ -2194,6 +2572,11 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		for comment in detail.get("comments") or []
 		if is_trusted_author(comment.get("author", ""), comment.get("association", ""), raw.get("pipeline_login") or "")
 	]
+	# AUD-003 (#12807): public metadata for redacted entries. The category is
+	# worked out without body markers (D7, #12099) and mapped onto a fixed
+	# vocabulary; times are normalised so no raw string passes the redaction.
+	created_parsed = parse_time(item.get("created_at"))
+	closed_parsed = parse_time(item.get("closed_at"))
 	return {
 		"key": item_key(item["repo"], item["number"]),
 		"repo": item["repo"],
@@ -2207,7 +2590,12 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		"state_reason": item.get("state_reason"),
 		"author": item.get("author", ""),
 		"author_association": item.get("author_association", ""),
-		"automation": creating_automation(item, detail, str(raw.get("pipeline_login") or "")),
+		# D7: a redacted item's body markers never shape its reported automation,
+		# matching waste_signals and clean_category.
+		"automation": creating_automation(item, detail, str(raw.get("pipeline_login") or ""), body_markers=not redacted),
+		"automation_category": redacted_automation_category(creating_automation(item, detail, str(raw.get("pipeline_login") or ""), body_markers=False)),
+		"created_display": fmt_time(created_parsed) if created_parsed is not None else "?",
+		"closed_display": fmt_time(closed_parsed) if closed_parsed is not None else "-",
 		"created_at": item.get("created_at"),
 		"closed_at": item.get("closed_at"),
 		"merged_at": item.get("merged_at"),
@@ -2242,6 +2630,19 @@ def _render_entry(entry: dict[str, Any], lines: list[str]) -> None:
 	if entry["redacted"]:
 		lines.append(f"- kind: {'pull request' if entry['is_pr'] else 'issue'}; state: {entry['state']} {entry.get('state_reason') or ''}".rstrip())
 		lines.append("- private repository item: metadata only, never expand this label")
+		# AUD-003 (#12807): fixed-vocabulary category and normalised times only;
+		# an unexpected value (hand-built or carried entry) renders ``unknown``.
+		category = entry.get("automation_category")
+		if category not in REDACTED_AUTOMATION_CATEGORIES:
+			category = "unknown"
+		lines.append(f"- creating automation: {category}")
+		created_display = entry.get("created_display")
+		closed_display = entry.get("closed_display")
+		if not (isinstance(created_display, str) and parse_time(created_display) is not None):
+			created_display = "?"
+		if not (isinstance(closed_display, str) and parse_time(closed_display) is not None):
+			closed_display = "-"
+		lines.append(f"- created {created_display}; closed {closed_display}")
 	else:
 		lines.append(f"- kind: {'pull request' if entry['is_pr'] else 'issue'}; state: {entry['state']} {entry.get('state_reason') or ''}".rstrip())
 		lines.append(f"- author: {entry['author']} ({entry['author_association']}); creating automation: {entry['automation'] or 'none (person)'}")
@@ -2252,9 +2653,16 @@ def _render_entry(entry: dict[str, Any], lines: list[str]) -> None:
 		lines.append("- stats: " + ", ".join(f"{key}={value}" for key, value in entry["stats"].items()))
 	if entry.get("signals"):
 		lines.append("- tier-1 signals: " + ", ".join(entry["signals"]))
+		duplicate_peer = entry.get("duplicate_peer")
+		if entry["redacted"] and "duplicate_title" in entry["signals"] and isinstance(duplicate_peer, int) \
+			and not isinstance(duplicate_peer, bool) and isinstance(entry.get("repo"), str):
+			lines.append(f"- duplicate_title peer: {repo_display(entry['repo'], True)}#{duplicate_peer}")
 	if entry.get("latch"):
 		lines.append(f"- blocked since {entry['since']}; latch:")
 		lines.append(wrap_untrusted(entry["latch"], "latch"))
+	if entry.get("autopilot_note"):
+		# #12684: script-written (numbers and fixed words), so not wrapped.
+		lines.append(f"- plan autopilot: {entry['autopilot_note']}")
 	if entry.get("actionable"):
 		lines.append("- act: actionable (give exactly one entry in ## Actions)")
 	if entry["redacted"]:
@@ -2284,6 +2692,7 @@ def render_model_input(digest: dict[str, Any]) -> str:
 			+ f" status={cov['status']}"
 			f" cursor={cov['cursor']} clamped={'true' if cov['clamped'] else 'false'}" + (" listing_truncated=true" if cov.get("truncated") else "")
 			+ (" open_snapshot_truncated=true" if cov.get("open_truncated") else "")
+			+ (f" autopilot={cov['autopilot']}" if cov.get("autopilot") else "")
 		)
 	discovery = digest.get("discovery") or {}
 	if discovery:
@@ -2568,6 +2977,10 @@ def finalize_report(model_text: str, digest: dict[str, Any], metrics: dict[str, 
 		f"- Open earlier audit report PRs (window re-read): {len(digest.get('earlier_open_reports') or [])}",
 		f"- Queued behind the work-in-progress cap (not blocked): {sum(int(cov.get('queued') or 0) for cov in digest.get('coverage') or [] if isinstance(cov, dict))}",
 		f"- Actions: actions={len(valid_actions)} actions_dropped={dropped}",
+		(
+			"- Plan autopilot status not readable (no status issue, unreadable marker or parser unavailable): "
+			f"{sum(1 for cov in digest.get('coverage') or [] if isinstance(cov, dict) and cov.get('autopilot') in AUTOPILOT_UNREADABLE_OUTCOMES)}"
+		),
 	]
 	for key in sorted(metrics):
 		if re.fullmatch(r"[a-z_]{1,40}", key) and re.fullmatch(r"[A-Za-z0-9_.:=/ -]{0,120}", metrics[key] or ""):
@@ -3280,9 +3693,13 @@ def _render_telegram_blocked(digest: dict[str, Any], report: str | None, today: 
 			if listed >= TG_MAX_ITEMS:
 				break
 			cause, ref = causes.get(entry["display"], ("diagnosis unavailable" if report is None else entry.get("latch", ""), "-"))
+			cause_limit = 160
+			if entry.get("autopilot_note"):
+				# #12684: the age and the holder always appear, whatever the model wrote.
+				cause, cause_limit = str(entry["autopilot_note"]), 400
 			group.append(
 				f"#{entry['number']} {_clean_text(entry.get('title', ''), TELEGRAM_TITLE_MAX)} · {format_age(parse_time(entry.get('since')), now)}"
-				f" · {_clean_text(cause, 160)} · {_clean_text(ref, 120)}"
+				f" · {_clean_text(cause, cause_limit)} · {_clean_text(ref, 120)}"
 			)
 			listed += 1
 		if group:

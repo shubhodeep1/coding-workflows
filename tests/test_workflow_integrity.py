@@ -7,9 +7,11 @@ git repositories.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -663,3 +665,268 @@ def test_check_failure_triage_trim_keeps_upload_action() -> None:
 	assert "! -name claude-pool-token ! -name upload-web-egress-records -exec rm -rf {} +" in trim
 	assert "! -name upload-web-egress-records -exec rm -rf {} +" in trim.split("elif ", 1)[1]
 	assert "[ ! -L .codex-workflow-src/.github/actions/upload-web-egress-records ]" in trim
+
+
+# ── Consumer tree fetch transport retry (#12751) ─────────────────────────
+
+CONSUMER_HEAD_FETCH_LINE = 'consumer_fetch "${HEAD_SHA}" || error_out head_fetch_failed'
+CONSUMER_FETCH_CALLERS = (
+	CONSUMER_HEAD_FETCH_LINE,
+	'elif ! consumer_fetch "${MERGE_BASE_SHA}"; then',
+	'elif ! consumer_fetch "${BASE_SHA}" || ! python3 -I "${INTEGRITY_PY}" extract "${REPO_DIR}" "${BASE_SHA}" "${WORK}/base_tip" >/dev/null; then',
+	'elif [ -z "${BASE_SHA}" ] || ! consumer_fetch "${BASE_SHA}"; then',
+	'if consumer_fetch "refs/heads/${DEFAULT_BRANCH}"; then',
+)
+
+CONSUMER_GIT_STUB = r"""#!/usr/bin/env bash
+while :; do
+  case "${1:-}" in
+    -c|-C) shift 2 ;;
+    *) break ;;
+  esac
+done
+sub="${1:-}"
+case "$sub" in
+  init) exit 0 ;;
+  fetch)
+    echo fetch >> "${CONSUMER_STUB_STATE}/calls.log"
+    case "${CONSUMER_STUB_FETCH_MODE:-}" in
+      missing) echo "fatal: remote error: upload-pack: not our ref ${!#}" >&2; exit 128 ;;
+      forbidden) echo "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403" >&2; exit 128 ;;
+      auth) echo "fatal: Authentication failed for 'https://github.com/o/r.git/'" >&2; exit 128 ;;
+    esac
+    f="${CONSUMER_STUB_STATE}/fetch_fails"
+    n="$(cat "$f" 2>/dev/null || echo "${CONSUMER_STUB_FETCH_FAILS:-0}")"
+    if [ "$n" -gt 0 ]; then
+      echo $((n - 1)) > "$f"
+      echo "fatal: unable to access 'https://github.com/o/r.git/': GnuTLS, handshake failed" >&2
+      exit 128
+    fi
+    echo 0 > "$f"
+    exit 0 ;;
+  *) echo "unexpected git $sub" >&2; exit 2 ;;
+esac
+"""
+
+CONSUMER_SLEEP_STUB = """#!/usr/bin/env bash
+echo "$1" >> "${SLEEP_LOG}"
+"""
+
+
+def _trees_run() -> str:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	return next(step for step in workflow["jobs"]["integrity"]["steps"] if step.get("id") == "trees")["run"]
+
+
+def _trees_head_fetch_script(driver: str = "") -> str:
+	run = _trees_run()
+	assert run.splitlines()[0] == "set -euo pipefail"
+	assert run.count(CONSUMER_HEAD_FETCH_LINE) == 1
+	end = run.index(CONSUMER_HEAD_FETCH_LINE) + len(CONSUMER_HEAD_FETCH_LINE)
+	return run[:end] + "\n" + (driver + "\n" if driver else "") + "echo HEAD_FETCH_OK\n"
+
+
+def _run_consumer_fetch(tmp_path: Path, driver: str = "", **stub_env: str):
+	if not shutil.which("bash"):
+		pytest.skip("bash is required")
+	stubs = tmp_path / "bin"
+	stubs.mkdir()
+	(stubs / "git").write_text(CONSUMER_GIT_STUB, encoding="utf-8")
+	(stubs / "sleep").write_text(CONSUMER_SLEEP_STUB, encoding="utf-8")
+	for stub in stubs.iterdir():
+		stub.chmod(0o755)
+	state = tmp_path / "state"
+	state.mkdir()
+	work = tmp_path / "work"
+	work.mkdir()
+	gh_output = tmp_path / "github_output"
+	gh_output.write_text("", encoding="utf-8")
+	script = tmp_path / "trees.sh"
+	script.write_text(_trees_head_fetch_script(driver), encoding="utf-8")
+	env = dict(os.environ)
+	env.update({
+		"PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}",
+		"CONSUMER_STUB_STATE": str(state),
+		"SLEEP_LOG": str(tmp_path / "sleep.log"),
+		"GITHUB_OUTPUT": str(gh_output),
+		"GITHUB_REPOSITORY": "o/r",
+		"GH_TOKEN": "SECRETTOKEN",
+		"WORK": str(work),
+		"MODE": "pull_request",
+		"HEAD_SHA": RELEASE_SHA,
+		"BASE_SHA": OTHER_SHA,
+		"DEFAULT_BRANCH": "main",
+		**stub_env,
+	})
+	result = subprocess.run(["bash", str(script)], cwd=work, env=env, capture_output=True, text=True, timeout=60)
+	sleep_log = tmp_path / "sleep.log"
+	sleeps = sleep_log.read_text(encoding="utf-8").split() if sleep_log.exists() else []
+	calls_log = state / "calls.log"
+	calls = calls_log.read_text(encoding="utf-8").split() if calls_log.exists() else []
+	return result, sleeps, calls, gh_output.read_text(encoding="utf-8")
+
+
+def _retry_lines(stderr: str) -> list:
+	return [line for line in stderr.splitlines() if line.startswith("WORKFLOW_INTEGRITY_RETRY")]
+
+
+def test_consumer_fetch_recovers_one_transport_failure(tmp_path) -> None:
+	result, sleeps, calls, _ = _run_consumer_fetch(tmp_path, CONSUMER_STUB_FETCH_FAILS="1")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "HEAD_FETCH_OK" in result.stdout
+	assert sleeps == ["5"]
+	assert calls == ["fetch", "fetch"]
+	assert _retry_lines(result.stderr) == ["WORKFLOW_INTEGRITY_RETRY call=consumer_fetch attempt=2"]
+
+
+def test_consumer_fetch_three_transport_failures_keep_head_fetch_failed(tmp_path) -> None:
+	result, sleeps, calls, gh_output = _run_consumer_fetch(tmp_path, CONSUMER_STUB_FETCH_FAILS="9")
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "HEAD_FETCH_OK" not in result.stdout
+	assert "::error::WORKFLOW_INTEGRITY outcome=error reason=head_fetch_failed" in result.stdout
+	assert "outcome=error" in gh_output.splitlines()
+	assert "reason=head_fetch_failed" in gh_output.splitlines()
+	assert sleeps == ["5", "15"]
+	assert calls == ["fetch", "fetch", "fetch"]
+	assert _retry_lines(result.stderr) == [
+		"WORKFLOW_INTEGRITY_RETRY call=consumer_fetch attempt=2",
+		"WORKFLOW_INTEGRITY_RETRY call=consumer_fetch attempt=3",
+	]
+
+
+@pytest.mark.parametrize("mode", ["missing", "forbidden", "auth"])
+def test_consumer_fetch_permanent_error_fails_on_first_attempt(tmp_path, mode) -> None:
+	result, sleeps, calls, gh_output = _run_consumer_fetch(tmp_path, CONSUMER_STUB_FETCH_MODE=mode)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "::error::WORKFLOW_INTEGRITY outcome=error reason=head_fetch_failed" in result.stdout
+	assert "reason=head_fetch_failed" in gh_output.splitlines()
+	assert calls == ["fetch"]
+	assert sleeps == []
+	assert _retry_lines(result.stderr) == []
+
+
+def test_consumer_fetch_logs_git_error_without_auth_header(tmp_path) -> None:
+	result, _sleeps, _calls, gh_output = _run_consumer_fetch(tmp_path, CONSUMER_STUB_FETCH_FAILS="9")
+	assert "GnuTLS, handshake failed" in result.stderr
+	header = base64.b64encode(b"x-access-token:SECRETTOKEN").decode()
+	for text in (result.stdout, result.stderr, gh_output):
+		assert "SECRETTOKEN" not in text
+		assert header not in text
+		assert "extraheader" not in text
+
+
+def test_consumer_fetch_returns_only_zero_or_one(tmp_path) -> None:
+	driver = 'if consumer_fetch "${BASE_SHA}"; then echo rc=0; else echo rc=$?; fi'
+	# The head fetch succeeds; every later fetch fails (exit 128 from git).
+	result, _sleeps, calls, _ = _run_consumer_fetch(
+		tmp_path,
+		driver=driver.replace("if consumer_fetch", 'echo 9 > "${CONSUMER_STUB_STATE}/fetch_fails"; if consumer_fetch'),
+	)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "rc=1" in result.stdout.splitlines()
+	assert "rc=128" not in result.stdout
+	assert calls == ["fetch", "fetch", "fetch", "fetch"]
+
+
+def test_consumer_fetch_retry_pattern_matches_release_fetch() -> None:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	steps = {step.get("id"): step for step in workflow["jobs"]["integrity"]["steps"]}
+	trees = steps["trees"]["run"]
+	fetch = steps["fetch"]["run"]
+	ours = re.search(r"^CONSUMER_FETCH_MISSING_REF_RE=(.+)$", trees, re.M)
+	theirs = re.search(r"^INTEGRITY_MISSING_REF_RE=(.+)$", fetch, re.M)
+	assert ours and theirs
+	assert ours.group(1) == theirs.group(1)
+	assert re.search(r"^CONSUMER_FETCH_RETRY_WAITS=\(5 15\)$", trees, re.M)
+	assert re.search(r"^INTEGRITY_GIT_RETRY_WAITS=\(5 15\)$", fetch, re.M)
+	body = trees[trees.index("consumer_fetch() {"):]
+	body = body[:body.index("\n}\n")]
+	assert "2>/dev/null" not in body.replace('"${CONSUMER_FETCH_ERR}" 2>/dev/null', "")
+	assert "call=consumer_fetch" in body
+	assert '"$@"' not in body and "set -x" not in trees
+	assert "return 0" in body and "return 1" in body
+	for caller in CONSUMER_FETCH_CALLERS:
+		assert trees.count(caller) == 1, caller
+	# The release fetch step keeps its own names (#12751 item 5).
+	for name in ("integrity_git_retry()", "INTEGRITY_GIT_ERR=", "call=${igr_call}"):
+		assert name in fetch, name
+
+
+# --- Issue #12798: follow-after-merge switch and wiring ----------------------
+
+_FOLLOW_SWITCH_LINE = "CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}"
+_HOLD_SWITCH_LINE = "CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}"
+
+
+@pytest.mark.parametrize("workflow", ["review_autofix.yml", "orchestrate_poll.yml", "cancel_on_pr_close.yml", "implement.yml"])
+def test_follow_switch_is_wired_next_to_every_premerge_hold_switch(workflow: str) -> None:
+	lines = (REPO_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8").splitlines()
+	hold = [index for index, line in enumerate(lines) if line.strip() == _HOLD_SWITCH_LINE]
+	assert hold, workflow
+	for index in hold:
+		indent = lines[index][: len(lines[index]) - len(lines[index].lstrip())]
+		assert lines[index + 1] == indent + _FOLLOW_SWITCH_LINE, f"{workflow}:{index + 2}"
+
+
+def test_implement_installs_the_trusted_helper_and_runs_follow_normalize_before_the_commit() -> None:
+	text = (REPO_ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
+	assert 'install -m 0644 .codex-workflow-src/scripts/sync_claude_live_copies.py "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/sync_claude_live_copies.py"' in text
+	steps = yaml.safe_load(text)["jobs"]
+	commit = next(
+		step for job in steps.values() for step in job.get("steps", []) if step.get("id") == "commit_changes"
+	)
+	run = commit["run"]
+	assert run.index("follow-normalize") < run.index("implement_commit_changes.sh")
+	assert '"${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/sync_claude_live_copies.py"' in run
+	assert "--phase implement" in run
+	assert commit["env"]["CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED"] == "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}"
+
+
+@pytest.mark.parametrize("workflow", ["test-and-mark-stable.yml", "mark-stable.yml"])
+def test_release_gate_asset_step_prepares_only_the_follow_class(workflow: str) -> None:
+	jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))["jobs"]
+	step = next(step for step in jobs["validate-scripts"]["steps"] if step.get("name") == "Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)")
+	assert step["env"]["CLAUDE_LIVE_PREPARE_SCOPE"] == "follow"
+	# The follow rule is active only where the hold switch is on, so both reach the helper.
+	assert step["env"]["CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED"] == "${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}"
+	assert step["run"].index("bash scripts/ci_prepare_template_live_copies.sh") < step["run"].index("tests/test_claude_template_live_parity.py")
+
+
+def test_delta_ci_and_prepush_gate_prepare_the_follow_class_without_history() -> None:
+	"""Issue #12798: the push-to-main delta jobs and the implement pre-push gate prepare follow-class live copies."""
+	delta = (REPO_ROOT / "scripts" / "ci_main_delta.sh").read_text(encoding="utf-8")
+	run_tests = delta[delta.index("ci_main_delta_run_tests()"):delta.index("ci_main_delta_shard_invalid()")]
+	assert "grep -Fxq 'tests/test_claude_template_live_parity.py'" in run_tests
+	assert "CLAUDE_LIVE_PREPARE_SCOPE=follow PYTHONDONTWRITEBYTECODE=1 bash scripts/ci_prepare_template_live_copies.sh" in run_tests
+	# run-shard runs its slice through run-tests, so both delta jobs are covered.
+	assert 'ci_main_delta_run_tests "${shard_index}/${shard_count}"' in delta
+	gate = (REPO_ROOT / "scripts" / "prepush_test_gate_run.sh").read_text(encoding="utf-8")
+	prepare = gate.index('"${support}/sync_claude_live_copies.py" --root "${source_real}"')
+	assert "sync --dry-run --follow-class-only --before HEAD --after HEAD" in gate[prepare:prepare + 300]
+	# On the throwaway PR tree, before its one-commit repository is built.
+	assert gate.index('root}/source/${overlay}') < prepare < gate.index("fresh, local, one-commit Git repository")
+	# Every path that runs the wrapper stages the trusted helper beside it.
+	review_gate = (REPO_ROOT / "scripts" / "review_autofix_step_prepush_test_gate.sh").read_text(encoding="utf-8")
+	assert 'install -m 0644 "${helper}" "${copy_dir}/sync_claude_live_copies.py"' in review_gate
+	implement_gate = (REPO_ROOT / "scripts" / "implement_step_prepush_test_gate.sh").read_text(encoding="utf-8")
+	assert 'install -m 0644 "${found}" "${fallback}/sync_claude_live_copies.py"' in implement_gate
+	assert 'gate_log "outcome=note reason=claude_follow_helper_absent"' in gate
+	jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+	for job, name in (("tests-main-delta", "Run the delta tests"), ("tests-main-delta-shards", "Run the delta test shard")):
+		step = next(step for step in jobs[job]["steps"] if step.get("name") == name)
+		assert step["env"]["CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED"] == "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}", job
+		assert step["env"]["CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED"] == "${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}", job
+
+
+def test_review_prompts_drop_the_follow_sentence_when_the_rule_is_off() -> None:
+	"""Issue #12798: `false` also removes the follow guidance from the reviewer and consolidator prompts and the editor."""
+	sentence = "template inside a PR is expected (it follows after the merge)"
+	for prompt in ("review-reviewer-checklist.txt", "review-consolidator.txt"):
+		assert sentence in (REPO_ROOT / "prompts" / prompt).read_text(encoding="utf-8"), prompt
+	for script in ("review_run_reviewers.sh", "review_consolidate.sh"):
+		text = (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")
+		assert f"grep -v -F '{sentence}'" in text, script
+	jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8"))["jobs"]
+	env = jobs["codex-agent"]["env"]
+	assert env["CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED"] == "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}"
+	assert env["CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED"] == "${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}"

@@ -4686,6 +4686,15 @@ gh_api_json_to_file()
 # sleeps 30 s and retries.  Other errors use exponential backoff.
 # Outputs the response body on success (HTTP 2xx).
 #
+# Issue #12835: when GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS is a number and
+# the wait to the rate-limit reset (as _sleep_until_reset computes it)
+# is longer, it prints the same one-line give-up warning as gh_retry
+# (#12200) and returns 75 without sleeping or retrying. A wait at or
+# under the limit sleeps as before. As in gh_retry, a last attempt that
+# is still rate limited also returns 75 (one "still rate limited"
+# warning) instead of 1. Unset, empty or non-numeric keeps the old wait
+# and the old exit 1.
+#
 # Usage:
 #   curl_gh_api -s \
 #       -H "Authorization: token ${GH_TOKEN}" \
@@ -4697,6 +4706,10 @@ curl_gh_api()
 	local max_attempts="${GH_RETRY_MAX_ATTEMPTS:-5}"
 	local attempt=1
 	local body_file header_file
+	# Issue #12835: optional rate-limit wait limit (see header comment).
+	local _cga_max_wait="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-}"
+	[[ "${_cga_max_wait}" =~ ^[0-9]+$ ]] || _cga_max_wait=""
+	local _cga_last_rate_limited=0
 	if ! body_file=$(mktemp "${TMPDIR:-/tmp}/curl_gh_body.XXXXXX" 2>/dev/null); then
 		echo "::error::curl_gh_api: failed to create body temp file (mktemp failed); aborting without calling curl" >&2
 		return 1
@@ -4723,15 +4736,21 @@ curl_gh_api()
 		body_content=$(cat "${body_file}" 2>/dev/null || true)
 
 		if [ "${http_code}" = "429" ] || { [ "${http_code}" = "403" ] && _is_gh_rate_limit "${body_content}"; }; then
+			_cga_last_rate_limited=1
 			echo "::warning::GitHub API rate limit (HTTP ${http_code}, attempt ${attempt}/${max_attempts}), waiting for reset…" >&2
 			_gh_ratelimit_tg_alert
 			local _reset_ts
 			_reset_ts=$(_parse_reset_header "${header_file}")
 			_gh_rate_limit_trip_breaker "$(_gh_api_header "${header_file}" 'x-ratelimit-resource')" "${_reset_ts}"
 			if [ "${attempt}" -lt "${max_attempts}" ]; then
+				if [ -n "${_cga_max_wait}" ] && _gh_rate_limit_give_up_over_max "$(_gh_rate_limit_wait_secs_for_reset "${_reset_ts}")" "${_cga_max_wait}"; then
+					rm -f "${body_file}" "${header_file}"
+					return 75
+				fi
 				_sleep_until_reset "${_reset_ts}"
 			fi
 		else
+			_cga_last_rate_limited=0
 			local wait_secs=$(( 2 ** (attempt - 1) ))
 			echo "::warning::GitHub API curl failed HTTP ${http_code} (attempt ${attempt}/${max_attempts}), retrying in ${wait_secs}s…" >&2
 			if [ "${attempt}" -lt "${max_attempts}" ]; then
@@ -4743,6 +4762,12 @@ curl_gh_api()
 	done
 
 	rm -f "${body_file}" "${header_file}"
+	# Issue #12835 (gh_retry parity, #12200): with a wait limit set, a rate
+	# limit on the last attempt is a give-up (75), not a hard failure (1).
+	if [ -n "${_cga_max_wait}" ] && [ "${_cga_last_rate_limited}" -eq 1 ]; then
+		echo "::warning::curl_gh_api: still rate limited after ${max_attempts} attempt(s) with GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=${_cga_max_wait}s; giving up (exit 75)" >&2
+		return 75
+	fi
 	echo "::error::GitHub API curl failed after ${max_attempts} attempts" >&2
 	return 1
 }

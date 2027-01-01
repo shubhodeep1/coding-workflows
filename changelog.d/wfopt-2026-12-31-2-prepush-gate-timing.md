@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The final pre-push affected-test gate log line now shows where the step's time went.** It ends with `elapsed_secs=<n> run1_secs=<n> repair_secs=<n> run2_secs=<n> timeout_secs=<n>`.
+
+"Pre-push affected-test gate" steps took 697-1,011 seconds on review and implement runs, and nothing in the log showed whether a run had reached its time bound. The final `PREPUSH_TEST_GATE phase=review|resolver|heal` and `PREPUSH_TEST_GATE phase=implement` lines now append five integer keys after `not_run=`: the whole gate step, run 1, the repair turn, the re-run, and the per-run timeout actually used (after the step-budget clamp). With the repair loop on, every repair turn adds into `repair_secs` and every re-run into `run2_secs`; a part that did not run prints 0. Every existing key keeps its place, and no gate decision, budget or summary changes.
