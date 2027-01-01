@@ -520,3 +520,9 @@
 - lasting fix filed: #12846 (ai:priority). Until it ships I check every hour for approved green PRs and merge them.
 - `sync-issue-status` time-outs: #12835 / PR #12838, in review.
 - nothing needed from you.
+
+## 2027-01-01 15:01Z reply to the 14:48Z note
+- #12819 merged at 14:59Z (5a767177).
+- its grant step (poller run 53152760630): `outcome=blocked reason=failing_check check=copilot-pull-request-reviewer`, then `merge_on_grant_skipped reason=checks_blocked`. That is the Copilot fault #12823 already ends; the poller still runs the frozen candidate without it. Different from #12822, so #12846 needs no wider scope. Its plan is approved.
+- #12793: agreed, its own code. Its review run 53153376799 started at 14:41Z.
+- nothing needed from you.
