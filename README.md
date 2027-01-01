@@ -6339,7 +6339,7 @@ Offline `do-runner-*` runners with no droplet are deleted, at most 10 per pass.
   - `queued_without_supply:<repo>`: a job queued longer than `RUNNER_SCALER_QUEUE_ALERT_MINUTES` with no droplet booting for it;
   - `cap_reached`;
   - `destroy_failed`: a droplet delete failed; it is retried every pass and counts against the cap;
-  - `destroy_held`: GitHub refused to delete an idle droplet's runner with a status other than 422; the droplet stays idle and the next pass tries again;
+  - `destroy_held`: GitHub refused to delete an idle droplet's runner with a status other than 422, three times in a row for the same droplet; the droplet stays idle and every pass tries again;
   - `do_api_error`;
   - `rerun_given_up:<repo>`.
 - **Health.** `GET /healthz` fails when no pass has completed within 3
