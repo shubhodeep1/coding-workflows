@@ -7444,6 +7444,8 @@ _heal_rescope_apply_coverage()
 	# The held issue's verified marker (heal-scope-rescope check): every explicit
 	# path it lists must stay, so promoting the held paths never drops one.
 	jq -r '.marker // ""' "${RUNTIME_DIR}/heal_rescope_check.json" > "${rescope_original}" 2>/dev/null || : > "${rescope_original}"
+	# A markerless extraction (jq -r prints a bare newline) is emptied so the -s check skips.
+	grep -q 'ai:workflow-heal-scope:v1' "${rescope_original}" 2>/dev/null || : > "${rescope_original}"
 	if [ ! -s "${rescope_marker_file}" ] || [ ! -s "${rescope_original}" ] || ! python3 "${HEAL_PY}" heal-scope-rescope covers --marker-file "${rescope_marker_file}" \
 		--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" --original-marker-file "${rescope_original}" > "${rescope_covers}" 2>/dev/null \
 		|| ! jq -e '(.covered | type == "boolean") and (.outside | type == "array") and (.lost | type == "array")' "${rescope_covers}" >/dev/null 2>&1; then
@@ -7464,12 +7466,14 @@ _heal_rescope_apply_coverage()
 	{
 		echo "Workflow failure heal could not re-issue this held heal issue with a wider scope: the scope rendered again from the verified run does not include every path the held plan changes, or no longer lists every path of this issue's scope. A maintainer decides whether those paths belong to this fix."
 		echo
-		echo "Paths outside the re-rendered scope:"
-		echo
-		# Only path-shaped strings are quoted; anything else is counted, not shown.
-		jq -r '.outside[] | if test("^[A-Za-z0-9._/*?\\[\\]-]{1,400}$") then "- `" + . + "`" else "- (a path with unsupported characters)" end' "${rescope_covers}"
-		if [ "${rescope_lost_count}" != "0" ]; then
+		if [ "${rescope_outside_count}" != "0" ]; then
+			echo "Paths outside the re-rendered scope:"
 			echo
+			# Only path-shaped strings are quoted; anything else is counted, not shown.
+			jq -r '.outside[] | if test("^[A-Za-z0-9._/*?\\[\\]-]{1,400}$") then "- `" + . + "`" else "- (a path with unsupported characters)" end' "${rescope_covers}"
+		fi
+		if [ "${rescope_lost_count}" != "0" ]; then
+			[ "${rescope_outside_count}" = "0" ] || echo
 			echo "Paths of this issue's scope that the re-rendered scope no longer lists:"
 			echo
 			jq -r '.lost[] | if test("^[A-Za-z0-9._/*?\\[\\]-]{1,400}$") then "- `" + . + "`" else "- (a path with unsupported characters)" end' "${rescope_covers}"
@@ -7482,7 +7486,9 @@ _heal_rescope_apply_coverage()
 	if ! gh_retry gh api "repos/${HEAL_SCOPE_RECOVERY_REPO}/issues/${HEAL_SCOPE_RECOVERY_ISSUE}/comments" -F body=@"${rescope_comment}" >/dev/null 2>&1; then
 		_heal_rescope_skip "needs_human_comment_failed"
 	fi
-	tg_send_msg "Workflow failure heal: held heal issue ${HEAL_SCOPE_RECOVERY_URL} changes ${rescope_outside_count} path(s) outside its re-rendered scope (${rescope_lost_count} scope path(s) dropped), so it was not re-issued; a maintainer decides."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+	local rescope_tg_cause="changes ${rescope_outside_count} path(s) outside its re-rendered scope (${rescope_lost_count} scope path(s) dropped)"
+	[ "${rescope_reason_token}" != "scope_lost" ] || rescope_tg_cause="would lose ${rescope_lost_count} path(s) of its scope in the re-rendered scope"
+	tg_send_msg "Workflow failure heal: held heal issue ${HEAL_SCOPE_RECOVERY_URL} ${rescope_tg_cause}, so it was not re-issued; a maintainer decides."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 	log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=needs_human reason=${rescope_reason_token} outside=${rescope_outside_count} lost=${rescope_lost_count} fp=${FP}"
 	exit 0
 }
