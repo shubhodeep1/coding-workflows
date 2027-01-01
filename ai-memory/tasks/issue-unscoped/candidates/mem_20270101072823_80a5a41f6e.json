@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:43548 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The hl_comments_filter only drops heal outcome comments whose body starts with the outcome marker, but the pr-self-inflicted outcome comment (scripts/workflow_failure_heal_intake.sh lines 7909-7923) puts a bold title first and the marker on line 2. That comment also includes the unfenced model-written DIAG_FILE, so it still passes the filter and can be read as a hold or latch.\n  WHY: If the diagnosis quotes the hold comment, the latch scan (43581-43612) or the checks at 43669-43676 and 43809-43816 keep ai:needs-human after `/release-claude-live`, which is the failure the PR set out to fix. The source reviewer rated it MAJOR; that is mapped to high here.\n- external check run `copilot-pull-request-reviewer` (no repository file mapped) | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The copilot-pull-request-reviewer check failed with \"Prompt too big after adding system message\" (custom_instructions_too_large, HTTP 422), run 53104415301, job 164444283443.\n  WHY: The failure is external tooling and does not map to any file changed in the diff. Severity disagreement: openai_gpt-6-luna said MAJOR and z-ai_glm-5_3-flash said NIT; the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: PR description Tests section bullet: \"The real comments of #12779, replayed through the function with the release check stubbed as released, now give `outcome=released`.\"\n  expected_change_site: tests/test_needs_human_head_latch_release.py\n  confidence=[2]\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: The diff adds only `_heal_outcome_quoting`, `test_a_heal_outcome_quoting_the_hold_does_not_shadow_the_released_latch` and `test_a_heal_outcome_neither_makes_nor_lifts_a_hold`. No committed test replays the real #12779 comment thread. The bullet may describe a manual verification run, in which case nothing is missing.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:43548 | severity=MAJOR | confidence=3\n  PROBLEM: The hl_comments_filter only drops heal outcome comments whose body starts with the outcome marker, but the pr-self-inflicted outcome comment (scripts/workflow_failure_heal_intake.sh lines 7909-7923) puts a bold title first and the marker on line 2. That comment also includes the unfenced model-written DIAG_FILE, so it still passes the filter.\n  WHY: If the diagnosis quotes the hold comment, the latch scan (43581-43612) or the checks at 43669-43676 and 43809-43816 keep ai:needs-human after `/release-claude-live`, which is the failure the PR set out to fix. Suggested minimal fix: widen the filter to allow a first- or second-line marker, and add a test case with the pr-self-inflicted body shape.\n- HARDENING: tests/test_needs_human_head_latch_release.py (_heal_outcome_quoting and test_a_heal_outcome_quoting_the_hold_does_not_shadow_the_released_latch)\n  PROBLEM: The test helper only builds the heal comment with the marker on the first line. Nothing tests the pr-self-inflicted shape, where the bold title comes first and the marker is on line 2.\n  WHY: The gap above can come back without any test failing. Suggested fix: add a parameter that puts the bold title before the marker, and assert the release still removes the label (about 6 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- external check run `copilot-pull-request-reviewer` (no repository file mapped) | severity=MAJOR | confidence=5\n  PROBLEM: The reviewer check failed before completing its review (run `53104415301`, job `164444283443`; log reports `Prompt too big after adding system message` and exits with code 1).\n  WHY: The generated prompt exceeded the custom-instructions limit, so the check could not create its review request. The log does not map the failure to a changed repository file.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- (external check run, not a diff defect) copilot-pull-request-reviewer on head b36859b67fc5a73e78b2e1f8c812bc892aca3341 (run 53104415301, job 164444283443) | severity=NIT | confidence=4\n  PROBLEM: The failed check-run shows `Error: Prompt too big after adding system message (errorCode: custom_instructions_too_large, statusCode 422)` plus firewall blocks of `api.github.com`. No frame references any file changed by this PR.\n  WHY: It cannot be mapped to the diff. It is an external tooling failure (Copilot action prompt-size or config limit), so the Copilot action configuration should be investigated, not this patch. The confidence of 4 is that the failure is external, not a diff defect.\n- TASK_GAP:\n  Requirement: PR description Tests section bullet: \"The real comments of #12779, replayed through the function with the release check stubbed as released, now give `outcome=released`.\"\n  Expected change site: tests/test_needs_human_head_latch_release.py\n  Evidence of absence: The diff adds only `_heal_outcome_quoting`, `test_a_heal_outcome_quoting_the_hold_does_not_shadow_the_released_latch` and `test_a_heal_outcome_neither_makes_nor_lifts_a_hold`. No committed test replays the real #12779 comment thread. The bullet may describe a manual verification run, in which case nothing is missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7f48797baf8c6bf519e06d0c623bc2652e81ec0a1fbbb688c4ee4765a833abec",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12810,
+    "run_id": "53104399538",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53104399538",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101072823_80a5a41f6e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12810,
+    "run_id": "53104399538"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T07:28:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
