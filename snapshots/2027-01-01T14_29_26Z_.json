@@ -1,0 +1,124 @@
+{
+  "deferred": [],
+  "running": [
+    {
+      "github_issue": 12839,
+      "head_branch": "ai/issue-12839",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53151106575",
+      "issue_status": "done",
+      "local_id": "phase-1c-pr-checks-step-group",
+      "phase": "ai:done",
+      "run_id": 53151106575,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T14:21:45Z",
+      "tracking_issue": 12770,
+      "wave": 2,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12839,
+      "head_branch": "ai/issue-12839",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53151106638",
+      "issue_status": "done",
+      "local_id": "phase-1c-pr-checks-step-group",
+      "phase": "ai:done",
+      "run_id": 53151106638,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T14:21:45Z",
+      "tracking_issue": 12770,
+      "wave": 2,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12840,
+      "head_branch": "ai/issue-12840",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53149285783",
+      "issue_status": "done",
+      "local_id": "phase-1d-consumer-wrapper-docs",
+      "phase": "ai:done",
+      "run_id": 53149285783,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T14:06:04Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 8,
+        "output": 3563,
+        "total": 3571
+      },
+      "tracking_issue": 12770,
+      "wave": 2,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12842,
+      "head_branch": "ai/issue-12842",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53149281925",
+      "issue_status": "done",
+      "local_id": "collector-pat-reserve",
+      "phase": "ai:done",
+      "run_id": 53149281925,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T14:06:02Z",
+      "substate": "PreparingWorkspace",
+      "tracking_issue": 12791,
+      "wave": 2,
+      "workflow": "Internal: AI Review & Autofix"
+    }
+  ],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2027-01-01T14:29:26Z",
+  "totals": {
+    "deferred": 0,
+    "running": 4,
+    "tokens": {
+      "input": 8,
+      "output": 3563,
+      "total": 3571
+    },
+    "tracking_issues": 2
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 2,
+      "integration_ahead_by": "9",
+      "issue_counts": {
+        "closed": 0,
+        "done": 2,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12770,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Confine human steps to activation so orchestrator projects run unattended",
+      "total_waves": 2,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 2,
+      "integration_ahead_by": "2",
+      "issue_counts": {
+        "closed": 0,
+        "done": 1,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12791,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2027-01-01.md",
+      "total_waves": 5,
+      "wave_complete": false
+    }
+  ]
+}
