@@ -850,3 +850,83 @@ def test_consumer_fetch_retry_pattern_matches_release_fetch() -> None:
 	# The release fetch step keeps its own names (#12751 item 5).
 	for name in ("integrity_git_retry()", "INTEGRITY_GIT_ERR=", "call=${igr_call}"):
 		assert name in fetch, name
+
+
+# --- Issue #12798: follow-after-merge switch and wiring ----------------------
+
+_FOLLOW_SWITCH_LINE = "CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}"
+_HOLD_SWITCH_LINE = "CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}"
+
+
+@pytest.mark.parametrize("workflow", ["review_autofix.yml", "orchestrate_poll.yml", "cancel_on_pr_close.yml", "implement.yml"])
+def test_follow_switch_is_wired_next_to_every_premerge_hold_switch(workflow: str) -> None:
+	lines = (REPO_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8").splitlines()
+	hold = [index for index, line in enumerate(lines) if line.strip() == _HOLD_SWITCH_LINE]
+	assert hold, workflow
+	for index in hold:
+		indent = lines[index][: len(lines[index]) - len(lines[index].lstrip())]
+		assert lines[index + 1] == indent + _FOLLOW_SWITCH_LINE, f"{workflow}:{index + 2}"
+
+
+def test_implement_installs_the_trusted_helper_and_runs_follow_normalize_before_the_commit() -> None:
+	text = (REPO_ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
+	assert 'install -m 0644 .codex-workflow-src/scripts/sync_claude_live_copies.py "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/sync_claude_live_copies.py"' in text
+	steps = yaml.safe_load(text)["jobs"]
+	commit = next(
+		step for job in steps.values() for step in job.get("steps", []) if step.get("id") == "commit_changes"
+	)
+	run = commit["run"]
+	assert run.index("follow-normalize") < run.index("implement_commit_changes.sh")
+	assert '"${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/sync_claude_live_copies.py"' in run
+	assert "--phase implement" in run
+	assert commit["env"]["CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED"] == "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}"
+
+
+@pytest.mark.parametrize("workflow", ["test-and-mark-stable.yml", "mark-stable.yml"])
+def test_release_gate_asset_step_prepares_only_the_follow_class(workflow: str) -> None:
+	jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))["jobs"]
+	step = next(step for step in jobs["validate-scripts"]["steps"] if step.get("name") == "Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)")
+	assert step["env"]["CLAUDE_LIVE_PREPARE_SCOPE"] == "follow"
+	# The follow rule is active only where the hold switch is on, so both reach the helper.
+	assert step["env"]["CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED"] == "${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}"
+	assert step["run"].index("bash scripts/ci_prepare_template_live_copies.sh") < step["run"].index("tests/test_claude_template_live_parity.py")
+
+
+def test_delta_ci_and_prepush_gate_prepare_the_follow_class_without_history() -> None:
+	"""Issue #12798: the push-to-main delta jobs and the implement pre-push gate prepare follow-class live copies."""
+	delta = (REPO_ROOT / "scripts" / "ci_main_delta.sh").read_text(encoding="utf-8")
+	run_tests = delta[delta.index("ci_main_delta_run_tests()"):delta.index("ci_main_delta_shard_invalid()")]
+	assert "grep -Fxq 'tests/test_claude_template_live_parity.py'" in run_tests
+	assert "CLAUDE_LIVE_PREPARE_SCOPE=follow PYTHONDONTWRITEBYTECODE=1 bash scripts/ci_prepare_template_live_copies.sh" in run_tests
+	# run-shard runs its slice through run-tests, so both delta jobs are covered.
+	assert 'ci_main_delta_run_tests "${shard_index}/${shard_count}"' in delta
+	gate = (REPO_ROOT / "scripts" / "prepush_test_gate_run.sh").read_text(encoding="utf-8")
+	prepare = gate.index('"${support}/sync_claude_live_copies.py" --root "${source_real}"')
+	assert "sync --dry-run --follow-class-only --before HEAD --after HEAD" in gate[prepare:prepare + 300]
+	# On the throwaway PR tree, before its one-commit repository is built.
+	assert gate.index('root}/source/${overlay}') < prepare < gate.index("fresh, local, one-commit Git repository")
+	# Every path that runs the wrapper stages the trusted helper beside it.
+	review_gate = (REPO_ROOT / "scripts" / "review_autofix_step_prepush_test_gate.sh").read_text(encoding="utf-8")
+	assert 'install -m 0644 "${helper}" "${copy_dir}/sync_claude_live_copies.py"' in review_gate
+	implement_gate = (REPO_ROOT / "scripts" / "implement_step_prepush_test_gate.sh").read_text(encoding="utf-8")
+	assert 'install -m 0644 "${found}" "${fallback}/sync_claude_live_copies.py"' in implement_gate
+	assert 'gate_log "outcome=note reason=claude_follow_helper_absent"' in gate
+	jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+	for job, name in (("tests-main-delta", "Run the delta tests"), ("tests-main-delta-shards", "Run the delta test shard")):
+		step = next(step for step in jobs[job]["steps"] if step.get("name") == name)
+		assert step["env"]["CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED"] == "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}", job
+		assert step["env"]["CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED"] == "${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}", job
+
+
+def test_review_prompts_drop_the_follow_sentence_when_the_rule_is_off() -> None:
+	"""Issue #12798: `false` also removes the follow guidance from the reviewer and consolidator prompts and the editor."""
+	sentence = "template inside a PR is expected (it follows after the merge)"
+	for prompt in ("review-reviewer-checklist.txt", "review-consolidator.txt"):
+		assert sentence in (REPO_ROOT / "prompts" / prompt).read_text(encoding="utf-8"), prompt
+	for script in ("review_run_reviewers.sh", "review_consolidate.sh"):
+		text = (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")
+		assert f"grep -v -F '{sentence}'" in text, script
+	jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8"))["jobs"]
+	env = jobs["codex-agent"]["env"]
+	assert env["CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED"] == "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}"
+	assert env["CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED"] == "${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}"

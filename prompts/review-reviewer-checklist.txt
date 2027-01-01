@@ -68,6 +68,7 @@ Review this lens only for workflow YAML, `.claude/*`, MCP config, `scripts/*` en
 Flag only concrete cases where changed code introduces implicit execution without a documented gate, kill switch, or invocation guard; expands effective state or capability scope beyond what the change declares; or creates a declared-vs-effective capability gap across those surfaces.
 Use the standard finding format from the first eight lenses when reporting an issue under this lens.
 Emit NONE when the diff does not touch those surfaces or when the touched surfaces are already properly gated and scoped.
+In coding-workflows, a `.claude/commands/*.md` or `.claude/docs/*.md` live copy that lags its `workflow-templates/.claude/` template inside a PR is expected (it follows after the merge). It is not a finding and not an excluded path. Files listed in `.github/ai/claude_template_divergence.json`, `.claude/hooks/` and `.claude/settings.json` are not covered by this rule.
 
 TASK COMPLETENESS / INTENT GAPS
 

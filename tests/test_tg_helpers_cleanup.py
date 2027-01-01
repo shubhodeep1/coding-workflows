@@ -99,6 +99,10 @@ if "api.telegram.org" in url:
 	mode = config.get("tg_modes", {}).get(msg_id, "ok")
 	if mode == "transport":
 		sys.exit(28)
+	if mode == "slow":
+		import time
+		time.sleep(5)
+		respond(200, '{"ok":true,"result":true}')
 	if mode == "ok":
 		respond(200, '{"ok":true,"result":true}')
 	if mode == "not_found":
@@ -458,3 +462,51 @@ def test_unresolved_identity_is_looked_up_once_per_process(tmp_path: Path) -> No
 	result, calls = _run(tmp_path, "tg_cleanup_phase_msgs 42 plan; tg_cleanup_msgs 42", pages, user_mode="403")
 	assert sum(1 for c in calls if c.startswith("GET user")) <= 2
 	assert result.stderr.count("could not resolve the GH_TOKEN identity") == 1
+
+
+# --- #12835: optional time budget for tg_cleanup_msgs ----------------------
+
+
+def _budget_lines(result: subprocess.CompletedProcess) -> list[str]:
+	return [line for line in result.stderr.splitlines() if "TG_CLEANUP " in line]
+
+
+def test_budget_stops_cleanup_and_keeps_remaining_comments(tmp_path: Path) -> None:
+	# The slow delete (5 s) outlasts the 4 s budget. The deadline is
+	# floor(start) + 4 and is set before the identity read and the snapshot,
+	# so at least 3 s remain for that setup before the first delete.
+	pages = {1: [_comment(1, "<!-- tg_cleanup:21,22 -->"), _comment(2, "<!-- tg_cleanup:23 -->")]}
+	result, calls = _run(tmp_path, "tg_cleanup_msgs 42", pages, tg_modes={"21": "slow"},
+		TG_CLEANUP_BUDGET_SECS="4")
+	assert _tg_ids(calls) == ["21"]
+	assert _deleted(calls) == []
+	assert _budget_lines(result) == ["::warning::TG_CLEANUP outcome=budget_exhausted issue=42 left=2"]
+	assert not _warnings(result)
+
+
+def test_budget_zero_deletes_nothing(tmp_path: Path) -> None:
+	pages = {1: [_comment(1, "<!-- tg_cleanup:21 -->")]}
+	result, calls = _run(tmp_path, "tg_cleanup_msgs 42", pages, TG_CLEANUP_BUDGET_SECS="0")
+	assert calls == []
+	assert _budget_lines(result) == ["::warning::TG_CLEANUP outcome=budget_exhausted issue=42 left=unknown"]
+
+
+def test_budget_is_shared_across_calls(tmp_path: Path) -> None:
+	pages = {1: [_comment(1, "<!-- tg_cleanup:21,22 -->")]}
+	result, calls = _run(tmp_path, "tg_cleanup_msgs 42; tg_cleanup_msgs 43", pages, tg_modes={"21": "slow"},
+		TG_CLEANUP_BUDGET_SECS="4")
+	first_tg = next(i for i, c in enumerate(calls) if c.startswith("TG "))
+	assert all(not c.startswith("GET ") for c in calls[first_tg:])
+	assert _tg_ids(calls) == ["21"]
+	assert _budget_lines(result) == [
+		"::warning::TG_CLEANUP outcome=budget_exhausted issue=42 left=1",
+		"::warning::TG_CLEANUP outcome=budget_exhausted issue=43 left=unknown",
+	]
+
+
+def test_invalid_budget_means_no_limit(tmp_path: Path) -> None:
+	pages = {1: [_comment(1, "<!-- tg_cleanup:21 -->"), _comment(2, "<!-- tg_cleanup:22 -->")]}
+	result, calls = _run(tmp_path, "tg_cleanup_msgs 42", pages, TG_CLEANUP_BUDGET_SECS="abc")
+	assert _deleted(calls) == [1, 2]
+	assert _tg_ids(calls) == ["21", "22"]
+	assert _budget_lines(result) == []

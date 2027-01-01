@@ -4216,6 +4216,7 @@ def test_dispatch_wrappers_and_reusable_workflow() -> None:
 # fixed-token UNBLOCK_SUPPORT_RESOLVE reason line, and success prints outcome=ok.
 _UNBLOCK_SUPPORT_RESOLVE_TOKENS = frozenset({
 	"identity",
+	"main_read_failed",
 	"main_unprotected",
 	"stable_tag_unavailable",
 	"annotated_tag_unavailable",
@@ -4250,7 +4251,7 @@ def test_resolve_support_fail_exits_print_a_fixed_reason() -> None:
 		if re.search(r"\bexit\b", line):
 			assert i > 0 and 'echo "::error::' in lines[i - 1], line
 	fail_lines = [line for line in lines if _UNBLOCK_SUPPORT_RESOLVE_FAIL.match(line)]
-	assert len(error_indexes) == len(fail_lines) == 6
+	assert len(error_indexes) == len(fail_lines) == 7
 	assert len(tokens) == len(set(tokens))
 	assert set(tokens) == _UNBLOCK_SUPPORT_RESOLVE_TOKENS
 	for line in lines:

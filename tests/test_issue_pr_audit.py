@@ -1000,6 +1000,20 @@ def test_redacted_repo_ignores_producer_body_markers() -> None:
 	assert ipa.creating_automation(provenance, None, body_markers=False) == ""
 
 
+def test_redacted_repo_ignores_audit_fix_marker() -> None:
+	# AUD-002 (#12800): D7 also covers the audit-fix marker of a redacted repository.
+	assert ipa.creating_automation(_item(body=AUDIT_FIX_ISSUE_BODY), None) == "issue-pr-audit-fix"
+	assert ipa.creating_automation(_item(body=AUDIT_FIX_ISSUE_BODY), None, body_markers=False) == ""
+	assert ipa.clean_category(_item(body=AUDIT_FIX_ISSUE_BODY), None, _settings(redacted_repo=True)) == "human_issue_clean"
+	# The attribution marker and the fingerprint parser accept the same first line.
+	assert ipa.AUDIT_FIX_MARKER_RE.match(AUDIT_FIX_ISSUE_BODY.splitlines()[0])
+	# The digest entry follows the same D7 gate; the public category never reads body markers.
+	for redacted, expected in ((False, "issue-pr-audit-fix"), (True, "")):
+		digest_entry = ipa._digest_item(_item(body=AUDIT_FIX_ISSUE_BODY), None, redacted, _act_raw(), _settings(), now=NOW)
+		assert digest_entry["automation"] == expected
+		assert digest_entry["automation_category"] == "person"
+
+
 def test_fast_close_skips_delivered_producer_issues() -> None:
 	# #12099: a producer-marked issue the merged sweep closed as delivered is not fast_close.
 	settings = _settings()
@@ -1056,6 +1070,10 @@ def test_duplicate_title_review_followups_same_pr_still_flagged() -> None:
 	assert "duplicate_title" in ipa.waste_signals(first, None, [first, second], settings)
 
 
+# AUD-002 (#12800): an issue filed by scripts/issue_pr_audit_act.py build_issue.
+AUDIT_FIX_ISSUE_BODY = "<!-- ai:audit-fix:v1 fp=827f4592f8b4 report=2026-12-18 aud=AUD-002 -->\nThis issue was filed by the daily issue/PR audit."
+
+
 # AUD-002 (#11924): marker-identified pipeline issues, one body per producer.
 AUTOMATION_MARKER_BODIES = [
 	("review-unreachable-followup", "Findings the review loop could not apply.\n\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"),
@@ -1063,6 +1081,7 @@ AUTOMATION_MARKER_BODIES = [
 	("check-triage", "<!-- check-failure-triage:fp=" + "a" * 64 + " -->\r\nA check failed on main."),
 	("ci-budget-watch", "<!-- ai:ci-budget:v1 kind=job subject=ci.yml -->\nThe CI budget was exceeded."),
 	("security-audit", "<!-- ai:security-finding:SEC-2026-11-30-003 -->\nA security finding."),
+	("issue-pr-audit-fix", AUDIT_FIX_ISSUE_BODY),
 ]
 
 

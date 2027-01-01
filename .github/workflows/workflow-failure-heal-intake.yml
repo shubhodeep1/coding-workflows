@@ -172,6 +172,9 @@ jobs:
       # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
       # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
       HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
+      # Harness templates (#12802): a diagnosis_harness validation report's harness family adds
+      # that family's templates and the _shared ones to the frozen heal scope; 'false' turns it off.
+      HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED: ${{ vars.HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED || 'true' }}
       # Script closure (#12242): the failing step's scripts also bring the top-level scripts they
       # source, run or import (depth 3, trusted branches only); 'false' turns it off. The reserve
       # (0-20) caps step scripts plus closure paths ahead of the subject reserve.
@@ -718,6 +721,9 @@ jobs:
       # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
       # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
       HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
+      # Harness templates (#12802): a diagnosis_harness validation report's harness family adds
+      # that family's templates and the _shared ones to the frozen heal scope; 'false' turns it off.
+      HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED: ${{ vars.HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED || 'true' }}
       # Script closure (#12242): the failing step's scripts also bring the top-level scripts they
       # source, run or import (depth 3, trusted branches only); 'false' turns it off. The reserve
       # (0-20) caps step scripts plus closure paths ahead of the subject reserve.
