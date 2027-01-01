@@ -188,13 +188,13 @@ def test_failed_sonnet_slot_is_not_retried_on_itself(tmp_path: Path) -> None:
 	assert len(result["prepares"]) == 1
 
 
-def test_panel_lists_both_claude_pool_seats() -> None:
-	# Sonnet joins Opus as a second Claude pool seat (four-seat panel trial).
+def test_panel_is_opus_and_luna() -> None:
+	# Two-seat panel after the 2026-12-25..2027-01-01 reviewer measurement: the
+	# Sonnet and GLM seats added no must-fix finding beyond Opus + Luna. Opus
+	# stays first so risk-tier trivial keeps it as the one seat.
 	smoke = (REPO_ROOT / ".github" / "workflows" / "opencode-live-smoke.yml").read_text(encoding="utf-8")
-	# Sonnet is last so the positional risk-tier lite pair stays Opus + GLM and
-	# a pool outage cannot skip both of its seats.
-	assert "  REVIEWER_MODELS: |\n    anthropic/claude-opus-5.5\n    z-ai/glm-5.3-flash\n    openai/gpt-6-luna\n    anthropic/claude-sonnet-5.5\n" in WORKFLOW.read_text(encoding="utf-8")
-	assert "      REVIEWER_MODELS: |\n        anthropic/claude-opus-5.5\n        z-ai/glm-5.3-flash\n        openai/gpt-6-luna\n        anthropic/claude-sonnet-5.5\n" in smoke
+	assert "  REVIEWER_MODELS: |\n    anthropic/claude-opus-5.5\n    openai/gpt-6-luna\n  #" in WORKFLOW.read_text(encoding="utf-8")
+	assert "      REVIEWER_MODELS: |\n        anthropic/claude-opus-5.5\n        openai/gpt-6-luna\n      OPENROUTER_API_KEY" in smoke
 
 
 @pytest.mark.parametrize("rc", ["75", "76"])
