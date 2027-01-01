@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nPlan for issue #12758: overwrite the smoke canary file\n\nPlanning ref: `a008b3a5d9c87e7e2395f06dbff3e9a32cc58e17` on `main`. I did not read any files; the plan follows the issue text.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check test\nACCEPTANCE: post-merge none: this only changes a smoke canary data file, and no workflow depends on what it says\n\n## Functions or modules to implement\nNone. Replace everything in `tests/e2e_smoke_canary.txt` with exactly these three lines, with a newline after the last one:\n```\nstatus: ok\nrun_id: 53078377760\nupdated-by: ai-pipeline\n```\nThe issue gives the equivalent command: `printf 'status: ok\\nrun_id: 53078377760\\nupdated-by: ai-pipeline\\n' > tests/e2e_smoke_canary.txt`.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Replace the whole file\n- Chosen: overwrite the file completely with the three lines.\n- Alternatives considered: editing individual lines in place.\n- Why: the issue asks for exactly three lines and nothing else, and a full overwrite guarantees that.\n\n## Security considerations\nNo trust boundary, endpoint or input handling is touched. The file holds no secrets. One line is a public run ID, as the issue specifies.\n\n## Potential risks or edge cases\n- The file must end in one newline, with no blank line after it.\n- No other file may change. That includes changelog and agents fragments, because the issue forbids touching anything else.\n\n## Testing considerations\n- `git diff --stat` should list only `tests/e2e_smoke_canary.txt`.\n- `wc -l` on the file should print 3.\n- Comparing the file byte-for-byte with the output of the printf command above should show no difference.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one data file to overwrite, so scope matches the request exactly. Nothing needs to be reused or added.\n\n## Pre-execution self-check\n- The plan changes only the one file the issue allows.\n- The content matches the issue exactly.\n- No new directories are created.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2027-01-01T03:13:24Z newest=2027-01-01T03:09:13Z -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "b456dce5b80bbee79efb07e068c97e4844a916214e64a8803d088187701efb5b",
+  "lineage": {
+    "issue_number": 12758,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53080246831",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53080246831",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12758"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20270101031844_17eb95ef10",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12758,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53080246831"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12758",
+  "timestamps": {
+    "created_at": "2027-01-01T03:18:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
