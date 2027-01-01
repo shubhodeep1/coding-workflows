@@ -210,6 +210,9 @@ UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 #   ci-budget-watch              scripts/ci_budget_watch.py
 #   security-audit               scripts/security_audit.sh and the review
 #                                security pass advisories (same marker)
+#   issue-pr-audit-fix           scripts/issue_pr_audit_act.py (first line,
+#                                build_issue); fields copy AUDIT_FIX_MARKER_RE
+#                                (AUD-002, #12800)
 # Body text is untrusted, so creating_automation() honours these only for a
 # trusted author (is_trusted_author). normalize_item matches them against the
 # uncut body and keeps the first match in ``body_marker_automation``, because the
@@ -221,6 +224,7 @@ AUTOMATION_BODY_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
 	("check-triage", re.compile(r"^<!-- check-failure-triage:fp=[0-9a-f]{64} -->[ \t]*\r?$", re.MULTILINE)),
 	("ci-budget-watch", re.compile(r"^<!-- ai:ci-budget:v1 kind=[^\r\n<>]{1,500} -->[ \t]*\r?$", re.MULTILINE)),
 	("security-audit", re.compile(r"^<!-- ai:security-finding:[A-Za-z0-9][A-Za-z0-9._:-]{0,119} -->[ \t]*\r?$", re.MULTILINE)),
+	("issue-pr-audit-fix", re.compile(r"^<!-- ai:audit-fix:v1 fp=[0-9a-f]{12} report=[0-9]{4}-[0-9]{2}-[0-9]{2} aud=AUD-[0-9]{3} -->[ \t]*\r?$", re.MULTILINE)),
 )
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 # AUD-005 (#12468): the ai/plan-autopilot-<YYYYMMDD>-<sha7>[-2|-3] part copies
