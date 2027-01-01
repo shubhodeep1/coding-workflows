@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2027-01-01.md\",\"issues\":[{\"id\":\"absent-ci-handoff\",\"title\":\"pr_checks_lib: reason= on auto-merge wait timeouts and early hand-off when CI is absent\",\"priority\":1},{\"id\":\"force-tick-clone-classifier\",\"title\":\"memory_helpers: classify more force-tick clone failures (auth, ref, local_fs)\",\"priority\":2},{\"id\":\"collector-pat-reserve\",\"title\":\"collect_workflow_logs: stop optional fetches below a PAT reserve and don't retry primary-limit 403s\",\"priority\":2},{\"id\":\"remediation-precheck-prepush\",\"title\":\"implement pre-push gate: skip when the remediation no-code guard will refuse the commit\",\"priority\":3},{\"id\":\"processing-report-and-cleanup\",\"title\":\"Record workflow-optimization-2027-01-01.md verdicts and delete the source doc\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"absent-ci-handoff\",\"to\":\"processing-report-and-cleanup\"},{\"from\":\"force-tick-clone-classifier\",\"to\":\"processing-report-and-cleanup\"},{\"from\":\"collector-pat-reserve\",\"to\":\"processing-report-and-cleanup\"},{\"from\":\"remediation-precheck-prepush\",\"to\":\"processing-report-and-cleanup\"},{\"from\":\"absent-ci-handoff\",\"to\":\"collector-pat-reserve\"},{\"from\":\"absent-ci-handoff\",\"to\":\"remediation-precheck-prepush\"},{\"from\":\"collector-pat-reserve\",\"to\":\"force-tick-clone-classifier\"},{\"from\":\"collector-pat-reserve\",\"to\":\"remediation-precheck-prepush\"},{\"from\":\"force-tick-clone-classifier\",\"to\":\"remediation-precheck-prepush\"}]}",
+  "fingerprint": "5c9d0ba031db40f630f735c6175962a186d65a8ac9ff6d97a23ee4b1227e6d97",
+  "lineage": {
+    "issue_number": 12791,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53093177674",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53093177674",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20270101052552_97882588c6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12791,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53093177674"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2027-01-01.md' into 5 issues (tracking #12791)",
+  "timestamps": {
+    "created_at": "2027-01-01T05:25:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
