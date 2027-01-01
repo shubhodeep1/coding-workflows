@@ -928,6 +928,26 @@ def test_compaction_failure_alert_does_not_change_result(
 			assert _TEST_RUN_URL in alerts[0]
 
 
+# Records the SUPPORT_SCRIPTS_DIR that tg_helpers.sh's first gh_helpers.sh
+# lookup would use, so dropping the export from compaction_alert() fails.
+_STUB_TG_RECORDS_SUPPORT_DIR = """printf 'support_scripts_dir=%s\\n' "${SUPPORT_SCRIPTS_DIR:-}" >> "${STUB_TG_LOG}"
+tg_send_msg()
+{
+	printf '%s|%s\\n' "$1" "$2" >> "${STUB_TG_LOG}"
+	return 0
+}
+"""
+
+
+def test_compaction_alert_pins_support_scripts_dir_to_trusted_checkout(tmp_path: Path) -> None:
+	workspace, head = _build_compaction_workspace(tmp_path, tg_stub=_STUB_TG_RECORDS_SUPPORT_DIR)
+	result, _, tg_log = _run_compaction_step(tmp_path, workspace, outcome="success", src_ref=head, compact_rc=3)
+	assert result.returncode == 3, result.stdout + result.stderr
+	lines = _tg_lines(tg_log)
+	assert lines[0] == f"support_scripts_dir={workspace}/.codex-workflow-src/scripts"
+	assert len(lines) == 2 and "reason=compact_failed" in lines[1]
+
+
 def _caller_script_refs(run_text: str) -> list[str]:
 	refs: list[str] = []
 	for line in run_text.splitlines():
