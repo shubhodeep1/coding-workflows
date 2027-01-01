@@ -5311,6 +5311,9 @@ jobs:
             outcome=fail
             [ "${PR_BASE_MISSING_HANDOFF_OUTCOME:-}" != success ] || outcome=blocked
           fi
+          # #12757: the check-triage head-advanced hand-off (ai:blocked, no PR)
+          # is a deliberate skip, not a failed attempt. Job env via GITHUB_ENV.
+          [ "${IMPLEMENT_TRIAGE_HEAD_ADVANCED_SKIP:-}" != true ] || outcome=blocked
           # The repair loop (issue #8427, P3) can leave its final result in run3..run6.
           for g in "${RUNTIME_DIR}"/prepush_gate/run{6,5,4,3}/result.json "${RUNTIME_DIR}/prepush_gate/run2/result.json" "${RUNTIME_DIR}/prepush_gate/run1/result.json"; do
             if [ -f "${g}" ]; then gate="${g}"; break; fi
