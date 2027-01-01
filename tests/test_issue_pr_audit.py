@@ -1007,6 +1007,11 @@ def test_redacted_repo_ignores_audit_fix_marker() -> None:
 	assert ipa.clean_category(_item(body=AUDIT_FIX_ISSUE_BODY), None, _settings(redacted_repo=True)) == "human_issue_clean"
 	# The attribution marker and the fingerprint parser accept the same first line.
 	assert ipa.AUDIT_FIX_MARKER_RE.match(AUDIT_FIX_ISSUE_BODY.splitlines()[0])
+	# The digest entry follows the same D7 gate; the public category never reads body markers.
+	for redacted, expected in ((False, "issue-pr-audit-fix"), (True, "")):
+		digest_entry = ipa._digest_item(_item(body=AUDIT_FIX_ISSUE_BODY), None, redacted, _act_raw(), _settings(), now=NOW)
+		assert digest_entry["automation"] == expected
+		assert digest_entry["automation_category"] == "person"
 
 
 def test_fast_close_skips_delivered_producer_issues() -> None:
