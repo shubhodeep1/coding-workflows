@@ -857,3 +857,34 @@ def test_security_hold_record_beyond_comment_window_uses_full_history(monkeypatc
 	assert "kind=security_hold followup=900 tracker=0 outcome=dispatched" in capsys.readouterr().out
 	# One history read, shared with the stale security-pass check.
 	assert sum(1 for call in calls if call[:1] == ["json"] and "--paginate" in call) == 1
+
+
+@pytest.mark.parametrize("order", ("done_first", "open_first"))
+def test_security_hold_tracker_result_is_per_pr_on_a_shared_tracker(monkeypatch, capsys, order: str) -> None:
+	# Issue #12765: every PR's live-copy entry sits on the one operator-step
+	# tracker, so one PR's entry state must never decide another PR's.
+	entry_done = {42: True, 43: False}
+	reads: list[tuple[int, int]] = []
+
+	def fake_tracker(repository: str, tracker: int, pr_number: int, logins) -> bool:
+		reads.append((tracker, pr_number))
+		return entry_done[pr_number]
+
+	dispatched_prs: list[str] = []
+
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		if arguments[:2] == ["workflow", "run"]:
+			dispatched_prs.append(next(arg for arg in arguments if arg.startswith("pr_number=")))
+		return subprocess.CompletedProcess(arguments, 0, "{}", "")
+
+	monkeypatch.setattr(SWEEP, "_tracker_entry_done", fake_tracker)
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	monkeypatch.setattr(SWEEP, "_post_dispatch_marker", lambda repository, pr_number, body: True)
+	candidates = [(42, HEAD, 0, 555, 1), (43, OLD_HEAD, 0, 555, 1)]
+	if order == "open_first":
+		candidates.reverse()
+	count = SWEEP._resume_security_holds("o/r", "ai-review.yml", "main", candidates, {}, {"bot"})
+	assert count == 1 and dispatched_prs == ["pr_number=42"]
+	assert sorted(reads) == [(555, 42), (555, 43)]
+	out = capsys.readouterr().out
+	assert "pr=43 " in out and "reason=tracker_open" in out

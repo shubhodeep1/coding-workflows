@@ -3254,6 +3254,73 @@ PY
   fi
 fi
 
+# ----- Security-hold resume review runs in full (issue #12765) -----
+# Only a full review (no delta base, no resolution-only remerge diff) may
+# write the security-hold release (review_security_hold_release_decide in
+# scripts/review_apply_fixes.sh), so the review the security-hold sweep
+# dispatched is never narrowed to a final-CI repair delta or a merge-resolve
+# remerge diff. Active when the terminal skip re-armed for
+# security_hold_resume, or the shared marker comments hold a trusted
+# `<!-- ai:security-hold-dispatch:v1 head=<this head> ... -->` (last
+# non-empty line; pipeline login, or github-actions[bot] with author type Bot)
+# with no pipeline review output (editor summary, partial, failure or no-op
+# comment) after it. Runs only where the two delta blocks below could apply,
+# so it adds no API call (the marker comments are shared). A failed check
+# leaves the delta outputs as before (the hold stays, fail closed).
+GATE_SECURITY_HOLD_RESUME="false"
+if [ "${SHOULD_RUN}" = "true" ] && [ "${FINAL_CI_REPAIR}" != "true" ] \
+  && [ "${HEAD_GATE_HELPER_VERIFIED:-false}" = "true" ] \
+  && [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]] && [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+  if [ "${TERMINAL_REARM_REASON:-}" = "security_hold_resume" ]; then
+    GATE_SECURITY_HOLD_RESUME="true"
+  else
+    gate_fetch_marker_comments
+    if [ "${gate_marker_fetch_state}" = "ok" ] && [ -n "${gate_marker_author_login}" ] \
+      && grep -Fq "ai:security-hold-dispatch:v1 head=${pr_head_sha_gate} " "${gate_marker_comments_file}" 2>/dev/null; then
+      if [ "$(GATE_SH_HEAD="${pr_head_sha_gate}" GATE_SH_LOGIN="${gate_marker_author_login}" python3 - "${gate_marker_comments_file}" <<'PY' 2>/dev/null
+import json
+import os
+import re
+import sys
+
+head = os.environ.get("GATE_SH_HEAD", "")
+login = os.environ.get("GATE_SH_LOGIN", "").strip().lower()
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        comments = json.load(fh)
+except (OSError, ValueError):
+    comments = []
+dispatch_re = re.compile(
+    "<!-- ai:security-hold-dispatch:v1 head=" + re.escape(head) + r" followup=(?:0|[1-9][0-9]{0,9}) tracker=(?:0|[1-9][0-9]{0,9}) attempt=[1-9] -->"
+)
+output_re = re.compile(r"review-autofix-failure:v1|AI review/autofix|AI autofix editor summary|Editor changes lost|Editor no-op suspicious|REVIEW_AUTOFIX_PARTIAL_V1")
+dispatch_at = ""
+output_at = ""
+for comment in comments if isinstance(comments, list) else []:
+    if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+        continue
+    author = str(comment.get("author_login") or "").strip().lower()
+    created_at = str(comment.get("created_at") or "")
+    body = comment["body"]
+    if "<!-- ai:security-hold-dispatch:v1 " in body:
+        lines = [line.strip() for line in body.splitlines() if line.strip()]
+        trusted = (login and author == login) or (author == "github-actions[bot]" and str(comment.get("author_type") or "") == "Bot")
+        if trusted and lines and dispatch_re.fullmatch(lines[-1]):
+            dispatch_at = max(dispatch_at, created_at)
+    elif login and author == login and output_re.search(body):
+        output_at = max(output_at, created_at)
+print("true" if dispatch_at and not output_at > dispatch_at else "false")
+PY
+)" = "true" ]; then
+        GATE_SECURITY_HOLD_RESUME="true"
+      fi
+    fi
+  fi
+  if [ "${GATE_SECURITY_HOLD_RESUME}" = "true" ]; then
+    echo "UNREACHABLE_SECURITY_HOLD op=gate_full_review pr=${PR_NUMBER} head=${pr_head_sha_gate} reason=security_hold_resume"
+  fi
+fi
+
 # ----- Final-CI repair delta review (docs/plans/final-ci-failure-ci-fix-plan.md Phase 3) -----
 # A head that is a verified final-CI repair commit (review_head_gate.sh
 # final-ci-repair: trusted marker with repair=<head>, single parent `from`,
@@ -3273,7 +3340,7 @@ case "${final_ci_delta_switch}" in
   *) echo "::warning::FINAL_CI_REPAIR_DELTA_REVIEW_ENABLED has an unrecognised value; repair heads are reviewed in full. Use true or false." ;;
 esac
 if [ "${SHOULD_RUN}" = "true" ] && [ "${FINAL_CI_REPAIR}" != "true" ] \
-  && [ "${final_ci_delta_switch}" = "true" ] \
+  && [ "${final_ci_delta_switch}" = "true" ] && [ "${GATE_SECURITY_HOLD_RESUME:-false}" != "true" ] \
   && [ "${HEAD_GATE_HELPER_VERIFIED:-false}" = "true" ] \
   && [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]] && [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
   gate_fetch_marker_comments
@@ -3309,7 +3376,7 @@ case "${merge_resolve_delta_switch}" in
   *) echo "::warning::MERGE_RESOLVE_DELTA_REVIEW_ENABLED has an unrecognised value; resolution heads are reviewed in full. Use true or false." ;;
 esac
 if [ "${SHOULD_RUN}" = "true" ] && [ "${FINAL_CI_REPAIR}" != "true" ] && [ -z "${REVIEW_DIFF_BASE_SHA}" ] \
-  && [ "${merge_resolve_delta_switch}" = "true" ] \
+  && [ "${merge_resolve_delta_switch}" = "true" ] && [ "${GATE_SECURITY_HOLD_RESUME:-false}" != "true" ] \
   && [ "${HEAD_GATE_HELPER_VERIFIED:-false}" = "true" ] \
   && [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]] && [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
   gate_fetch_marker_comments

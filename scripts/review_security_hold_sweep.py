@@ -663,7 +663,10 @@ def _tracker_entry_done(repository: str, tracker: int, pr_number: int, logins: A
 def _resume_security_holds(repository: str, workflow_name: str, default_branch: str, candidates: list[tuple[int, str, int, int, int]], states: dict[int, Any] | None, tracker_logins: Any) -> int:
 	"""Dispatch one review per security-hold key whose follow-up is done; returns the count."""
 	dispatched = 0
-	tracker_done: dict[int, bool | None] = {}
+	# Keyed by (tracker, pr): the tracker issue is shared by every PR of the
+	# repository and _tracker_entry_done reads the PR's own
+	# review-live-copy-<pr> entry (issue #12765).
+	tracker_done: dict[tuple[int, int], bool | None] = {}
 	for pr_number, head_sha, followup, tracker, attempt in candidates:
 		prefix = f"pr={pr_number} head={head_sha} kind=security_hold followup={followup} tracker={tracker}"
 		if followup > 0:
@@ -679,12 +682,13 @@ def _resume_security_holds(repository: str, workflow_name: str, default_branch: 
 				continue
 			reason_text = f"its security follow-up issue #{followup} is closed as completed"
 		else:
-			if tracker not in tracker_done:
-				tracker_done[tracker] = _tracker_entry_done(repository, tracker, pr_number, tracker_logins)
-			if tracker_done[tracker] is None:
+			tracker_key = (tracker, pr_number)
+			if tracker_key not in tracker_done:
+				tracker_done[tracker_key] = _tracker_entry_done(repository, tracker, pr_number, tracker_logins)
+			if tracker_done[tracker_key] is None:
 				_log(f"{prefix} outcome=skip reason=tracker_unavailable")
 				continue
-			if not tracker_done[tracker]:
+			if not tracker_done[tracker_key]:
 				_log(f"{prefix} outcome=skip reason=tracker_open")
 				continue
 			reason_text = f"its operator-step entry on tracker issue #{tracker} is done"
