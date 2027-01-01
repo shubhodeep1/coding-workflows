@@ -84,6 +84,9 @@
 # forward PREPUSH_TEST_GATE_SHARDS / PREPUSH_TEST_GATE_LARGE_FILE_TESTS to the
 # module, because the container gets no environment from the runner
 # (issue #8190). Values that are not plain digits are dropped.
+# PREPUSH_HEAD_RERUN_ENABLED (default true, issue #12801) is forwarded only as
+# the fixed literal `false`, when it is false/0/no/off; any other value
+# forwards nothing and the module keeps its default (head re-run on).
 #
 # Always exits 0: the outcome is in <out-dir>/result.json (schema
 # prepush_test_gate.v1). Failures of the wrapper itself produce a synthetic
@@ -506,6 +509,14 @@ if [ -n "${nested_nm_root}" ] && nested_real="$(realpath -e "${nested_nm_root}" 
 	done < <(find "${nested_real}" -mindepth 1 -maxdepth 6 -type d \( -name node_modules -prune -print0 -o -name '.*' -prune \) 2>/dev/null | sort -z)
 fi
 [ -z "${large_file_tests}" ] || extra_env+=(--env "PREPUSH_TEST_GATE_LARGE_FILE_TESTS=${large_file_tests}")
+# The head re-run switch (issue #12801): never the raw value, only `false`.
+head_rerun_switch="${PREPUSH_HEAD_RERUN_ENABLED:-true}"
+# Trim only the ends, like the module's `.strip()`: "o ff" stays on in both.
+head_rerun_switch="${head_rerun_switch#"${head_rerun_switch%%[![:space:]]*}"}"
+head_rerun_switch="${head_rerun_switch%"${head_rerun_switch##*[![:space:]]}"}"
+case "${head_rerun_switch,,}" in
+	false|0|no|off) extra_env+=(--env PREPUSH_HEAD_RERUN_ENABLED=false) ;;
+esac
 [ -z "${shards}" ] || run_extra+=(--shards "${shards}")
 if [ -n "${tests_file_real}" ]; then
 	mounts+=(--mount "type=bind,src=${root}/tests.txt,dst=/gate/tests.txt,readonly")
