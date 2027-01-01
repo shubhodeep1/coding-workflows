@@ -2730,6 +2730,17 @@ _mt_lease_idle_probe()
 # rotation probe still gets the unfiltered hard list. Needs the staged helpers
 # and MERGE_LEASE_GREEN_UNPARK_ENABLED not `false` (tick_green_lib). No API
 # call is added: a due waiter uses its candidate statuses read in the cap.
+# Issue #12846 (merge on hold; extends the #11331 merge on grant): a kept
+# holder whose eligibility call this tick set MERGE_LEASE_REQUIRED_CHECKS_GREEN
+# with a head_gate gate, no infra re-run hold and no live CI gets
+# _mt_merge_lease_grant_merge (the merge-on-grant gates, switches and head
+# binding, unchanged) after its `outcome=held` line, which is kept as is. Logs
+# `outcome=merged_on_hold reason=head_approved_green method=<m> head=<sha>` or
+# `outcome=merge_on_hold_skipped reason=<token>` (the merge-on-grant tokens,
+# plus merge_controller_owns when the merge controller owns the PR: no merge
+# call). API: none while CI runs (the flag comes from reads already made);
+# for a green holder, the merge-on-grant gate reads and merge call. A closed
+# holder is released as holder_closed on the next tick, as before.
 _mt_merge_lease_tick()
 {
 	local tick_prs_json="$1" tick_base_filter="$2"
@@ -2749,6 +2760,9 @@ _mt_merge_lease_tick()
 	local tick_lane_exclude tick_priority_deferred tick_scan_gone="" tick_starve_d4=""
 	# Hold labels (Refs #9969): newline-separated label names from the listing.
 	local tick_holder_labels="" tick_first_labels=""
+	# Issue #12846: this tick's eligibility call read the holder's head as
+	# approved and green (merge on hold; see the header).
+	local tick_mh_green=0
 	# Issue #9987: the gate the granted waiter's eligibility rested on
 	# (MERGE_LEASE_ELIGIBLE_GATE); judge_decision routes the grant to the judge.
 	local tick_first_gate="" tick_gate_field="" tick_dispatch_fn=""
@@ -2946,6 +2960,7 @@ _mt_merge_lease_tick()
 		fi
 		if [ "${MERGE_LEASE_STATE}" = "held" ]; then
 			tick_reason=""
+			tick_mh_green=0
 			tick_held_why="holder_open"
 			tick_merged="false"
 			tick_holder_head=""
@@ -2982,6 +2997,13 @@ _mt_merge_lease_tick()
 						esac
 					fi
 				elif [ -n "${tick_login}" ]; then
+					# Issue #12846: captured first, because later calls in this arm
+					# (the ready-waiter scan, the head-runs read) rewrite these
+					# globals. No API call: the eligibility call's own reads.
+					if [ "${MERGE_LEASE_REQUIRED_CHECKS_GREEN:-false}" = "true" ] && [ "${MERGE_LEASE_ELIGIBLE_GATE:-}" = "head_gate" ] \
+						&& [ "${MERGE_LEASE_INFRA_RERUN_HELD:-false}" != "true" ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" != "true" ]; then
+						tick_mh_green=1
+					fi
 					# #9983 G1/G4: kept past the head-gate grace by a live run.
 					if [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" = "true" ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ]; then
 						tick_held_why="holder_runs_active"
@@ -3071,6 +3093,20 @@ _mt_merge_lease_tick()
 			if [ -z "${tick_reason}" ]; then
 				_mt_log "MERGE_LEASE pr=${MERGE_LEASE_PR} base=${tick_base} mode=tick outcome=held reason=${tick_held_why}"
 				[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric held "${tick_base}" "${MERGE_LEASE_PR}" tick "${tick_held_why}" "$(_merge_lease_metric_hold_seconds "${MERGE_LEASE_ACQUIRED:-0}" 2>/dev/null)" "${tick_waiters}" || true
+				# Issue #12846: a holder granted while its checks were pending
+				# is merged once this tick read its head approved and green
+				# (merge on grant runs only at the grant). Same gates as
+				# merge on grant; a controller-owned PR is left to it.
+				if [ "${tick_mh_green}" = 1 ] && [ -n "${tick_holder_row}" ]; then
+					if declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+						&& _mc_owns "${tick_base}" "$(jq -r '.head_repo // "-"' <<< "${tick_holder_row}" 2>/dev/null)" - - "${MERGE_LEASE_PR}" "${tick_holder_head}"; then
+						_mt_log "MERGE_LEASE pr=${MERGE_LEASE_PR} base=${tick_base} mode=tick outcome=merge_on_hold_skipped reason=merge_controller_owns"
+					elif _mt_merge_lease_grant_merge "${tick_holder_row}" "${tick_base}"; then
+						_mt_log "MERGE_LEASE pr=${MERGE_LEASE_PR} base=${tick_base} mode=tick outcome=merged_on_hold reason=head_approved_green method=${_MT_MERGE_ON_GRANT_METHOD} head=${tick_holder_head}"
+					else
+						_mt_log "MERGE_LEASE pr=${MERGE_LEASE_PR} base=${tick_base} mode=tick outcome=merge_on_hold_skipped reason=${_MT_MERGE_ON_GRANT_REASON:-unknown}"
+					fi
+				fi
 				_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" "${MERGE_LEASE_PR}" "${MERGE_LEASE_ACQUIRED:-0}" "${MERGE_LEASE_PR}" || true
 				continue
 			fi
@@ -3557,7 +3593,7 @@ _mt_merge_lease_holder_redispatch_on()
 }
 
 # _mt_merge_lease_holder_redispatch <base> <live rows> <gate_ok> <ci_active>
-# <heads> <read rows> <released> (issue #10571). A merge-lease holder that
+# <heads> <read rows> <released> [<merged>] (issue #10571). A merge-lease holder that
 # waited on an earlier holder (`MERGE_LEASE ... mode=merge outcome=wait
 # reason=holder_shares_paths`) gets no wait label (_merge_lease_gate_multi),
 # so nothing re-dispatched it once that holder left but the 30-minute review
@@ -3567,6 +3603,10 @@ _mt_merge_lease_holder_redispatch_on()
 # one `pr listed_head head_ref` line per holder the release pass checked, and
 # <read rows> the rows as read (for the blocker= field). For each live
 # holder H in record order the first check that fails decides:
+#   merged_on_hold         H is in <merged> (optional space-padded PR list,
+#                          issue #12846): the tick's merge-on-hold call for H
+#                          succeeded this tick. No marker write, no dispatch;
+#                          H still counts as an earlier holder for the rest;
 #   already_dispatched     `H:<listed head>` is in MERGE_LEASE_REDISPATCHED;
 #   head_gate_not_success  the release pass read no confirmed pipeline
 #                          ai-review/head-gate success on H's listed head
@@ -3620,6 +3660,7 @@ _mt_merge_lease_holder_redispatch_on()
 _mt_merge_lease_holder_redispatch()
 {
 	local rd_base="$1" rd_rows="$2" rd_gate_ok="${3:- }" rd_ci_active="${4:- }" rd_heads="${5:-}" rd_read_rows="${6:-}" rd_released="${7:- }"
+	local rd_merged="${8:- }"
 	local rd_line rd_h rd_row_head rd_listed rd_ref rd_reason rd_blocker rd_own rd_live rd_earlier rd_e rd_e_head rd_runs_rc rd_rc
 	local rd_r rd_log_head rd_waited rd_flag rd_left
 	local -a rd_row_arr=() rd_before=()
@@ -3637,6 +3678,12 @@ _mt_merge_lease_holder_redispatch()
 		[[ "${rd_listed}" =~ ^[0-9a-f]{40}$ ]] || rd_listed=""
 		[ "${rd_ref:--}" != "-" ] || rd_ref=""
 		rd_log_head="${rd_listed:-${rd_row_head:--}}"
+		# Issue #12846: merged on hold this tick; a review dispatch on its
+		# approved, unchanged head would take the clean_same_head skip.
+		if [[ "${rd_merged}" == *" ${rd_h} "* ]]; then
+			_mt_log "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base} head=${rd_log_head} outcome=skipped reason=merged_on_hold blocker=-"
+			continue
+		fi
 		rd_reason=""
 		rd_blocker=""
 		rd_live=""
@@ -3838,6 +3885,12 @@ _mt_merge_lease_holder_redispatch()
 # files read per idle holder whose recorded
 # paths share nothing with an earlier holder; per dispatch one
 # compare-and-swap write and one workflow dispatch.
+# Issue #12846: as the single-holder tick's merge on hold. The release pass
+# marks a holder green from its eligibility call (no API call); after that
+# holder's `outcome=held ... holders=<n>` line the kept-holder loop runs
+# _mt_merge_lease_grant_merge on its listed row (merged_on_hold /
+# merge_on_hold_skipped lines), and a merged holder is not re-dispatched
+# (MERGE_LEASE_HOLDER_REDISPATCH ... reason=merged_on_hold).
 # Fail-open: every failure logs and returns 0.
 _mt_merge_lease_tick_multi()
 {
@@ -3889,6 +3942,9 @@ _mt_merge_lease_tick_multi()
 	# Issue #10571: release-pass facts for the kept-holder re-dispatch
 	# (_mt_merge_lease_holder_redispatch); no extra call fills them.
 	local tm_rd_gate_ok=" " tm_rd_ci_active=" " tm_rd_heads="" tm_rd_read_rows="" tm_rd_released=" " tm_rd_head_ref=""
+	# Issue #12846: holders read approved and green in the release pass, and
+	# holders whose merge call succeeded this tick (space-padded PR lists).
+	local tm_mh_green=" " tm_mh_merged=" " tm_mh_row="" tm_mh_head=""
 	# The ready-waiter scan's answer for this base (0 found, 1 none, empty not
 	# run yet): computed once and reused for every conflicting holder.
 	local tm_rwe_result=""
@@ -3964,6 +4020,11 @@ _mt_merge_lease_tick_multi()
 				# kept-holder re-dispatch below (no extra call).
 				if [ "${MERGE_LEASE_ELIGIBLE_GATE:-}" = "head_gate" ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" = "true" ]; then
 					tm_rd_gate_ok="${tm_rd_gate_ok}${tm_h} "
+				fi
+				# Issue #12846: as the single-holder tick's tick_mh_green.
+				if [ "${MERGE_LEASE_REQUIRED_CHECKS_GREEN:-false}" = "true" ] && [ "${MERGE_LEASE_ELIGIBLE_GATE:-}" = "head_gate" ] \
+					&& [ "${MERGE_LEASE_INFRA_RERUN_HELD:-false}" != "true" ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" != "true" ]; then
+					tm_mh_green="${tm_mh_green}${tm_h} "
 				fi
 				if [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ] \
 					|| { [ "${MERGE_LEASE_CI_ACTIVE:-}" = "unknown" ] && [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" = "true" ]; }; then
@@ -4120,13 +4181,29 @@ _mt_merge_lease_tick_multi()
 		esac
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=held reason=${tm_held_why} holders=${tm_count}"
 		[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric held "${tm_base}" "${tm_h}" tick "${tm_held_why}" "$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" "${tm_waiters}" "${tm_h}" || true
+		# Issue #12846: merge on hold, as the single-holder tick.
+		if [ "${tm_p2}" = 1 ] && [[ "${tm_mh_green}" == *" ${tm_h} "* ]]; then
+			tm_mh_row="$(printf '%s\n' "${tm_prs_json}" | jq -c --argjson n "${tm_h}" --arg b "${tm_base}" 'select(type == "object" and .number == $n and .base == $b)' 2>/dev/null | head -n1)" || tm_mh_row=""
+			tm_mh_head="$(jq -r '.head_sha // ""' <<< "${tm_mh_row:-null}" 2>/dev/null)" || tm_mh_head=""
+			if [ -z "${tm_mh_row}" ]; then
+				:
+			elif declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+				&& _mc_owns "${tm_base}" "$(jq -r '.head_repo // "-"' <<< "${tm_mh_row}" 2>/dev/null)" - - "${tm_h}" "${tm_mh_head}"; then
+				_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=merge_on_hold_skipped reason=merge_controller_owns"
+			elif _mt_merge_lease_grant_merge "${tm_mh_row}" "${tm_base}"; then
+				_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=merged_on_hold reason=head_approved_green method=${_MT_MERGE_ON_GRANT_METHOD} head=${tm_mh_head}"
+				tm_mh_merged="${tm_mh_merged}${tm_h} "
+			else
+				_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=merge_on_hold_skipped reason=${_MT_MERGE_ON_GRANT_REASON:-unknown}"
+			fi
+		fi
 	done
 	# Issue #10571: re-dispatch a kept holder no earlier holder blocks any more
 	# (also when every slot is taken). A failed or lost marker write ends this
 	# base, as every other failed write in this tick does.
 	if [ "${tm_count}" -gt 0 ] && _mt_merge_lease_holder_redispatch_on; then
 		_mt_merge_lease_holder_redispatch "${tm_base}" "${tm_rows}" "${tm_rd_gate_ok}" "${tm_rd_ci_active}${tm_runs_active_prs}" \
-			"${tm_rd_heads}" "${tm_rd_read_rows}" "${tm_rd_released}" || return 0
+			"${tm_rd_heads}" "${tm_rd_read_rows}" "${tm_rd_released}" "${tm_mh_merged}" || return 0
 	fi
 	[ "${tm_count}" -lt "${tm_max}" ] || return 0
 	tm_base_prs="$(printf '%s\n' "${tm_prs_json}" | jq -sc --arg b "${tm_base}" '[ .[] | select(type == "object" and .base == $b) ]' 2>/dev/null || echo '[]')"
