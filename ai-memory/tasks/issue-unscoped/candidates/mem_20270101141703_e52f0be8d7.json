@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12839-plan-activation-gates-pr-checks.md:2 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The parenthetical \"(or a single `None` row) fails `pr-body-lint`\" says a plan whose only activation-gates row is `None` fails the check, but the lint accepts that plan; the changelog fragment was already corrected, so the two fragments this PR ships now contradict each other.\n  WHY: `scripts/lint_plan_activation_gates.py` FIX_HINT (line 82, 79-83) allows \"a single row whose Action is `None`\", lines 216-225 raise an error only when `none_row_lines and len(rows) > 1`, lines 228-230 skip per-row validation for the `None` row, and `test_plan_activation_gates_lint_passes_a_plan_with_a_none_row` (tests/test_pr_checks_workflow.py:626-637) asserts `lint_rc == 0`. This is documentation only, with no runtime failure, but once folded into agents.md it would steer plan writers away from the valid `None`-only form or into mixed rows that do fail. Severity disagreement: three reviewers rated it NIT and z-ai_glm-5_3-flash rated it MAJOR, so the highest (MAJOR \u2192 high) is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12839-plan-activation-gates-pr-checks.md:Line 2 | severity=NIT | confidence=5\n  PROBLEM: Line 2 says: \"Neither step is `continue-on-error`, so a plan without a valid `## Activation Gates (human)` section (or a single `None` row) fails `pr-body-lint`\". The parenthetical gets the lint backwards. scripts/lint_plan_activation_gates.py line 82 (FIX_HINT) allows \"a single row whose Action is `None`\", lines 216-217 raise the error only when `none_row_lines and len(rows) > 1`, and line 229 skips per-row validation for the `None` row. tests/test_pr_checks_workflow.py::test_plan_activation_gates_lint_passes_a_plan_with_a_none_row expects lint_rc == 0. The changelog.d/12839-plan-activation-gates-pr-checks.md line 2 wording was already fixed, so the two fragments contradict each other.\n  WHY: The workflow behaves correctly. Once folded into agents.md, the fragment tells agents that the valid `None`-only form fails CI, which may lead them to add placeholder rows that do fail at lines 217-223. Proposed fix: replace \"(or a single `None` row)\" with the changelog's wording.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12839-plan-activation-gates-pr-checks.md:line 2 | severity=NIT | confidence=5\n  PROBLEM: Line 2, \"so a plan without a valid `## Activation Gates (human)` section (or a single `None` row) fails `pr-body-lint`\", says a `None`-only plan fails, but the lint accepts it. `scripts/lint_plan_activation_gates.py` line 82 (`FIX_HINT`) allows the single `None` row, the error near line 222 fires only when a `None` row sits next to other rows, line 229 skips per-row validation, and `test_plan_activation_gates_lint_passes_a_plan_with_a_none_row` asserts `lint_rc == 0`. The changelog fragment was corrected, so the two fragments contradict each other. Proposed fix: \"(a section whose only row is `None` is valid; a `None` row next to other rows fails)\".\n  WHY: It does not fail at runtime. Once folded into agents.md, it would lead plan writers to avoid the valid form or to add rows that fail when mixed with a `None` row.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/12839-plan-activation-gates-pr-checks.md:Line 2 | severity=NIT | confidence=5\n  PROBLEM: Line 2, \u201c(or a single `None` row) fails `pr-body-lint`\u201d, says a `None`-only activation-gates table fails, but the lint accepts it. The changelog fragment now says a `None`-only section is valid, so the two fragments contradict each other.\n  WHY: The lint skips validation of a `None` row at `scripts/lint_plan_activation_gates.py:228-230` and rejects it only when other rows are also present, at lines 216-224. `tests/test_pr_checks_workflow.py:626-637` confirms a `None`-only plan passes. The fragment gives contributors incorrect guidance.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12839-plan-activation-gates-pr-checks.md:line 2 | severity=MAJOR | confidence=5\n  PROBLEM: The phrase \"so a plan without a valid `## Activation Gates (human)` section (or a single `None` row) fails `pr-body-lint`\" states the opposite of the lint's behaviour. `scripts/lint_plan_activation_gates.py:79-83` (`FIX_HINT`) allows a single `None` row, lines 216-225 error only when `none_row_lines and len(rows) > 1`, lines 229-230 skip per-row validation, and `test_plan_activation_gates_lint_passes_a_plan_with_a_none_row` asserts `lint_rc == 0`. The corrected changelog.d fragment now contradicts it, and the prior round's editor summary had deferred this fix.\n  WHY: No runtime failure; documentation only. Once folded into agents.md, it would steer plan writers away from a valid gate table or into mixed rows that do fail. Proposed one-line fix: reword the parenthetical to match the changelog and the script.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7a9553ba4769d3e13fe59df6c334f8e6f3cced5151ba7af1f2f4a8ab1c85baca",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12843,
+    "run_id": "53147951462",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53147951462",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101141703_e52f0be8d7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12843,
+    "run_id": "53147951462"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T14:17:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
