@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/implement_step_prepush_test_gate.sh:1021-1022 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: With pipefail off (line 982), a failing `git ls-files` in the status capture is masked by `sed`, so the status file is kept without the untracked `A` lines and the precheck does not fail open with `list_failed`.\n  WHY: Untracked paths resolve to `M` instead of `A`, so structural rules (e.g. `generate-check`) can be missed and the precheck can skip a gate the real run would select. Reviewers rated it NIT. anthropic_claude-opus-5_5 listed it only as a hardening item (risk 1), not as a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHardening only: scripts/implement_step_prepush_test_gate.sh lines 1021-1022 (implement_prepush_test_gate_main status capture). With pipefail off (line 982), a failed `git ls-files` leaves a status file without the untracked `A` lines. Suggested fix: wrap the group in `( set -o pipefail; ... )`, keeping the redirect and `|| rm -f`. Estimated 1-2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/implement_step_prepush_test_gate.sh:1021-1022 | severity=low (source: NIT) | confidence=3\n  PROBLEM: With pipefail off (line 982), a failed `git ls-files` leaves the status file without the untracked `A` lines. The precheck only checks that the file exists (line 859), so it does not fail open with `list_failed`.\n  WHY: Untracked paths are classified as `M` rather than `A`, so rule 4 (e.g. `generate-check`) could be missed and the gate skipped. The trigger is narrow and the commit-step guard stays authoritative.\nHardening: wrap the capture group in `( set -o pipefail; ... )`. Estimated 2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/implement_step_prepush_test_gate.sh:1021-1022 | severity=low (source: NIT) | confidence=4\n  PROBLEM: With pipefail disabled in `implement_prepush_test_gate_main`, a failing `git ls-files` is masked when `sed` succeeds. The status file remains, so the precheck does not take its `list_failed` fail-open path.\n  WHY: An untracked path reaches selection as a plain path and resolves as modified. The selector then misses the added-file structural trigger (e.g. `generate-check`). If the remediation guard exits 40 and the other lists are empty, the precheck skips the gate.\nHardening: run the capture group in a subshell with `set -o pipefail`. Estimated 1-2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/implement_step_prepush_test_gate.sh:1021-1022 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The capture group masks a failing `git ls-files --others`. Main turns pipefail off (line 982), so the pipeline's status is sed's (0) and `|| rm -f` does not fire. The status file is kept without the untracked `A\\t<path>` lines, and the precheck's existence-only check (line 859) does not fail open. This contradicts the comment at lines 854-856.\n  WHY: `parse_changes` (.claude/hooks/prepush_affected_tests.py:381-399) gives those paths an empty status, and `_resolve_statuses` (planned=True) resolves them to `M`. Structural triggers such as a new Makefile selecting generate-check (per scripts/prepush_test_gate_run.sh:251-252) do not fire, so `selection_empty` can return `empty` and the gate is skipped with `reason=remediation_no_code_pending`.\nHardening: wrap the capture in `( set -o pipefail; ... ) > status 2>/dev/null || rm -f status`, mirroring line 860. Estimated 2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f6fed6fc101cbf27b5bc81a6ea85fd3a37d3c74aa99b83b91d392d234efdb828",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12878,
+    "run_id": "53206760550",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53206760550",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101222421_1cd5141ae8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12878,
+    "run_id": "53206760550"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T22:24:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
