@@ -1395,6 +1395,11 @@ def test_plan_prompt_documents_scope_missing_lines() -> None:
 		assert "as plain text, with no backticks or quotes" in text, path
 	for path in (REPO_ROOT / "prompts" / "mode-judge.txt", REPO_ROOT / "prompts" / "_templates" / "mode-judge.txt"):
 		assert "job or step, its `files_touched:` list names every repository script that job" in _read(path)
+	# Issue #12829: the advisory Expected files section is not a scope limit. The
+	# inline prompt in run_plan_codex.sh (the one the plan run sends) carries the
+	# sentence too; tests/test_plan_codex_step_extraction.py pins its bytes.
+	for path in (PROMPT_PLAN, REPO_ROOT / "prompts" / "_templates" / "mode-plan.txt", REPO_ROOT / "scripts" / "run_plan_codex.sh"):
+		assert "section marked advisory in the issue body is not a `files_touched:` list" in _read(path), path
 
 
 def main() -> int:

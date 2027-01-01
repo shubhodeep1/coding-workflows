@@ -43,6 +43,12 @@
 # (any other block without scope lines keeps reason=no_scope_lines).
 # Issue #12481: reason=already_in_scope only when every named path is already
 # in files_touched; a mix routes only the paths outside the list.
+# Issue #12829: a body with no files_touched list but with the advisory
+# "Expected files" section scripts/orchestrate_lib.py renders (its exact first
+# heading line, outside code fences) reports reason=advisory_list_only instead
+# of no_scope_block, for a prose scope block or named SCOPE_MISSING: paths;
+# scripts/run_plan_codex.sh then re-plans once. Any other body without a list
+# keeps no_scope_block.
 # Makes no GitHub API calls and always exits 0 (fail open: not routed).
 set -euo pipefail
 
@@ -126,6 +132,44 @@ FENCE_RE = re.compile(r"(^|\n)([ \t]*((?:```|~~~))[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=
 # A fence opener left after that strip never closes; parse_plan keeps its
 # content, but a scope line after it may be an example, so refuse to route.
 OPEN_FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
+# Issue #12829: the first line of EXPECTED_FILES_SECTION_HEADER in
+# scripts/orchestrate_lib.py, kept as a literal because the plan support bundle
+# does not stage that module (a test keeps the two equal).
+ADVISORY_EXPECTED_FILES_HEADING = "**Expected files** (advisory, from the decomposition; includes the tests and"
+# A fence line for has_advisory_section(): a run of 3+ backticks or tildes.
+ADVISORY_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+
+
+def has_advisory_section(body):
+	# The exact heading as a whole line (trailing whitespace ignored), outside
+	# closed fences and before any unclosed fence opener: never indented,
+	# quoted or inline in other text.
+	if not isinstance(body, str):
+		return False
+	# CRLF bodies: FENCE_RE only closes a fence before "\n", so normalize first.
+	body = body.replace("\r\n", "\n")
+	# Markdown fences of any length (a run of 3+ backticks or tildes, closed by
+	# a run of the same character at least as long with nothing after it), so
+	# a four-backtick fence before the heading is skipped, not read as an
+	# unclosed opener. An unclosed fence hides everything after it. The
+	# BLOCKED:/SCOPE_MISSING: parsing keeps the parse_plan FENCE_RE.
+	fence = None
+	for line in body.splitlines():
+		fence_match = ADVISORY_FENCE_RE.match(line)
+		if fence is None:
+			if fence_match:
+				fence = fence_match.group(1)
+			elif line.rstrip() == ADVISORY_EXPECTED_FILES_HEADING:
+				return True
+		elif (fence_match and fence_match.group(1)[0] == fence[0] and len(fence_match.group(1)) >= len(fence)
+			and not line[fence_match.end():].strip()):
+			fence = None
+	return False
+
+
+def no_list_reason(body):
+	# Issue #12829: the reason for a body without a files_touched list.
+	return "advisory_list_only" if has_advisory_section(body) else "no_scope_block"
 
 
 def reason(name):
@@ -186,12 +230,13 @@ if not raw_paths and not malformed:
 	# a retry appends after it would read as unclosed_fence and never route.
 	if blocked_reason and not open_fence and SCOPE_HINT_RE.search(blocked_reason):
 		# A body with no files_touched list keeps no_scope_block, as below:
-		# paths named on a retry could never route there either.
+		# paths named on a retry could never route there either. With the
+		# advisory Expected files section it reports advisory_list_only (#12829).
 		with open(meta_file, encoding="utf-8") as handle:
 			meta_probe = json.load(handle)
 		probe_body = meta_probe.get("body") if isinstance(meta_probe, dict) else None
 		if extract_files_touched(probe_body if isinstance(probe_body, str) else "") is None:
-			reason("no_scope_block")
+			reason(no_list_reason(probe_body))
 		reason("scope_block_without_paths")
 	reason("no_scope_lines")
 paths = []
@@ -214,7 +259,16 @@ with open(meta_file, encoding="utf-8") as handle:
 body = meta.get("body") if isinstance(meta, dict) else None
 entries = extract_files_touched(body if isinstance(body, str) else "")
 if entries is None:
-	reason("no_scope_block")
+	# Issue #12829: advisory_list_only only for a scope block (the first BLOCKED:
+	# reason carries SCOPE_HINT_RE, as in the no-paths branch above); named
+	# paths beside any other block keep no_scope_block.
+	named_blocked_reason = ""
+	for line in text.splitlines():
+		named_blocked_match = BLOCKED_LINE_RE.match(line)
+		if named_blocked_match:
+			named_blocked_reason = named_blocked_match.group(1)
+			break
+	reason(no_list_reason(body) if SCOPE_HINT_RE.search(named_blocked_reason) else "no_scope_block")
 allowlist = normalize_allowlist(entries)
 # Issue #12481: already_in_scope only when every named path is covered; then
 # the checked paths follow the reason line for the run_plan_codex.sh probe.
