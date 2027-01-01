@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2027-01-01T14:39:55Z",
+  "issue_number": 12839,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/pr-checks.yml:1-1; cited_path=copilot-pull-request-reviewer check run (no repository file identified; errorCode custom_instructions_too_large); files_touched=.github/workflows/pr-checks.yml, agents.d/12839-plan-activation-gates-pr-checks.md, changelog.d/12839-plan-activation-gates-pr-checks.md, tests/test_pr_checks_workflow.py.",
+  "phase": "review_autofix",
+  "pr_number": 12843,
+  "record_id": "lesson_20270101143955_d0270317ef",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer check run (no repository file identified; errorCode custom_instructions_too_large)",
+    ".github/workflows/pr-checks.yml",
+    "agents.d/12839-plan-activation-gates-pr-checks.md",
+    "changelog.d/12839-plan-activation-gates-pr-checks.md",
+    "tests/test_pr_checks_workflow.py"
+  ]
+}
