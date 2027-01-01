@@ -5,13 +5,31 @@
   "entry_id": "processed_command_12835_8279943983_approved",
   "issue_number": 12835,
   "metadata": {
+    "branch": "ai/issue-12835",
+    "changed_files": [
+      ".github/workflows/issue_pr_status.yml",
+      "README.md",
+      "agents.d/12835-tg-cleanup-budget.md",
+      "agents.md",
+      "changelog.d/12835-tg-cleanup-budget.md",
+      "scripts/gh_helpers.sh",
+      "scripts/tg_helpers.sh",
+      "tests/test_gh_retry_rate_limit_max_wait.py",
+      "tests/test_issue_pr_status_payload_fallback_contract.py",
+      "tests/test_tg_helpers_cleanup.py"
+    ],
+    "issue_number": 12835,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12835",
+    "pr_number": 12838,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12838",
+    "run_attempt": "1",
+    "run_id": "53131835835",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53131835835"
   },
   "run_attempt": 1,
   "run_id": "53131835835",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2027-01-01T11:31:23Z",
+  "status": "completed",
+  "timestamp": "2027-01-01T12:07:15Z",
   "workflow": "implement"
 }
