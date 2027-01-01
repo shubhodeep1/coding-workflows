@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/gh_helpers.sh:2966,4746 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The shared helper `_gh_rate_limit_give_up_over_max` (line 2966) always writes its warning with the `::warning::gh_retry: rate-limit wait ...` prefix, so when curl_gh_api gives up mid-loop (gh_helpers.sh:4746) the log blames gh_retry, while curl_gh_api's last-attempt give-up (gh_helpers.sh:4768) correctly says `curl_gh_api: still rate limited ...`.\n  WHY: It is not a functional failure, but a give-up in the Telegram cleanup step gets misattributed in log analysis and operator triage, which key on these prefixes. The behaviour is documented in the README and locked by GIVE_UP_PREFIX in tests/test_gh_retry_rate_limit_max_wait.py:48, so the reviewer suggests a documentation note rather than changing the string. The reviewer rated this NIT, which is mapped to low here because the format has no NIT level.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/gh_helpers.sh:line 2966 (`_gh_rate_limit_give_up_over_max`), called from curl_gh_api at line 4746 | severity=NIT | confidence=4\n  PROBLEM: the shared give-up helper hardcodes the `::warning::gh_retry: rate-limit wait ...` prefix, so when curl_gh_api trips the mid-loop give-up (gh_helpers.sh:4746) the log line attributes the give-up to gh_retry, while the last-attempt give-up from the same function (gh_helpers.sh:4768) correctly says `curl_gh_api: still rate limited ...`. The two give-up paths disagree on attribution, and the workflow log analysis pipeline keys on these prefixes.\n  WHY: not a functional failure \u2014 a give-up in the Telegram cleanup step is logged as a gh_retry line and misattributed in log analysis/operator triage; behavior is documented in README (\"the same warning\") and locked by GIVE_UP_PREFIX in tests/test_gh_retry_rate_limit_max_wait.py:48, so suggests an aliasing note in the #12200/#12835 docs rather than a string change that would break the test.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "00fc5da8b74bfa50685ef9eb8bcf701a50552614f2b7199e6803e475caa1d94d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12838,
+    "run_id": "53143541434",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53143541434",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101133242_7c1403313a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12838,
+    "run_id": "53143541434"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T13:32:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
