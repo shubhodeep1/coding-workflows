@@ -4,31 +4,16 @@
     {
       "github_issue": 12771,
       "head_branch": "ai/issue-12771",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53096418332",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53098842270",
       "issue_status": "done",
       "local_id": "phase-1a-lint-script",
       "phase": "ai:done",
-      "run_id": 53096418332,
+      "run_id": 53098842270,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T05:46:38Z",
-      "substate": "StreamingTurn",
+      "started_at": "2027-01-01T06:10:54Z",
       "tracking_issue": 12770,
       "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12773,
-      "head_branch": "ai/issue-12773",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53097906238",
-      "issue_status": "done",
-      "local_id": "phase-2-blocked-narrowing-evidence",
-      "phase": "ai:done",
-      "run_id": 53097906238,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T06:01:49Z",
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "CI quick"
+      "workflow": "CI [pr:12784] [delta]"
     },
     {
       "github_issue": 12773,
@@ -40,7 +25,12 @@
       "run_id": 53097906299,
       "run_status": "in_progress",
       "started_at": "2027-01-01T06:01:50Z",
-      "substate": "BuildingPrompt",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 2,
+        "output": 2423,
+        "total": 2425
+      },
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -48,22 +38,31 @@
     {
       "github_issue": 12774,
       "head_branch": "ai/issue-12774",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53095018581",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53099478191",
       "issue_status": "done",
       "local_id": "phase-3-orchestrator-activation-gates",
       "phase": "ai:done",
-      "run_id": 53095018581,
+      "run_id": 53099478191,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T05:32:39Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 14,
-        "output": 3940,
-        "total": 3954
-      },
+      "started_at": "2027-01-01T06:17:05Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12774,
+      "head_branch": "ai/issue-12774",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53099478210",
+      "issue_status": "done",
+      "local_id": "phase-3-orchestrator-activation-gates",
+      "phase": "ai:done",
+      "run_id": 53099478210,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T06:17:05Z",
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "CI quick"
     },
     {
       "github_issue": 12787,
@@ -76,6 +75,11 @@
       "run_status": "in_progress",
       "started_at": "2027-01-01T05:47:36Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1854,
+        "total": 1858
+      },
       "tracking_issue": 12786,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -116,14 +120,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T06:09:59Z",
+  "tick_at": "2027-01-01T06:26:51Z",
   "totals": {
     "deferred": 0,
     "running": 7,
     "tokens": {
-      "input": 18,
-      "output": 5685,
-      "total": 5703
+      "input": 10,
+      "output": 6022,
+      "total": 6032
     },
     "tracking_issues": 3
   },
