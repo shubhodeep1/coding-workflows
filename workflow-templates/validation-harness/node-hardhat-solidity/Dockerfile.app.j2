@@ -1,4 +1,11 @@
-FROM node:20-bookworm
+FROM node:22-bookworm
+
+# Node 22 is the planned default (Q-OQ4 in
+# docs/completed/orchestrator-validation-resilience-plan.md). On an older Node,
+# npm skips the optional @nomicfoundation/edr-linux-x64-gnu binding because its
+# engines require >= 22, and Hardhat then fails with "Cannot find native
+# binding" (coding-workflows#12754, fun-token-multi-chain#1249). The
+# node-runtime template stays on Node 20 on purpose.
 
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends curl ca-certificates jq git \
