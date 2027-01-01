@@ -1523,6 +1523,12 @@ _merge_lease_release_hold_holder()
 # first poll calls `_pr_ensure_final_ci` once with that poll's runs listing
 # (no extra read; one `GET pulls/<pr>` when PR_CHECKS_HEAD_REF is unset, and
 # at most one dispatch), then keeps waiting for the dispatched run.
+# AUTO_MERGE_CHECKS_ABSENT_HANDOFF_MINUTES (default 15; 0 = off; only for
+# waits with a budget, max_minutes > 0): once the named CI check has stayed
+# absent with nothing pending for that long, and at least that much budget is
+# left, the wait stops with outcome=timeout reason=ci_absent_handoff and marks
+# the head final-CI-merge-pending; the other timeout lines carry
+# reason=budget_exhausted_state (named-CI arm) or reason=budget_exhausted.
 #
 # Named CI check (issue #6963, AUTO_MERGE_REQUIRED_CI_CHECK). An empty
 # check-run list used to count as green after two grace intervals, and a
@@ -2680,6 +2686,12 @@ _pr_wait_for_required_checks()
 	# PR_CHECKS_CI_CANCELLED_PROBE=true (the merge-train resume step); other
 	# 0-minute callers make no extra call and log exactly as before.
 	local ci_cancel_probe=0 ci_attempt_field=""
+	# Absent-CI hand-off (workflow-optimization-2027-01-01 S1/R1): minutes the
+	# required CI check may stay absent, with nothing pending, before a wait
+	# with a real budget stops early and marks the head for the merge-train
+	# resume. 0 = off; a non-integer falls back to 15. ci_absent_since is the
+	# `waited` value at which the current absent streak began (-1 = none).
+	local ci_absent_handoff_minutes="${AUTO_MERGE_CHECKS_ABSENT_HANDOFF_MINUTES:-15}" ci_absent_since=-1
 	PR_CHECKS_LAST_CHECK_RUNS_FP=""
 	ci_required_name="$(_pr_auto_merge_required_ci_check_name "${base_ref}")"
 	PR_CHECKS_WAIT_OUTCOME="timeout"
@@ -2688,6 +2700,8 @@ _pr_wait_for_required_checks()
 	# shellcheck disable=SC2034  # read by callers
 	PR_CHECKS_WAIT_CI_CANCELLED_RUN=""
 	[[ "${max_minutes}" =~ ^[0-9]+$ ]] || max_minutes=45
+	[[ "${ci_absent_handoff_minutes}" =~ ^[0-9]{1,6}$ ]] || ci_absent_handoff_minutes=15
+	ci_absent_handoff_minutes=$((10#${ci_absent_handoff_minutes}))
 	if [ "${max_minutes}" -gt 0 ] || [ "${PR_CHECKS_CI_CANCELLED_PROBE:-}" = "true" ]; then
 		ci_cancel_probe=1
 	fi
@@ -2762,6 +2776,9 @@ _pr_wait_for_required_checks()
 				waited=$((waited + next_sleep))
 				wait_ticks=$((wait_ticks + 1))
 				PR_CHECKS_WAIT_WAITED_S="${waited}"
+				# A dispatched final CI run is about to bind: restart the
+				# absent-CI streak.
+				ci_absent_since=-1
 				continue
 			fi
 			# The branch's CI wiring is behind its base (issue #9993): the
@@ -2791,6 +2808,15 @@ _pr_wait_for_required_checks()
 				echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=timeout waited_s=${waited} pending=0 reason=final_ci_dispatch_failed ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
 				return 1
 			fi
+		fi
+		# Absent-CI streak: the required CI check is absent, no check-run is
+		# pending, no listed CI run is queued or running, and the runs listing
+		# was readable. Any change restarts the streak.
+		if [ "${PR_CHECKS_LAST_CI_STATE:-}" = "absent" ] && [ "${PR_CHECKS_LAST_PENDING:-0}" = "0" ] \
+			&& [ "${PR_CHECKS_RUNS_PENDING:-0}" = "0" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
+			[ "${ci_absent_since}" -ge 0 ] || ci_absent_since="${waited}"
+		else
+			ci_absent_since=-1
 		fi
 		case "${PR_CHECKS_LAST_REASON}" in
 			ok|allow_all)
@@ -2876,7 +2902,23 @@ _pr_wait_for_required_checks()
 						*)
 							if [ "${waited}" -ge $((max_minutes * 60)) ]; then
 								PR_CHECKS_WAIT_OUTCOME="timeout"
-								echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=timeout waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+								echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=timeout waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} reason=budget_exhausted_state ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+								if [ "${max_minutes}" -gt 0 ]; then _pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}"; fi
+								return 1
+							fi
+							# Absent-CI hand-off: no CI is bound to the head and
+							# nothing is pending, so the rest of the budget buys
+							# nothing. Mark the head (the merge-train poll tick
+							# merges it once CI passes) and stop with the usual
+							# timeout. Only for waits with a budget, and never
+							# when the budget left is below the threshold.
+							if [ "${ci_absent_handoff_minutes}" -gt 0 ] && [ "${max_minutes}" -gt 0 ] \
+								&& [ "${ci_absent_since}" -ge 0 ] && [ "${PR_CHECKS_LAST_CI_STATE:-}" = "absent" ] \
+								&& [ $((waited - ci_absent_since)) -ge $((ci_absent_handoff_minutes * 60)) ] \
+								&& [ $((max_minutes * 60 - waited)) -ge $((ci_absent_handoff_minutes * 60)) ]; then
+								PR_CHECKS_WAIT_OUTCOME="timeout"
+								PR_CHECKS_WAIT_WAITED_S="${waited}"
+								echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=timeout waited_s=${waited} pending=0 reason=ci_absent_handoff ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
 								if [ "${max_minutes}" -gt 0 ]; then _pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}"; fi
 								return 1
 							fi
@@ -2960,7 +3002,7 @@ _pr_wait_for_required_checks()
 		esac
 		if [ "${waited}" -ge $((max_minutes * 60)) ]; then
 			PR_CHECKS_WAIT_OUTCOME="timeout"
-			echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=timeout waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+			echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=timeout waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} reason=budget_exhausted ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
 			if [ "${max_minutes}" -gt 0 ]; then _pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}"; fi
 			return 1
 		fi
