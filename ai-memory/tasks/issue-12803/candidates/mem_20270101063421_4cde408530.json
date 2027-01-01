@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should a nightly failure of a test be matched to an open CI heal for the same test?\nChoices:\nA) Reuse the existing `red-main-test-group` key from #11925. Drop the workflow name from what it hashes, so the same test on the default branch gives one key in any eligible workflow. Keep the current header line, duplicate-scan match and switch. (RECOMMENDED)\nB) As the audit plan says, add a second, separate key `red-main-test=<sha256(node id)>` with its own header line and match, next to the existing `red-main-test-group`.\nC) Keep the workflow name in the key. Only let scheduled `ci.yml` runs in, so nightly self-test failures keep filing their own heals.\nQ2: Which runs on the default branch should the wider rule cover, and for which key?\nChoices:\nA) Scheduled `ci.yml` runs get both keys (job-level `red-main-group` and the test key). Nightly self-test runs (`nightly-validation-selftest.yml`) get only the test key, so they never get the job-level header that the heal budget reads. (RECOMMENDED)\nB) Both scheduled `ci.yml` runs and nightly self-test runs get both keys.\nC) Both get only the test key. The job-level `red-main-group` stays limited to `push` runs of `ci.yml`, as it is now.\n**Note:** Q1:C together with any Q2 option that adds the nightly self-test run brings no cross-workflow match, because the key would still differ by workflow name. Pick Q2:A or Q2:B with Q1:A or Q1:B.",
+  "fingerprint": "96bb98fd432158e9c6b4922898197df0f60afd0a0a39ae3ea34c5cda58a7d9f9",
+  "lineage": {
+    "issue_number": 12803,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53100856353",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53100856353",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20270101063421_4cde408530",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12803,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53100856353"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12803 needs clarification",
+  "timestamps": {
+    "created_at": "2027-01-01T06:34:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
