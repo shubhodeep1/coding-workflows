@@ -498,3 +498,9 @@
 - symptom (exact error line): `RUNNER_SCALER outcome=destroy_held reason=idle droplet=do-runner-ci-53004028688-fecbae9a status=503`, sent as a CRITICAL alert "runner delete refused (HTTP 503); idle droplets are kept until it succeeds."
 - first seen / how many runs: twice today, 09:53Z and 17:28Z, one 503 each time.
 - suspected cause (optional): a short GitHub API outage; the hold itself is the safe behaviour. For you to decide: alert only when the same delete is still refused after some retries, because a single 503 needs no person.
+
+## 2027-01-01T02:58Z R55
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/releases/tag/v1.53.0
+- symptom (exact error line): none, release note. `stable` moved to 4810f8e5f4e5cee4ffb67dbf6a3ce0687f0e6796 at 02:45Z, so the launcher redeployed. `tools/runner_scaler` is unchanged between v1.52.0 and v1.53.0 (empty diff).
+- first seen / how many runs: the next release cycle started at 02:51Z on candidate a008b3a5d9c87e7e2395f06dbff3e9a32cc58e17. That one does change the launcher: `tools/runner_scaler/env_gap_check.py` (+13/-4, #12722).
+- suspected cause (optional): none. Tell me before the cycle ends if that file should not ship yet.
