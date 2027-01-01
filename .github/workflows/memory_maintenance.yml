@@ -247,8 +247,6 @@ jobs:
           MEMORY_LEARNINGS_EXTRACT_ENABLED: ${{ vars.MEMORY_LEARNINGS_EXTRACT_ENABLED || 'true' }}
           AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED: ${{ vars.AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED || '' }}
           PYTHONDONTWRITEBYTECODE: "1"
-          WORKFLOW_SRC_OUTCOME: ${{ steps.checkout_workflow_src.outcome }}
-          WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
           AI_ENGINE_RESOLVED_MEMORY_LEARNINGS: ${{ steps.memory_learnings_engine.outputs.engine || '' }}
           MEMORY_LEARNINGS_SUPPORT_DIR: ${{ github.workspace }}/.codex-workflow-src/scripts
           SUPPORT_INSTRUCTIONS_FILE: ${{ github.workspace }}/.codex-workflow-src/unattended_system_instructions.md
@@ -257,6 +255,9 @@ jobs:
           CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
           # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
           WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
+          # Issue #12826: the learnings scripts run from the trusted support checkout.
+          WORKFLOW_SRC_OUTCOME: ${{ steps.checkout_workflow_src.outcome }}
+          WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
           # Backfills schemas and retrieval_profiles.v1.json missing from the
           # caller's memory tree (ai_memory_lib._sync_memory_reference_files).
           SUPPORT_AI_MEMORY_DIR: ${{ github.workspace }}/.codex-workflow-src/ai-memory
