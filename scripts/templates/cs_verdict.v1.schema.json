@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/shubhodeep1/coding-workflows/scripts/templates/cs_verdict.v1.schema.json",
   "title": "cs_verdict v1",
-  "$comment": "Output of .github/workflows/cs_investigate.yml (issue #9440). The per-item caps (questions item 500, evidence summary 1000, other evidence strings 300, root_* 300, preconditions 10 x 500, rationale 1000) are assumptions the issue left open. scripts/cs_verdict.py validates against this file with a stdlib validator that only knows the keywords used here; adding any other keyword makes it fail closed.",
+  "$comment": "Output of .github/workflows/cs_investigate.yml (issue #9440). The per-item caps (questions item 500, evidence summary 1000, other evidence strings 300, root_* 300) are assumptions the issue left open; rationale 500 is the consumer limit (issue #12683). The repair_proposals items oneOf is the per-action exact-key gate: each branch mirrors one entry of CS_REPAIR_ACTION_KEYS in the consumer (tele-funtoken-msg-scoring scripts/cs_report_file_source.py), so params and preconditions carry exactly the listed keys; amount_fun is a decimal string. Value types other than amount_fun are not constrained because the consumer contract in issue #12683 lists keys only. scripts/cs_verdict.py validates against this file with a stdlib validator that only knows the keywords used here; adding any other keyword makes it fail closed.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -100,7 +100,12 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["action", "params", "preconditions", "rationale"],
+        "required": [
+          "action",
+          "params",
+          "preconditions",
+          "rationale"
+        ],
         "properties": {
           "action": {
             "type": "string",
@@ -108,26 +113,149 @@
               "balance_adjust",
               "wof_replay_outcome",
               "game_api_replay_level",
-              "withdrawal_approve",
-              "withdrawal_reject"
+              "withdrawal_approve"
             ]
           },
           "params": {
             "type": "object"
           },
           "preconditions": {
-            "type": "array",
-            "maxItems": 10,
-            "items": {
-              "type": "string",
-              "maxLength": 500
-            }
+            "type": "object"
           },
           "rationale": {
             "type": "string",
-            "maxLength": 1000
+            "maxLength": 500
           }
-        }
+        },
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "enum": [
+                  "balance_adjust"
+                ]
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "user_id",
+                  "direction",
+                  "amount_fun"
+                ],
+                "properties": {
+                  "user_id": {},
+                  "direction": {},
+                  "amount_fun": {
+                    "type": "string",
+                    "pattern": "^[0-9]+(\\.[0-9]+)?(?!\\n)$"
+                  }
+                }
+              },
+              "preconditions": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "enum": [
+                  "wof_replay_outcome"
+                ]
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "spin_id"
+                ],
+                "properties": {
+                  "spin_id": {}
+                }
+              },
+              "preconditions": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "credit_status"
+                ],
+                "properties": {
+                  "credit_status": {}
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "enum": [
+                  "game_api_replay_level"
+                ]
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "api_key_id",
+                  "game_id",
+                  "user_id",
+                  "level_complete"
+                ],
+                "properties": {
+                  "api_key_id": {},
+                  "game_id": {},
+                  "user_id": {},
+                  "level_complete": {}
+                }
+              },
+              "preconditions": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "max_level"
+                ],
+                "properties": {
+                  "max_level": {}
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "enum": [
+                  "withdrawal_approve"
+                ]
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "withdrawal_id"
+                ],
+                "properties": {
+                  "withdrawal_id": {}
+                }
+              },
+              "preconditions": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {}
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "confidence": {
