@@ -700,6 +700,8 @@ jobs:
       # first, at most ISSUE_PR_AUDIT_ACT_MAX_ISSUES a run, less the open
       # audit-fix backlog over ISSUE_PR_AUDIT_ACT_MAX_OPEN), before delivery
       # so the state update records the reports whose plans are all filed.
+      # #12799: unfiled plans of reports older than
+      # ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS expire instead of being filed.
       - name: File issue and PR audit fix issues
         id: issue_pr_audit_act_issues
         if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.issue_pr_audit == 'true') && (vars.ISSUE_PR_AUDIT_ENABLED || 'true') == 'true' && steps.issue_pr_audit_analyze.outputs.report_valid == 'true' }}
@@ -711,6 +713,7 @@ jobs:
           ISSUE_PR_AUDIT_ACT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ACT_ENABLED || 'true' }}
           ISSUE_PR_AUDIT_ACT_MAX_ISSUES: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_ISSUES || '10' }}
           ISSUE_PR_AUDIT_ACT_MAX_OPEN: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_OPEN || '10' }}
+          ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS || '7' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash scripts/issue_pr_audit_run.sh act-issues
 
