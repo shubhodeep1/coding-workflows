@@ -97,6 +97,8 @@ def test_act_issues_step_contract() -> None:
 	assert env["ISSUE_PR_AUDIT_ACT_MAX_ISSUES"] == "${{ vars.ISSUE_PR_AUDIT_ACT_MAX_ISSUES || '10' }}"
 	# #11929: the open audit-fix backlog limit.
 	assert env["ISSUE_PR_AUDIT_ACT_MAX_OPEN"] == "${{ vars.ISSUE_PR_AUDIT_ACT_MAX_OPEN || '10' }}"
+	# #12799: plans of reports older than this many days expire unfiled.
+	assert env["ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS"] == "${{ vars.ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS || '7' }}"
 	assert "REPORT_PUSH_TOKEN" not in env and "AI_COMMENT_SIGNING_SECRET" not in env
 	assert "GH_PAT" not in json.dumps(_steps()["Run issue and PR audit model pass"])
 
