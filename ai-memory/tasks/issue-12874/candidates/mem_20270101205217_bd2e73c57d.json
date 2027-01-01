@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12874,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12874\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12877\",\"pr_number\":12877,\"branch\":\"ai/issue-12874\",\"run_id\":\"53194617081\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53194617081\",\"changed_files\":[\".github/workflows/check_failure_triage.yml\",\".github/workflows/orchestrate.yml\",\".github/workflows/orchestrate_clarify_respond.yml\",\"agents.d/12874-check-triage-agents-trim.md\",\"changelog.d/12874-check-triage-agents-trim.md\",\"scripts/check_failure_triage.sh\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_agents_file_prompt_inline_guard.py\",\"tests/test_check_failure_triage_workflow_security.py\",\"tests/test_claude_engine_utility_roles.py\",\"tests/test_static_context_agents_index_self_assembled.py\"]}",
+  "fingerprint": "70b099ba0f1b2d647d507815f1687fc3b956288de06ee49c6d55626cdcf64aec",
+  "lineage": {
+    "issue_number": 12874,
+    "parent_ids": [],
+    "pr_number": 12877,
+    "run_id": "53194617081",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53194617081",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12877"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270101205217_bd2e73c57d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12874,
+    "level": "run",
+    "pr_number": 12877,
+    "run_id": "53194617081"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12874: https://github.com/shubhodeep1/coding-workflows/pull/12877",
+  "timestamps": {
+    "created_at": "2027-01-01T20:52:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
