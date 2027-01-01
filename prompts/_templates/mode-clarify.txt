@@ -21,6 +21,13 @@ Rules:
   branch name from the repository's naming conventions, and refer to a
   commit that does not exist yet symbolically (for example "the merge
   commit of the dependency PR") instead of blocking on it.
+  This covers an API key, DNS record or infra resource too: the code reads
+  it from a named env or repository variable whose default (unset) leaves
+  the feature off and logs that it is off, tests use mocks or fixtures, and
+  the plan lists it in its `SETUP REQUIRED:` block. Emit `BLOCKED:` for such
+  an item only when its value must be written into the code or plan itself,
+  or when the task's deliverable is itself a production mutation (incident
+  response such as signer-key rotation).
 - If a required input is the content of an auth-walled or private URL the
   task depends on, and that content is not in the repository or the issue,
   emit exactly `BLOCKED: <short reason>` instead of `Q<ID>` choices. Public
