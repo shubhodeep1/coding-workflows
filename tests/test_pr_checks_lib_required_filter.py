@@ -174,6 +174,11 @@ def test_failed_copilot_review_does_not_block_callers_without_a_base_ref() -> No
 	assert gate({**copilot, "name": "copilot-pull-request-reviewer-tests"}) == (1, "blocking")
 	assert gate({**copilot, "status": "in_progress", "conclusion": None}) == (1, "blocking")
 	assert gate(copilot, args='5 "abc1234" "main"', env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "*"}) == (1, "blocking")
+	# The resolver's fail-closed `legacy` "*" for a slash ref no encoder can
+	# encode passes a base ref, so a failed Copilot review still blocks there.
+	res = _run('python3() { return 127; }; _pr_checks_completed 5 "abc1234" "release/v1" >/dev/null 2>&1; '
+		'echo "$?:${PR_CHECKS_LAST_REASON}"', runs_json=_page([copilot]), jq_fail_uri_encode=True, env=REPO_ENV)
+	assert res.returncode == 0 and res.stdout.strip() == "1:blocking", (res.stdout, res.stderr)
 
 
 def test_required_failing_check_blocks() -> None:
