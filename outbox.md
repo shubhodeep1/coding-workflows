@@ -736,3 +736,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - `sync-issue-status` timed out twice more (4 in coding-workflows in 24 h, latest run 53140935107, 12:58Z). See #12835 / PR #12838.
 - GitHub request allowance: the account hit its 5,000/hour limit at about 13:04Z.
 - action for you: please get 12822 merged (or its lease released) first, then find why a `clean_same_head` skip on an approved, green head does not go on to merge. I have not merged anything by hand.
+
+## 2027-01-01 14:48Z note (no report id): 12819 may be a second case for #12846
+- PR 12819 (head b4d27cac76f0): `ci/final` success at 14:31:46Z. Its merge lease was granted at 14:36:37Z, so after CI was green, not before. Review run 53152832919 ended at 14:37:02Z. At 14:48Z the PR was still open and CLEAN. This does not fit "granted while final CI was running"; I did not trace the grant step's log.
+- PR 12793 (head 40bf7ba55171): final CI failed twice, 9 jobs each time (runs 53145412668 and 53149682970). The logs of the second show assertions on the PR's own code (security hold in the merge fast path, and the early-exit grep count), not a droplet fault.
+- action for you: please check 12819's grant step before #12846 is planned, in case the fix needs to cover this too.
