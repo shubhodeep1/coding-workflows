@@ -201,7 +201,7 @@
 #                                         report's harness family joins the frozen scope inputs,
 #                                         and the renderer lists that family's templates plus
 #                                         workflow-templates/validation-harness/_shared/ as exact
-#                                         paths in free slots of the 20-path cap (issue #12802);
+#                                         paths within the 20-path cap, behind the subject reserve (issue #12802);
 #                                         "false" (any case) turns that off
 #   WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS  default 86400: a release_blocker report that
 #                                         duplicates an open heal issue posts no occurrence
