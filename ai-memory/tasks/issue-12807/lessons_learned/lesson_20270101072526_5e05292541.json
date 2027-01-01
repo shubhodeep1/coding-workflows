@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2027-01-01T07:25:26Z",
+  "issue_number": 12807,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=prompts/mode-issue-pr-audit.txt:21-24; cited_path=copilot-pull-request-reviewer check run 53104598887 (external GitHub Copilot action, no repository file); files_touched=changelog.d/12807-audit-private-item-metadata.md, prompts/mode-issue-pr-audit.txt, scripts/issue_pr_audit.py, tests/test_issue_pr_audit.py.",
+  "phase": "review_autofix",
+  "pr_number": 12811,
+  "record_id": "lesson_20270101072526_5e05292541",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer check run 53104598887 (external GitHub Copilot action, no repository file)",
+    "prompts/mode-issue-pr-audit.txt",
+    "changelog.d/12807-audit-private-item-metadata.md",
+    "scripts/issue_pr_audit.py",
+    "tests/test_issue_pr_audit.py"
+  ]
+}
