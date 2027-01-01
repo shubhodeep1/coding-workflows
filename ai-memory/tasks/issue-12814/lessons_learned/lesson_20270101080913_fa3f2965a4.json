@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2027-01-01T08:09:13Z",
+  "issue_number": 12814,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/cs_verdict.py:582-589; cited_path=scripts/codex_isolated_workspace.py; files_touched=agents.d/12814-cs-investigate-oversized-files.md, changelog.d/12814-cs-investigate-oversized-files.md, scripts/cs_investigate.sh, scripts/cs_verdict.py, tests/test_cs_investigate.py.",
+  "phase": "review_autofix",
+  "pr_number": 12820,
+  "record_id": "lesson_20270101080913_fa3f2965a4",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/codex_isolated_workspace.py",
+    "scripts/cs_verdict.py",
+    "agents.d/12814-cs-investigate-oversized-files.md",
+    "changelog.d/12814-cs-investigate-oversized-files.md",
+    "scripts/cs_investigate.sh",
+    "tests/test_cs_investigate.py"
+  ]
+}
