@@ -527,6 +527,101 @@ def test_resolve_ai_engine_ignores_caller_only_scripts(tmp_path: Path) -> None:
 	assert output.read_text(encoding="utf-8").splitlines() == ["engine=codex", "selected_line="]
 
 
+def test_resolve_ai_engine_ignores_caller_scripts(tmp_path: Path) -> None:
+	# Issue #12828 acceptance: only the trusted support copies gate Claude.
+	# Caller-checkout copies neither select it alone nor change the result
+	# when the trusted copies are present.
+	caller_only_dir = tmp_path / "caller_only"
+	caller_only_dir.mkdir()
+	result, output, _ = _run_resolve_ai_engine(caller_only_dir, trusted_scripts=False, caller_scripts=True)
+	assert "::warning::helper warning" not in result.stderr
+	assert output.read_text(encoding="utf-8").splitlines() == ["engine=codex", "selected_line="]
+
+	both_dir = tmp_path / "both"
+	both_dir.mkdir()
+	_, output, _ = _run_resolve_ai_engine(both_dir, trusted_scripts=True, caller_scripts=True)
+	assert output.read_text(encoding="utf-8").splitlines() == ["engine=claude", f"selected_line={SELECTED_HELPER_LINE}"]
+
+
+def test_main_uses_repo_root_argument(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12828 acceptance: --repo-root picks the repository whose memory is
+	# discovered; the prompt still renders from the extractor's own checkout,
+	# so a caller's prompts/ never reaches the renderer.
+	caller_root = tmp_path / "caller"
+	(caller_root / "prompts").mkdir(parents=True)
+	(caller_root / "prompts" / "mode-extract-learnings.txt").write_text("DECOY PROMPT\n", encoding="utf-8")
+	extractor_checkout = Path(extractor.__file__).resolve().parent.parent
+	discovery_roots: list[Path] = []
+	render_calls: list[dict[str, Any]] = []
+	prompts_seen: list[str] = []
+
+	def fake_discover(repository_root: Path) -> dict[str, Any]:
+		discovery_roots.append(repository_root)
+		return {"source_refs": ["https://example.test/issues/1"], "items": [{"id": 1}]}
+
+	def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+		render_calls.append({"command": command, **kwargs})
+		return subprocess.CompletedProcess(command, 0, stdout="rendered prompt", stderr="")
+
+	def fake_request(prompt: str) -> list[dict[str, object]]:
+		prompts_seen.append(prompt)
+		return [{"summary": "s", "details": "d", "confidence": 0.8}]
+
+	monkeypatch.setattr(extractor, "resolve_repo_root", lambda: extractor_checkout)
+	monkeypatch.setattr(extractor, "discover_merged_learnings", fake_discover)
+	monkeypatch.setattr(extractor.subprocess, "run", fake_run)
+	monkeypatch.setattr(extractor, "request_extracted_learnings", fake_request)
+	monkeypatch.delenv("AI_ENGINE_RESOLVED_MEMORY_LEARNINGS", raising=False)
+
+	def run_main(repo_root: Path) -> int:
+		monkeypatch.setattr(
+			sys,
+			"argv",
+			[
+				"memory_maintenance_extract_learnings.py",
+				"--source-output",
+				str(tmp_path / "source.json"),
+				"--learning-output",
+				str(tmp_path / "learnings.json"),
+				"--repo-root",
+				str(repo_root),
+			],
+		)
+		return extractor.main()
+
+	assert run_main(caller_root) == 0
+	assert discovery_roots == [caller_root.resolve()]
+	assert len(render_calls) == 1
+	assert render_calls[0]["command"] == [
+		"bash",
+		str(extractor_checkout / "scripts" / "render_prompt.sh"),
+		str(extractor_checkout / "prompts" / "mode-extract-learnings.txt"),
+	]
+	assert Path(render_calls[0]["cwd"]) == extractor_checkout
+	assert prompts_seen == ["rendered prompt"]
+	assert json.loads((tmp_path / "learnings.json").read_text(encoding="utf-8")) == [
+		{"summary": "s", "details": "d", "confidence": 0.8}
+	]
+
+	# A --repo-root that is not a directory stops before discovery (exit 10).
+	assert run_main(tmp_path / "missing") == extractor.DISCOVERY_FAILURE_EXIT
+	assert discovery_roots == [caller_root.resolve()]
+	assert len(render_calls) == 1
+
+
+def test_render_refuses_incomplete_extractor_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# A checkout without the renderer or the prompt file fails with a clear
+	# reason before any subprocess starts (still exit 11 through main).
+	render_calls: list[list[str]] = []
+	monkeypatch.setattr(extractor, "_EXTRACTOR_CHECKOUT_ROOT", tmp_path)
+	monkeypatch.setattr(extractor.subprocess, "run", lambda command, **_kwargs: render_calls.append(command))
+	(tmp_path / "scripts").mkdir()
+	(tmp_path / "scripts" / "render_prompt.sh").write_text("", encoding="utf-8")
+	with pytest.raises(extractor.PromptRenderFailure, match="extractor checkout incomplete"):
+		extractor.render_extraction_prompt(tmp_path, [{"id": 1}])
+	assert render_calls == []
+
+
 def test_pool_steps_are_capped_inside_the_job_budget() -> None:
 	job = _workflow()["jobs"]["memory_maintenance"]
 	steps = {step.get("name"): step for step in job["steps"]}
