@@ -469,13 +469,16 @@ def test_kept_engine_prints_the_helper_line_once(tmp_path: Path) -> None:
 	assert output == "engine=claude\n"
 
 
-def test_resolve_ai_engine_holds_back_the_helper_line(tmp_path: Path) -> None:
+def _run_resolve_ai_engine(tmp_path: Path, *, trusted_scripts: bool, caller_scripts: bool) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
 	workspace = tmp_path / "workspace"
-	(workspace / "scripts").mkdir(parents=True)
-	(workspace / "scripts" / "memory_helpers.sh").write_text("", encoding="utf-8")
-	(workspace / "scripts" / "memory_maintenance_extract_learnings.py").write_text("", encoding="utf-8")
+	workspace.mkdir()
 	helper_dir = workspace / ".codex-workflow-src" / "scripts"
 	helper_dir.mkdir(parents=True)
+	for scripts_dir, present in ((workspace / "scripts", caller_scripts), (helper_dir, trusted_scripts)):
+		if present:
+			scripts_dir.mkdir(parents=True, exist_ok=True)
+			(scripts_dir / "memory_helpers.sh").write_text("", encoding="utf-8")
+			(scripts_dir / "memory_maintenance_extract_learnings.py").write_text("", encoding="utf-8")
 	(helper_dir / "ai_engine.sh").write_text(
 		"ai_engine_for_role()\n{\n"
 		"\techo '::warning::helper warning' >&2\n"
@@ -493,6 +496,7 @@ def test_resolve_ai_engine_holds_back_the_helper_line(tmp_path: Path) -> None:
 		"GITHUB_WORKSPACE": str(workspace),
 		"RUNNER_TEMP": str(runner_temp),
 		"MEMORY_LEARNINGS_EXTRACT_ENABLED": "true",
+		"WORKFLOW_SRC_OUTCOME": "success",
 		"WORKFLOW_SRC_REF": "",
 	}
 	result = subprocess.run(
@@ -503,10 +507,24 @@ def test_resolve_ai_engine_holds_back_the_helper_line(tmp_path: Path) -> None:
 		text=True,
 		check=True,
 	)
+	return result, output, runner_temp
+
+
+def test_resolve_ai_engine_holds_back_the_helper_line(tmp_path: Path) -> None:
+	# Issue #12826: the trusted support copies of the learnings scripts gate
+	# the engine; the caller checkout carries none (as in every consumer).
+	result, output, runner_temp = _run_resolve_ai_engine(tmp_path, trusted_scripts=True, caller_scripts=False)
 	assert "AI_ENGINE_SELECTED" not in result.stdout + result.stderr
 	assert "::warning::helper warning" in result.stderr
 	assert output.read_text(encoding="utf-8").splitlines() == ["engine=claude", f"selected_line={SELECTED_HELPER_LINE}"]
 	assert list(runner_temp.iterdir()) == []
+
+
+def test_resolve_ai_engine_ignores_caller_only_scripts(tmp_path: Path) -> None:
+	# Caller-checkout learnings scripts no longer select an engine.
+	result, output, _ = _run_resolve_ai_engine(tmp_path, trusted_scripts=False, caller_scripts=True)
+	assert "::warning::helper warning" not in result.stderr
+	assert output.read_text(encoding="utf-8").splitlines() == ["engine=codex", "selected_line="]
 
 
 def test_pool_steps_are_capped_inside_the_job_budget() -> None:
@@ -532,44 +550,158 @@ def test_extract_cleanup_drops_pool_tokens() -> None:
 
 
 
-CALLER_SUPPORT_MISSING_WARNING = (
-	"::warning::Repository learnings support files (scripts/memory_helpers.sh, "
-	"scripts/memory_maintenance_extract_learnings.py) are missing from the caller checkout; "
-	"learnings extraction is skipped in this repository. The extractor cannot yet run from "
-	".codex-workflow-src because it finds its repository from the script's own location."
-)
+# --- extraction from the trusted support checkout (#12826) -------------------
+
+STUB_SUPPORT_HELPERS = """memory_bootstrap()
+{
+	printf 'bootstrap cwd=%s\\n' "$(pwd)" >> "${STUB_EXTRACT_LOG}"
+}
+memory_record_candidate()
+{
+	return 0
+}
+memory_promote()
+{
+	return 0
+}
+"""
+
+STUB_SUPPORT_EXTRACTOR = """import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["STUB_EXTRACT_LOG"], "a", encoding="utf-8") as handle:
+	handle.write(json.dumps({"script": os.path.abspath(__file__), "argv": args, "cwd": os.getcwd()}) + "\\n")
+with open(args[args.index("--source-output") + 1], "w", encoding="utf-8") as handle:
+	json.dump({"source_refs": [], "items": []}, handle)
+with open(args[args.index("--learning-output") + 1], "w", encoding="utf-8") as handle:
+	json.dump([], handle)
+"""
+
+CALLER_HELPER_STUB = "echo SOURCED_CALLER_HELPER\n"
 
 
-@pytest.mark.parametrize("present", [(), ("memory_helpers.sh",)], ids=["no_scripts", "helpers_only"])
-def test_extract_step_warns_when_caller_support_files_missing(tmp_path: Path, present: tuple[str, ...]) -> None:
-	# Issue #12777 (Q1 answer B): a consumer checkout has no learnings scripts;
-	# the step says so plainly instead of blaming OPENROUTER_API_KEY.
+def _isolated_git_env(home: Path) -> dict[str, str]:
+	return {
+		"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+		"HOME": str(home),
+		"GIT_CONFIG_GLOBAL": "/dev/null",
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "test",
+		"GIT_AUTHOR_EMAIL": "test@example.test",
+		"GIT_COMMITTER_NAME": "test",
+		"GIT_COMMITTER_EMAIL": "test@example.test",
+	}
+
+
+def _build_extract_workspace(tmp_path: Path, layout: str = "ok") -> tuple[Path, str]:
+	"""A caller checkout with decoy learnings scripts and a git support checkout."""
 	workspace = tmp_path / "workspace"
-	workspace.mkdir()
-	if present:
-		(workspace / "scripts").mkdir()
-		for name in present:
-			(workspace / "scripts" / name).write_text("echo SOURCED_CALLER_HELPER\n", encoding="utf-8")
+	(workspace / "scripts").mkdir(parents=True)
+	(workspace / "scripts" / "memory_helpers.sh").write_text(CALLER_HELPER_STUB, encoding="utf-8")
+	(workspace / "scripts" / "memory_maintenance_extract_learnings.py").write_text(
+		"print('CALLER_EXTRACTOR_RAN')\n", encoding="utf-8"
+	)
+	if layout == "support_missing":
+		return workspace, ""
+	support = workspace / ".codex-workflow-src"
+	scripts_dir = support / "scripts"
+	scripts_dir.mkdir(parents=True)
+	if layout == "helper_symlink":
+		real = tmp_path / "real_memory_helpers.sh"
+		real.write_text(STUB_SUPPORT_HELPERS, encoding="utf-8")
+		(scripts_dir / "memory_helpers.sh").symlink_to(real)
+	else:
+		(scripts_dir / "memory_helpers.sh").write_text(STUB_SUPPORT_HELPERS, encoding="utf-8")
+	if layout != "extractor_missing":
+		(scripts_dir / "memory_maintenance_extract_learnings.py").write_text(STUB_SUPPORT_EXTRACTOR, encoding="utf-8")
+	git_env = _isolated_git_env(tmp_path)
+	for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "support"]):
+		subprocess.run(["git", *args], cwd=support, env=git_env, check=True, capture_output=True)
+	head = subprocess.run(
+		["git", "rev-parse", "HEAD"], cwd=support, env=git_env, check=True, capture_output=True, text=True
+	).stdout.strip()
+	return workspace, head
+
+
+def _run_extract_step(
+	tmp_path: Path, workspace: Path, *, outcome: str, src_ref: str
+) -> tuple[subprocess.CompletedProcess[str], Path]:
 	runner_temp = tmp_path / "runner_temp"
 	runner_temp.mkdir()
-	env = {
-		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-		"HOME": str(tmp_path),
-		"RUNNER_TEMP": str(runner_temp),
-		"MEMORY_LEARNINGS_EXTRACT_ENABLED": "true",
-		"AI_ENGINE_RESOLVED_MEMORY_LEARNINGS": "codex",
-	}
+	extract_log = tmp_path / "extract.log"
+	env = _isolated_git_env(tmp_path)
+	env.update(
+		{
+			"GITHUB_WORKSPACE": str(workspace),
+			"GITHUB_REPOSITORY": "owner/consumer",
+			"RUNNER_TEMP": str(runner_temp),
+			"MEMORY_LEARNINGS_EXTRACT_ENABLED": "true",
+			"AI_ENGINE_RESOLVED_MEMORY_LEARNINGS": "codex",
+			"OPENROUTER_API_KEY": "dummy-openrouter-key",
+			"WORKFLOW_SRC_OUTCOME": outcome,
+			"WORKFLOW_SRC_REF": src_ref,
+			"STUB_EXTRACT_LOG": str(extract_log),
+			"PYTHONDONTWRITEBYTECODE": "1",
+		}
+	)
 	result = subprocess.run(
-		["bash", "-c", _step_run_text(EXTRACT_STEP)],
+		["bash", "-e", "-c", _step_run_text(EXTRACT_STEP)],
 		cwd=workspace,
 		env=env,
 		capture_output=True,
 		text=True,
 		check=False,
 	)
+	return result, extract_log
+
+
+@pytest.mark.parametrize(
+	("layout", "reason"),
+	[
+		("outcome_failure", "support_checkout_missing"),
+		("support_missing", "support_checkout_missing"),
+		("extractor_missing", "script_unavailable"),
+		("helper_symlink", "script_unavailable"),
+		("commit_mismatch", "support_commit_mismatch"),
+	],
+)
+def test_extract_step_skips_when_support_checkout_untrusted(tmp_path: Path, layout: str, reason: str) -> None:
+	workspace, head = _build_extract_workspace(
+		tmp_path, layout if layout in ("support_missing", "extractor_missing", "helper_symlink") else "ok"
+	)
+	outcome = "failure" if layout == "outcome_failure" else "success"
+	src_ref = "0" * 40 if layout == "commit_mismatch" else (head or "stable")
+
+	result, extract_log = _run_extract_step(tmp_path, workspace, outcome=outcome, src_ref=src_ref)
+
 	combined = result.stdout + result.stderr
 	assert result.returncode == 0, combined
-	assert combined.count(CALLER_SUPPORT_MISSING_WARNING) == 1
-	assert "OPENROUTER_API_KEY unavailable" not in combined
+	warnings = [line for line in combined.splitlines() if line.startswith("::warning::")]
+	assert len(warnings) == 1, combined
+	assert f"reason={reason}" in warnings[0]
+	assert "owner/consumer" in warnings[0]
 	assert "SOURCED_CALLER_HELPER" not in combined
-	assert "memory_helpers.sh unavailable" not in combined
+	assert "CALLER_EXTRACTOR_RAN" not in combined
+	assert not extract_log.exists()
+
+
+@pytest.mark.parametrize("src_ref_kind", ["pinned", "stable"])
+def test_extract_step_runs_trusted_extractor_with_caller_repo_root(tmp_path: Path, src_ref_kind: str) -> None:
+	workspace, head = _build_extract_workspace(tmp_path)
+	src_ref = head if src_ref_kind == "pinned" else "stable"
+
+	result, extract_log = _run_extract_step(tmp_path, workspace, outcome="success", src_ref=src_ref)
+
+	combined = result.stdout + result.stderr
+	assert result.returncode == 0, combined
+	assert "SOURCED_CALLER_HELPER" not in combined
+	assert "CALLER_EXTRACTOR_RAN" not in combined
+	assert "::warning::" not in combined
+	assert "No merged task summaries available" in combined
+	log_lines = extract_log.read_text(encoding="utf-8").splitlines()
+	assert log_lines[0] == f"bootstrap cwd={workspace}"
+	call = json.loads(log_lines[1])
+	assert len(log_lines) == 2
+	trusted_extractor = workspace / ".codex-workflow-src" / "scripts" / "memory_maintenance_extract_learnings.py"
+	assert Path(call["script"]).resolve() == trusted_extractor.resolve()
+	assert call["argv"][:2] == ["--repo-root", str(workspace)]
+	assert Path(call["cwd"]).resolve() == workspace.resolve()

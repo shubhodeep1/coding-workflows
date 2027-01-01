@@ -539,15 +539,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci_shallow_fetch_base.sh
 
+      # Issue #12798: a push to main prepares only the follow class
+      # (CLAUDE_LIVE_PREPARE_SCOPE=follow, no history) while the post-merge
+      # live-copy sync PR is pending; hook and settings drift still fails.
       - name: Prepare template-only PR live copies for parity tests
         if: >-
           (github.event_name == 'pull_request' && github.base_ref != 'stable') ||
           (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')) ||
-          (github.event_name == 'workflow_dispatch' && env.CI_FINAL_PR_BASE_REF != 'stable')
+          (github.event_name == 'workflow_dispatch' && env.CI_FINAL_PR_BASE_REF != 'stable') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || env.CI_FINAL_PR_BASE_SHA }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PYTHONDONTWRITEBYTECODE: "1"
+          CLAUDE_LIVE_PREPARE_SCOPE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'follow' || 'all' }}
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
         run: bash scripts/ci_prepare_template_live_copies.sh
 
       - name: Setup Python
@@ -2440,15 +2447,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci_shallow_fetch_base.sh
 
+      # Issue #12798: a push to main prepares only the follow class
+      # (CLAUDE_LIVE_PREPARE_SCOPE=follow, no history) while the post-merge
+      # live-copy sync PR is pending; hook and settings drift still fails.
       - name: Prepare template-only PR live copies for system-Python tests
         if: >-
           (github.event_name == 'pull_request' && github.base_ref != 'stable') ||
           (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')) ||
-          (github.event_name == 'workflow_dispatch' && env.CI_FINAL_PR_BASE_REF != 'stable')
+          (github.event_name == 'workflow_dispatch' && env.CI_FINAL_PR_BASE_REF != 'stable') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || env.CI_FINAL_PR_BASE_SHA }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PYTHONDONTWRITEBYTECODE: "1"
+          CLAUDE_LIVE_PREPARE_SCOPE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'follow' || 'all' }}
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
         run: bash scripts/ci_prepare_template_live_copies.sh
 
       - name: Setup Python
@@ -5466,6 +5480,9 @@ jobs:
         if: steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.shard_count == '0'
         env:
           CI_MAIN_DELTA_HEAD_SHA: ${{ github.sha }}
+          # Issue #12798: run-tests prepares follow-class live copies first.
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
         run: bash scripts/ci_main_delta.sh run-tests
 
   tests-main-delta-shards:
@@ -5533,6 +5550,9 @@ jobs:
           CI_MAIN_DELTA_SHARD_INDEX: ${{ matrix.main-delta-shard }}
           CI_MAIN_DELTA_SHARD_COUNT: ${{ needs.tests-main-delta.outputs.shard_count }}
           CI_MAIN_DELTA_SHARD_TESTS_JSON: ${{ needs.tests-main-delta.outputs.shard_tests }}
+          # Issue #12798: run-shard prepares follow-class live copies first.
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
         run: bash scripts/ci_main_delta.sh run-shard
 
   budget-watch:

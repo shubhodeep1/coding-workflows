@@ -73,6 +73,8 @@
 #   WORKFLOW_HEAL_VALIDATION_REASON          harness reason (default empty)
 #   WORKFLOW_HEAL_VALIDATION_SIGNATURE_FILE  regular file holding the error signature (default empty)
 #   WORKFLOW_HEAL_VALIDATION_FP              fingerprint the validate run computed (default empty)
+#   WORKFLOW_HEAL_VALIDATION_FAMILY          harness family the validate run rendered (default empty;
+#                                            a malformed value is dropped, never a skip; issue #12802)
 #   VALIDATION_HARNESS_HEAL_ENABLED          "false" (any case) skips this phase (default true)
 # API calls for this phase: the OIDC report-identity request and one dispatch;
 # no issue, /user or comment read (the intake verifies the run itself).
@@ -128,6 +130,10 @@ VALIDATION_REASON="${WORKFLOW_HEAL_VALIDATION_REASON:-}"
 VALIDATION_SIGNATURE_FILE="${WORKFLOW_HEAL_VALIDATION_SIGNATURE_FILE:-}"
 VALIDATION_FP="$(printf '%s' "${WORKFLOW_HEAL_VALIDATION_FP:-}" | tr '[:upper:]' '[:lower:]')"
 VALIDATION_HEAL_SWITCH="${VALIDATION_HARNESS_HEAL_ENABLED:-true}"
+# Harness family (issue #12802): optional; workflow_failure_heal.py keeps it only
+# for a diagnosis_harness report with a known family name.
+VALIDATION_FAMILY="${WORKFLOW_HEAL_VALIDATION_FAMILY:-}"
+[[ "${VALIDATION_FAMILY}" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || VALIDATION_FAMILY=""
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HEAL_PY="${WORKFLOW_HEAL_PY:-${script_dir}/workflow_failure_heal.py}"
@@ -193,7 +199,7 @@ if [ "${PHASE}" = "validate" ]; then
 	V_BUILD_ERROR_FILE="${REPORT_DIR}/validation_build_error.txt"
 	if ! python3 "${HEAL_PY}" build-validation-payload --repo "${REPO}" --issue-number "${ISSUE_NUMBER}" --run-id "${RUN_ID}" \
 		--wrapper-sha "${WRAPPER_SHA}" --stage "${VALIDATION_STAGE}" --reason "${VALIDATION_REASON}" \
-		--signature-file "${VALIDATION_SIGNATURE_FILE}" --workflow-name "${WORKFLOW_NAME}" \
+		--signature-file "${VALIDATION_SIGNATURE_FILE}" --workflow-name "${WORKFLOW_NAME}" --harness-family "${VALIDATION_FAMILY}" \
 		--reporter-run-url "${REPORTER_RUN_URL}" > "${V_PAYLOAD_FILE}" 2> "${V_BUILD_ERROR_FILE}"; then
 		log "skip reason=payload_build_failed issue=${ISSUE_NUMBER} phase=validate detail=$(head -c 200 "${V_BUILD_ERROR_FILE}" | tr '\n' ' ')"
 		exit 0

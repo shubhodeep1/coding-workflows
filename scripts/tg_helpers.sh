@@ -1029,6 +1029,19 @@ tg_cleanup_phase_msgs()
 # the tracking comments from GitHub. All pages are read before
 # anything is deleted; a tracking comment is kept when any of its
 # IDs hits a transient Telegram failure, so the next cleanup retries.
+#
+# Time budget (issue #12835): when TG_CLEANUP_BUDGET_SECS is a number,
+# the first call in a shell sets the process-wide deadline
+# _TG_CLEANUP_BUDGET_DEADLINE (epoch seconds) and every later call in the
+# same shell shares it (e.g. a PR and all its linked issues). The budget
+# is checked before each Telegram delete; once it is used up no more
+# messages are deleted, the tracking comments that are not done are kept
+# (as the breaker does) and one line is printed to stderr:
+#   ::warning::TG_CLEANUP outcome=budget_exhausted issue=<n> left=<n|unknown>
+# left=unknown means the deadline had already passed when the call
+# started, so no GitHub reads were made. Unset, empty, non-numeric or
+# longer than 6 digits means no limit (the old behaviour). A long-running caller that sets the
+# variable must `unset _TG_CLEANUP_BUDGET_DEADLINE` between cycles.
 # Usage: tg_cleanup_msgs 42
 # ---------------------------------------------------------------
 tg_cleanup_msgs()
@@ -1038,6 +1051,20 @@ tg_cleanup_msgs()
 		return 0
 	fi
 	if [ -z "${GH_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ]; then
+		return 0
+	fi
+
+	# Shared time budget (#12835); see the header comment.
+	# At most 6 digits, so the addition cannot overflow; longer means no limit.
+	if [[ "${TG_CLEANUP_BUDGET_SECS:-}" =~ ^[0-9]{1,6}$ ]] && [ -z "${_TG_CLEANUP_BUDGET_DEADLINE:-}" ]; then
+		_TG_CLEANUP_BUDGET_DEADLINE=$(( $(date +%s) + 10#${TG_CLEANUP_BUDGET_SECS} ))
+	fi
+	local budget_deadline="${_TG_CLEANUP_BUDGET_DEADLINE:-}"
+	[[ "${budget_deadline}" =~ ^[0-9]+$ ]] || budget_deadline=""
+	local budget_issue="${issue_num}"
+	[[ "${budget_issue}" =~ ^[0-9]+$ ]] || budget_issue=0
+	if [ -n "${budget_deadline}" ] && [ "$(date +%s)" -ge "${budget_deadline}" ]; then
+		echo "::warning::TG_CLEANUP outcome=budget_exhausted issue=${budget_issue} left=unknown" >&2
 		return 0
 	fi
 
@@ -1052,13 +1079,13 @@ tg_cleanup_msgs()
 	local author_login="${_TG_TRACKING_AUTHOR_CURRENT:-}"
 	tracking_entries=$(_tg_snapshot_tracking_entries "${issue_num}" "" "${author_login}") || return 0
 
-	local kept_comments=0 failed_ids_total=0 skipped_ids_total=0 consecutive=0
+	local kept_comments=0 failed_ids_total=0 skipped_ids_total=0 consecutive=0 budget_left_total=0
 	local comment_id id_list
 	while IFS=$'\t' read -r comment_id id_list; do
 		# Fail closed: skip any record that is not exactly id<TAB>ids.
 		[[ "${comment_id}" =~ ^[0-9]+$ ]] || continue
 		[[ "${id_list}" =~ ^[0-9]+(,[0-9]+)*$ ]] || continue
-		local failed=0 skipped=0
+		local failed=0 skipped=0 budget_skipped=0
 		if [ -n "${id_list}" ] && [ -n "${chat_id}" ] && [ -n "${TG_BOT_SECRET:-}" ]; then
 			local old_ifs="${IFS}"
 			IFS=','
@@ -1068,6 +1095,10 @@ tg_cleanup_msgs()
 				# Telegram for this cleanup and keep the remaining comments.
 				if [ "${consecutive}" -ge 3 ]; then
 					skipped=$((skipped + 1))
+				elif [ -n "${budget_deadline}" ] && [ "$(date +%s)" -ge "${budget_deadline}" ]; then
+					# Time budget used up (#12835): keep this ID for the next cleanup.
+					budget_skipped=$((budget_skipped + 1))
+					budget_left_total=$((budget_left_total + 1))
 				elif _tg_delete_msg_checked "${tg_id}"; then
 					consecutive=0
 				else
@@ -1077,19 +1108,20 @@ tg_cleanup_msgs()
 			done
 			IFS="${old_ifs}"
 		fi
-		if [ "${failed}" -eq 0 ] && [ "${skipped}" -eq 0 ]; then
+		if [ "${failed}" -eq 0 ] && [ "${skipped}" -eq 0 ] && [ "${budget_skipped}" -eq 0 ]; then
 			# Remove the tracking comment from GitHub
 			curl -s --max-time 10 -X DELETE \
 				-H "Authorization: token ${GH_TOKEN}" \
 				-H "Accept: application/vnd.github.v3+json" \
 				"https://api.github.com/repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" \
 				>/dev/null 2>&1 || true
-		else
+		elif [ "${failed}" -gt 0 ] || [ "${skipped}" -gt 0 ]; then
 			# Keep the tracking comment so the next cleanup retries its IDs (BUG-006).
 			kept_comments=$((kept_comments + 1))
 			failed_ids_total=$((failed_ids_total + failed))
 			skipped_ids_total=$((skipped_ids_total + skipped))
 		fi
+		# A comment kept only for the budget is reported by the TG_CLEANUP line.
 	done <<< "${tracking_entries}"
 
 	local skipped_note=""
@@ -1098,6 +1130,9 @@ tg_cleanup_msgs()
 	fi
 	if [ "${kept_comments}" -gt 0 ]; then
 		echo "::warning::Telegram cleanup kept ${kept_comments} tracking comment(s) on issue #${issue_num}: ${failed_ids_total} message ID(s) hit a transient Telegram failure${skipped_note}; the next cleanup retries them" >&2
+	fi
+	if [ "${budget_left_total}" -gt 0 ]; then
+		echo "::warning::TG_CLEANUP outcome=budget_exhausted issue=${budget_issue} left=${budget_left_total}" >&2
 	fi
 	return 0
 }

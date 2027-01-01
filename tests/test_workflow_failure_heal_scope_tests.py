@@ -1370,3 +1370,160 @@ def test_failing_tests_cli_merges_nodes(tmp_path: Path, capsys) -> None:
 	assert merged["nodes"][:3] == [SUBFAILED_NODE, "tests/test_b.py::TestK::test_shared", "tests/test_n.py::K::test_case_0"]
 	assert merged["nodes"].count(SUBFAILED_NODE) == 1 and len(merged["nodes"]) == heal.FAILING_TEST_LIMIT
 	assert merged["pairs"][0] == f"{SUBFAILED_FILE}::test_no_other_script_opts_in"
+
+
+# --- Harness templates (issue #12802) ----------------------------------------
+# A diagnosis_harness validation heal's frozen inputs carry the harness family
+# the consumer's validate run rendered; `heal-scope render` lists that family's
+# templates and the _shared ones at the scope commit as exact paths.
+
+_HT_ROOT = "workflow-templates/validation-harness"
+_HT_HARDHAT = ["Dockerfile.app.j2", "_lib/graceful_shutdown.sh.j2", "docker-compose.test.yml.j2", "tests/00_canary.sh.j2",
+	"tests/10_family_marker.sh.j2", "tests/20_import_audit.sh.j2", "tests/20_rpc_probe.sh.j2", "tests/30_hardhat_test.sh.j2",
+	"tests/_lib/import_audit.py.j2", "validate.env.j2"]
+_HT_SHARED = ["Dockerfile.app.dockerignore.j2", "_lib/tap_helpers.sh.j2", "tests/00_canary.sh.j2", "tests/90_tap_report.sh.j2"]
+
+
+def _init_harness_repo(root: Path, *, symlink: bool = False) -> str:
+	subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+	(root / ".github/workflows").mkdir(parents=True, exist_ok=True)
+	(root / ".github/workflows/validate.yml").write_text("name: Validate\n")
+	(root / "scripts").mkdir(exist_ok=True)
+	(root / "scripts/validate_process.sh").write_text("#!/usr/bin/env bash\n")
+	(root / "scripts/render_validation_templates.py").write_text("# stub\n")
+	for family, names in (("node-hardhat-solidity", _HT_HARDHAT), ("_shared", _HT_SHARED), ("node-runtime", ["Dockerfile.app.j2"])):
+		for name in names:
+			target = root / _HT_ROOT / family / name
+			target.parent.mkdir(parents=True, exist_ok=True)
+			target.write_text(f"# {family}/{name}\n")
+	if symlink:
+		os.symlink("Dockerfile.app.j2", root / _HT_ROOT / "node-hardhat-solidity" / "linked.j2")
+	subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+	subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init"], check=True)
+	return subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _render_harness(root: Path, sha: str, tmpdir: str, **extra) -> subprocess.CompletedProcess:
+	inputs = Path(tmpdir) / "scope_inputs.json"
+	data = {"crash_file": "", "runs": [f"{SELF_REPO}:1"], "workflow_paths": [".github/workflows/validate.yml", "scripts/validate_process.sh", "scripts/render_validation_templates.py"], "changed_files": []}
+	data.update(extra)
+	inputs.write_text(json.dumps(data))
+	return subprocess.run([sys.executable, str(HEAL_PY), "heal-scope", "render", "--input-json", str(inputs), "--checkout", str(root), "--ref", sha],
+		capture_output=True, text=True, check=True)
+
+
+def _marker_paths(marker: str) -> list[str]:
+	return marker.split("paths=", 1)[1].split(" ", 1)[0].split(",")
+
+
+def test_harness_families_match_the_template_renderer_registry() -> None:
+	import render_validation_templates  # noqa: E402 - scripts/ is on sys.path
+
+	assert set(heal.VALIDATION_HARNESS_FAMILIES) == set(render_validation_templates.FAMILY_REGISTRY)
+	# The cap covers the largest family in this repository plus _shared.
+	root = REPO_ROOT / heal.HEAL_SCOPE_HARNESS_TEMPLATES_ROOT
+	shared = [path for path in (root / "_shared").rglob("*") if path.is_file()]
+	for family in heal.VALIDATION_HARNESS_FAMILIES:
+		files = [path for path in (root / family).rglob("*") if path.is_file()]
+		assert len(files) + len(shared) <= heal.HEAL_SCOPE_HARNESS_TEMPLATES_MAX, family
+
+
+def test_render_cli_diagnosis_harness_family_adds_its_templates_and_shared() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		root = Path(tmpdir) / "repo"
+		sha = _init_harness_repo(root)
+		marker = _render_harness(root, sha, tmpdir, harness_family="node-hardhat-solidity").stdout.strip()
+		paths = _marker_paths(marker)
+		expected_templates = [f"{_HT_ROOT}/node-hardhat-solidity/{name}" for name in sorted(_HT_HARDHAT)] + [f"{_HT_ROOT}/_shared/{name}" for name in sorted(_HT_SHARED)]
+		assert paths == [".github/workflows/validate.yml", "scripts/validate_process.sh", "scripts/render_validation_templates.py", *expected_templates, "tests/**", "changelog.d/*.md"]
+		assert f"{_HT_ROOT}/node-hardhat-solidity/Dockerfile.app.j2" in paths
+		assert not any("node-runtime" in path for path in paths)
+		marker_file = Path(tmpdir) / "marker.txt"
+		marker_file.write_text(marker + "\n")
+		assert heal.check_heal_scope_marker_file(str(marker_file))["status"] == "valid"
+
+
+@pytest.mark.parametrize("family", ["unknown-family", "../x", "_shared", "node-runtime/../x", "../../scripts"])
+def test_render_cli_unknown_or_traversal_family_adds_nothing(family: str) -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		root = Path(tmpdir) / "repo"
+		sha = _init_harness_repo(root)
+		baseline = _render_harness(root, sha, tmpdir).stdout
+		assert _render_harness(root, sha, tmpdir, harness_family=family).stdout == baseline
+		assert heal.heal_scope_harness_template_paths(str(root), sha, family) == []
+
+
+def test_render_cli_without_harness_family_is_byte_identical() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		root = Path(tmpdir) / "repo"
+		sha = _init_harness_repo(root)
+		marker = _render_harness(root, sha, tmpdir).stdout.strip()
+		assert marker == (f"<!-- ai:workflow-heal-scope:v1 paths=.github/workflows/validate.yml,scripts/validate_process.sh,"
+			f"scripts/render_validation_templates.py,tests/**,changelog.d/*.md runs={SELF_REPO}:1 -->")
+		assert heal.render_heal_scope_marker(crash_file=None, workflow_paths=[".github/workflows/validate.yml"], changed_files=[], exists=lambda _p: True, runs=[f"{SELF_REPO}:1"]) == \
+			heal.render_heal_scope_marker(crash_file=None, workflow_paths=[".github/workflows/validate.yml"], changed_files=[], exists=lambda _p: True, runs=[f"{SELF_REPO}:1"], harness_template_paths=[])
+
+
+def test_symlinked_template_is_never_listed() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		root = Path(tmpdir) / "repo"
+		sha = _init_harness_repo(root, symlink=True)
+		linked = f"{_HT_ROOT}/node-hardhat-solidity/linked.j2"
+		assert linked not in heal.heal_scope_harness_template_paths(str(root), sha, "node-hardhat-solidity")
+		assert linked not in heal.heal_scope_harness_template_paths(str(root), None, "node-hardhat-solidity")
+		assert f"{_HT_ROOT}/node-hardhat-solidity/Dockerfile.app.j2" in heal.heal_scope_harness_template_paths(str(root), None, "node-hardhat-solidity")
+		# An unreadable ref fails open.
+		assert heal.heal_scope_harness_template_paths(str(root), "0" * 40, "node-hardhat-solidity") == []
+
+
+def test_harness_templates_keep_the_subject_reserve_and_warn_on_truncation(capsys) -> None:
+	subjects = [f"scripts/subject_{index}.sh" for index in range(heal.HEAL_SCOPE_SUBJECT_RESERVE)]
+	templates = [f"{_HT_ROOT}/node-hardhat-solidity/{name}" for name in sorted(_HT_HARDHAT)] + [f"{_HT_ROOT}/_shared/{name}" for name in sorted(_HT_SHARED)]
+	workflows = [".github/workflows/validate.yml", "scripts/validate_process.sh", "scripts/render_validation_templates.py"]
+	marker = heal.render_heal_scope_marker(crash_file=None, workflow_paths=workflows, changed_files=[], exists=lambda _p: True,
+		runs=[f"{SELF_REPO}:1"], test_subjects=subjects, harness_template_paths=templates)
+	paths = _marker_paths(marker)[:-2]
+	assert len(paths) == 20
+	assert paths[:3] == workflows
+	assert paths[-heal.HEAL_SCOPE_SUBJECT_RESERVE:] == subjects
+	kept = 20 - len(workflows) - heal.HEAL_SCOPE_SUBJECT_RESERVE
+	assert paths[3:3 + kept] == templates[:kept]
+	err = capsys.readouterr().err
+	assert f"WORKFLOW_HEAL warn heal_scope_harness_templates_truncated kept={kept} skipped={len(templates) - kept}" in err
+	assert "heal_scope_truncated" not in err.replace("heal_scope_harness_templates_truncated", "")
+
+
+def test_freeze_filter_adds_harness_family_only_when_non_empty() -> None:
+	if shutil.which("jq") is None:
+		pytest.skip("jq is required to run the intake's scope-freeze filter")
+	args = {"failing_tests": {"names": [], "files": []}, "engine_runs": [], "engine_paths": [], "linked_paths": [],
+		"runs": [f"{SELF_REPO}:1"], "self_workflows": [".github/workflows/validate.yml"], "consumer_workflows": [], "changed": [],
+		"blocker_runs": [], "blocker_paths": []}
+
+	def freeze(*extra: str) -> str:
+		cmd = ["jq", "-n", "--arg", "crash", "", *extra]
+		for key, value in args.items():
+			cmd += ["--argjson", key, json.dumps(value)]
+		return subprocess.run([*cmd, _lw_freeze_filter()], capture_output=True, text=True, check=True).stdout
+
+	baseline = freeze()
+	assert freeze("--arg", "harness_family", "") == baseline
+	widened = json.loads(freeze("--arg", "harness_family", "node-hardhat-solidity"))
+	assert widened["harness_family"] == "node-hardhat-solidity"
+	assert {key: value for key, value in widened.items() if key != "harness_family"} == json.loads(baseline)
+
+
+def test_render_input_passes_harness_family_to_a_self_repo_scope_only() -> None:
+	if shutil.which("jq") is None:
+		pytest.skip("jq is required to run the intake's render-input filter")
+	text = LW_INTAKE_SCRIPT.read_text(encoding="utf-8")
+	start = text.index("jq --arg key \"${scope_workflows_key}\" '") + len("jq --arg key \"${scope_workflows_key}\" '")
+	program = text[start:text.index("' \\\n\t\t\t\"${SCOPE_INPUTS_FROZEN}\" > \"${RUNTIME_DIR}/scope_inputs.json\"", start)]
+	frozen = json.dumps({"crash_file": "", "runs": [f"{SELF_REPO}:1"], "self_workflows": [".github/workflows/validate.yml"], "consumer_workflows": [],
+		"changed_files": [], "failing_tests": {"names": [], "files": []}, "harness_family": "node-runtime"})
+
+	def render_input(key: str) -> dict:
+		return json.loads(subprocess.run(["jq", "--arg", "key", key, program], input=frozen, capture_output=True, text=True, check=True).stdout)
+
+	assert render_input("self_workflows")["harness_family"] == "node-runtime"
+	assert "harness_family" not in render_input("consumer_workflows")

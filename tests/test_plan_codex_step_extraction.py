@@ -80,10 +80,16 @@ from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
 # Issue #12702 appended "Leave the `BLOCKED:` line out when nothing blocks the
 # plan; never write `BLOCKED: none`." to the "Run-time credentials" rule,
 # matching prompts/mode-plan.txt (282 lines, 21_097 -> 21_186 bytes).
+# That pin was PRE_EXTRACTION_PROMPT_SHA256
+# "a50007bd4a0959e44ad58a9fe51b7c49814ba5ccc05de78d882824c6e6c1e65e" with
+# PRE_EXTRACTION_PROMPT_BYTES = 21_186.
+# Issue #12829 appended the advisory "Expected files" sentence to the
+# "Missing scope" rule, matching prompts/mode-plan.txt (282 lines,
+# 21_186 -> 21_445 bytes).
 PRE_EXTRACTION_PROMPT_SHA256 = (
-	"a50007bd4a0959e44ad58a9fe51b7c49814ba5ccc05de78d882824c6e6c1e65e"
+	"cc3a7b0df2be32887bb08cdbb66f7050ded31a90aece1727ef4503e59505b4bf"
 )
-PRE_EXTRACTION_PROMPT_BYTES = 21_186
+PRE_EXTRACTION_PROMPT_BYTES = 21_445
 PRE_EXTRACTION_PROMPT_LINES = 282
 
 
