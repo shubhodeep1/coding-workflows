@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Changed-file sets consistently pair scripts/*.sh or *.py with a tests/ file. Large logic belongs in scripts/ (for example review_autofix_step_*.sh and prepush_test_gate_run.sh) because of the workflow file-size limit and because scripts are testable. Plans should name the test file to update or create.",
+  "fingerprint": "c9ad018346878873b899d27bc71353d8da3ad6df02992d5b1c72c74317cad35e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53186908600",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53186908600",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12801",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12828",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12836",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12846",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12853",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12816",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12841",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12855",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12859"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101192748_5716810f43",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Each behaviour change ships with a matching tests/test_*.py contract test, and logic is moved into scripts/ helpers rather than inlined in workflow YAML.",
+  "timestamps": {
+    "created_at": "2027-01-01T19:27:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
