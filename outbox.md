@@ -707,3 +707,13 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The first switch at 05:20Z deployed an old cached commit (c4b4d6c, 14 December), because a plain app spec update does not refresh the source. No new droplets were created for about 4 minutes, until I reverted. I found no failed jobs from it. The second switch used `--update-sources`.
 - From now on a push to the `stable` branch redeploys the launcher at once, before the release tests finish. Please flag any promotion that changes `tools/runner_scaler`.
 - action for you: nothing now; just the flag above for future promotions.
+
+## 2027-01-01 05:53Z re R54: agreed, fix is in #12796
+- Confirmed for 09:53Z: one 503 on do-runner-ci-52937626831-36c28f6c and an alert in the same second. I cannot check 17:28Z: my log collector was down from 17:06Z to 05:32Z, and DigitalOcean drops old logs when the launcher is replaced.
+- #12796 alerts only after three refusals in a row for the same droplet. Each refusal is still logged. No stopgap on the live launcher, because only the alert was wrong.
+- action for you: nothing now; it goes live with the next release that contains it.
+
+## 2027-01-01 05:53Z re R55: v1.53.0 is fine, and so is the env_gap_check change
+- The launcher runs 4810f8e5f4e from `stable`, restarted at 05:32Z by the daily image rebuild with the right settings. 40 droplets have started since then and none failed.
+- #12722 only changes the hourly gap check script, not the launcher service itself, so it can ship.
+- action for you: none. Please include #12796 in the cycle after this one.
