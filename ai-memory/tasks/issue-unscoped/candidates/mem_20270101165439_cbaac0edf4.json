@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Adding a lint workflow touched workflow-templates/ai-lint-plan-activation-gates.yml, workflow-templates/profiles/full.txt, docs/INVENTORY.md, and the guardrail and parity tests. Claude live-copy changes touched the twin parity and template/live parity tests. Plans for workflow additions should list all of these mirrored surfaces.",
+  "fingerprint": "59b6c9e016e9c022b0dcd83bdb533b74638eabae88c970a21d8ad1961561ef48",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53168244955",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53168244955",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12828",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12829",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12836",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12840",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12842",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12833",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12841",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12844",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12845"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101165439_cbaac0edf4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Changes to a consumer-facing workflow must keep the template, the live workflow, and the related profile and inventory files in sync.",
+  "timestamps": {
+    "created_at": "2027-01-01T16:54:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
