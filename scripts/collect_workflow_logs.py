@@ -116,6 +116,19 @@ RETRY_MARKERS = (
     "503",
     "504",
 )
+# PAT reserve floor (workflow-optimization-2027-01-01, Refs #12791). The
+# collector shares its PAT with the orchestrator and pollers, so below
+# COLLECTOR_GH_RESERVE_CALLS remaining core calls it skips optional fetches
+# (slow-run jobs, sampled-success and export-only log downloads). The budget
+# is read from GET /rate_limit, which does not count against the REST limit,
+# before the per-run phase and then every COLLECTOR_GH_RESERVE_REFRESH_EVERY
+# counted runs/fetches. An unreadable budget keeps today's behaviour.
+DEFAULT_COLLECTOR_GH_RESERVE_CALLS = 1000
+COLLECTOR_GH_RESERVE_REFRESH_EVERY = 100
+# A primary-limit 403 cannot succeed before the reset, so it is not retried;
+# "rate limit" stays in RETRY_MARKERS for secondary-limit messages (§10).
+PRIMARY_RATE_LIMIT_MARKER = "api rate limit exceeded"
+JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE = "skipped_budget_reserve"
 WORKFLOW_LOG_CACHE_SCHEMA_VERSION = "v1"
 WORKFLOW_LOG_CACHE_SEEN_SET_LIMIT = 500
 WORKFLOW_LOG_CACHE_CANCELLED_FAILURE_POINT_VERSION = 1
@@ -1589,7 +1602,9 @@ def gh_api_json(
 
         stderr_text = (proc.stderr or "").strip()
         stderr_lower = stderr_text.lower()
-        retryable = any(marker in stderr_lower for marker in RETRY_MARKERS)
+        retryable = any(marker in stderr_lower for marker in RETRY_MARKERS) and not _is_primary_rate_limit_text(
+            stderr_lower
+        )
         if retryable and attempt < retries:
             time.sleep(backoff_seconds * attempt)
             continue
@@ -1635,7 +1650,9 @@ def gh_api_bytes(
 
         stderr_text = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
         stderr_lower = stderr_text.lower()
-        retryable = any(marker in stderr_lower for marker in RETRY_MARKERS)
+        retryable = any(marker in stderr_lower for marker in RETRY_MARKERS) and not _is_primary_rate_limit_text(
+            stderr_lower
+        )
         if retryable and attempt < retries:
             time.sleep(backoff_seconds * attempt)
             continue
@@ -1645,6 +1662,74 @@ def gh_api_bytes(
         )
 
     raise RuntimeError(f"gh api failed for {endpoint} after retries")
+
+
+def _is_primary_rate_limit_text(text: str) -> bool:
+    """True for the primary REST limit ("API rate limit exceeded"), never for a secondary-limit message."""
+    lowered = str(text or "").lower()
+    # Also match "API rate limit already exceeded ..." (same primary limit).
+    is_primary = PRIMARY_RATE_LIMIT_MARKER in lowered or re.search(r"api rate limit already exceeded", lowered)
+    return bool(is_primary) and "secondary" not in lowered
+
+
+def _collector_gh_reserve_calls() -> int:
+    """COLLECTOR_GH_RESERVE_CALLS: non-negative integer, default 1000; 0 turns the floor off."""
+    raw = str(os.getenv("COLLECTOR_GH_RESERVE_CALLS", "") or "").strip()
+    if not re.fullmatch(r"\d+", raw):
+        return DEFAULT_COLLECTOR_GH_RESERVE_CALLS
+    return int(raw)
+
+
+class _CollectorReserveGuard:
+    """Cached view of the PAT core budget for gating optional fetches.
+
+    Input: the collector's existing token and the reserve floor. Cost: one
+    gh api rate_limit call per refresh() (free against the REST limit); with
+    reserve 0 there are no calls and no log line. Fail open: any read or
+    parse failure caches None, so below_reserve() stays False.
+    """
+
+    def __init__(self, token: str, reserve: int) -> None:
+        self.token = token
+        self.reserve = max(0, int(reserve))
+        self.remaining: int | None = None
+        self.ticks = 0
+        self.reads = 0
+
+    def refresh(self) -> None:
+        if self.reserve <= 0:
+            return
+        self.reads += 1
+        remaining: int | None = None
+        try:
+            payload = gh_api_json("rate_limit", token=self.token, retries=1)
+            resources = payload.get("resources") if isinstance(payload, dict) else None
+            core = resources.get("core") if isinstance(resources, dict) else None
+            value = core.get("remaining") if isinstance(core, dict) else None
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                remaining = value
+        except Exception:  # noqa: BLE001
+            remaining = None
+        self.remaining = remaining
+        if remaining is None:
+            outcome = "unavailable"
+        elif remaining < self.reserve:
+            outcome = "below_reserve"
+        else:
+            outcome = "ok"
+        print(
+            f"COLLECTOR_GH_RESERVE outcome={outcome} "
+            f"remaining={remaining if remaining is not None else 'unknown'} reserve={self.reserve}",
+            file=sys.stderr,
+        )
+
+    def tick(self) -> None:
+        self.ticks += 1
+        if self.reserve > 0 and self.ticks % COLLECTOR_GH_RESERVE_REFRESH_EVERY == 0:
+            self.refresh()
+
+    def below_reserve(self) -> bool:
+        return self.reserve > 0 and self.remaining is not None and self.remaining < self.reserve
 
 
 def normalize_workflow_family(workflow_name: str | None, workflow_path: str | None) -> str | None:
@@ -2069,7 +2154,13 @@ def _valid_cached_slowest_step(value: Any) -> dict[str, Any] | None:
 
 def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:
     normalized_conclusion = str(run.get("conclusion") or "").lower()
-    if run.get("jobs_fetch_status") not in {"success", "failure", "not_required", "cached"}:
+    if run.get("jobs_fetch_status") not in {
+        "success",
+        "failure",
+        "not_required",
+        "cached",
+        JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE,
+    }:
         run["jobs_fetch_status"] = (
             "cached" if normalized_conclusion in {"failure", "cancelled"} else "not_required"
         )
@@ -2082,6 +2173,7 @@ def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:
         "not_selected",
         "cached",
         "excluded_untrusted_origin",
+        JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE,
     }:
         run["log_download_status"] = "not_selected"
     if not isinstance(run.get("observed_job_conclusions"), list):
@@ -2229,7 +2321,7 @@ def _normalize_log_archive_exception(repo: str, run_id: int, exc: Exception) -> 
 
 def _is_retryable_log_archive_exception(exc: Exception) -> bool:
     message = _normalize_error_text(exc).lower()
-    return any(marker in message for marker in RETRY_MARKERS)
+    return any(marker in message for marker in RETRY_MARKERS) and not _is_primary_rate_limit_text(message)
 
 
 def _append_log_error(errors: list[dict[str, str]], repository: str, run_id: int, exc: Exception) -> None:
@@ -2916,6 +3008,7 @@ def _fetch_jobs_for_slow_successful_runs(
     max_pages: int,
     token: str,
     errors: list[dict[str, str]],
+    reserve_guard: _CollectorReserveGuard | None = None,
 ) -> dict[str, int]:
     """Fetch jobs for the slowest successful trusted runs (wfopt-2026-12-28 S2).
 
@@ -2935,6 +3028,9 @@ def _fetch_jobs_for_slow_successful_runs(
     with "success" is never fetched again. Fail open: an exception marks the
     row jobs_fetch_status="failure", records the jobs diagnostic reason and
     an errors entry, and never raises. Returns fetched/failed/candidates.
+    With reserve_guard below the PAT reserve floor a chosen row is marked
+    jobs_fetch_status="skipped_budget_reserve" without an API call; that
+    value stays a candidate, so a later collection fetches it again.
     """
     counts = {"fetched": 0, "failed": 0, "candidates": 0}
     if max_count <= 0:
@@ -2943,7 +3039,11 @@ def _fetch_jobs_for_slow_successful_runs(
     for row in _eligible_runs_for_log_selection(run_rows):
         if (row.get("conclusion") or "").lower() != "success":
             continue
-        if row.get("jobs_fetch_status") not in {"not_required", "failure"}:
+        if row.get("jobs_fetch_status") not in {
+            "not_required",
+            "failure",
+            JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE,
+        }:
             continue
         live_key = (
             str(row.get("repository")),
@@ -2976,6 +3076,14 @@ def _fetch_jobs_for_slow_successful_runs(
         repository = str(row.get("repository"))
         run_id = _to_int(row.get("run_id"), 0)
         live_run = live_runs[(repository, run_id, max(1, _to_int(row.get("run_attempt"), 1)))]
+        if reserve_guard is not None:
+            # Tick first so a periodic re-read also runs on skip paths and
+            # its fresh balance gates this row.
+            reserve_guard.tick()
+            if reserve_guard.below_reserve():
+                row["jobs_fetch_status"] = JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE
+                _set_diagnostic_failure_reason(row, "jobs", None)
+                continue
         try:
             jobs = list_jobs_for_run(
                 repository,
@@ -3251,6 +3359,10 @@ def _classify_log_download_exception(exc: Exception) -> str:
     if error_text.startswith(f"{MISSING_LOG_ARCHIVE_MARKER} "):
         return "missing_archive"
     if _is_retryable_log_archive_exception(exc):
+        return "transient_failure"
+    # The primary limit is no longer retried, but it resets hourly, so the
+    # reported status stays "transient_failure" as before (Refs #12791).
+    if _is_primary_rate_limit_text(error_text):
         return "transient_failure"
     return "failure"
 
@@ -5103,6 +5215,7 @@ def build_pat_budget_report(
     runs: list[dict[str, Any]], day: datetime, token: str,
     archive_cache: dict[tuple[str, int], bytes | Exception] | None,
     *, incomplete_listing: bool = False,
+    reserve_guard: _CollectorReserveGuard | None = None,
 ) -> str:
     """Rank yesterday's job-end quota deltas using the existing run listing.
 
@@ -5110,6 +5223,8 @@ def build_pat_budget_report(
     report. Fetch at most one log archive per eligible run (up to 1500 API
     reads), reusing already-fetched archives; missing logs/partial listings
     produce a labelled partial report rather than an invented total.
+    With reserve_guard below the PAT reserve floor, an archive not already
+    fetched is skipped and counted as unavailable (Refs #12791).
     """
     day_end = day + timedelta(days=1)
     eligible = [
@@ -5143,6 +5258,11 @@ def build_pat_budget_report(
         run_id = _to_int(run.get("run_id"), 0)
         filename = str(run.get("workflow_path") or "").split("@", 1)[0].rsplit("/", 1)[-1]
         identity = (repository, run_id)
+        if reserve_guard is not None and (archive_cache is None or identity not in archive_cache):
+            reserve_guard.tick()
+            if reserve_guard.below_reserve():
+                missing += 1
+                continue
         try:
             archive = _fetch_run_log_archive(
                 repository, run_id, token=token,
@@ -5281,6 +5401,7 @@ def export_categorized_logs(
     token: str,
     errors: list[dict[str, str]],
     log_archive_cache: dict[tuple[str, int], bytes | Exception] | None = None,
+    reserve_guard: _CollectorReserveGuard | None = None,
 ) -> None:
     categories = select_runs_for_log_export_categories(runs, max_log_runs)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -5304,6 +5425,17 @@ def export_categorized_logs(
         identity = (repository, run_id)
         if not repository or run_id <= 0:
             continue
+        if reserve_guard is not None and (log_archive_cache is None or identity not in log_archive_cache):
+            # PAT reserve floor: only a download for a run the notable-log
+            # loop did not select is optional; selected runs (for example
+            # memory-cached failures) are still fetched.
+            reserve_guard.tick()
+            if reserve_guard.below_reserve() and run.get("log_download_status") in {
+                "not_selected",
+                JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE,
+            }:
+                run["log_download_status"] = JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE
+                continue
         try:
             payload = _fetch_run_log_archive(
                 repository,
@@ -5429,6 +5561,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     token = os.getenv("GH_TOKEN", "") or os.getenv("GITHUB_TOKEN", "")
+    # PAT reserve floor (Refs #12791): same token, free /rate_limit reads.
+    reserve_guard = _CollectorReserveGuard(token, _collector_gh_reserve_calls())
     repo_root = REPO_ROOT
     memory_branch = str(os.getenv("AI_MEMORY_BRANCH", "ai-memory")).strip() or "ai-memory"
     memory_root_relative = str(os.getenv("AI_MEMORY_ROOT", "ai-memory")).strip() or "ai-memory"
@@ -5464,6 +5598,8 @@ def main(argv: list[str] | None = None) -> int:
     # the row's trust result (and its slowest_step) intact.
     slow_jobs_live_runs: dict[tuple[str, int, int], dict[str, Any]] = {}
 
+    # First budget read, before the per-run jobs/log phase.
+    reserve_guard.refresh()
     for repo in repositories:
         repo_cache = cached_repositories.get(repo) if isinstance(cached_repositories, dict) else None
         if not isinstance(repo_cache, dict):
@@ -5614,6 +5750,9 @@ def main(argv: list[str] | None = None) -> int:
         terminal_step_backfill_fetch_failed = False
 
         for run in runs:
+            # Counts runs toward the periodic budget re-read; required
+            # failure/cancelled jobs fetches are never gated.
+            reserve_guard.tick()
             run_id = _to_int(run.get("id"), 0)
             run_attempt = max(1, _to_int(run.get("run_attempt"), 1))
             cache_key = _cache_run_key(run_id, run_attempt) if run_id > 0 else None
@@ -5905,6 +6044,7 @@ def main(argv: list[str] | None = None) -> int:
             max_pages=args.max_pages,
             token=token,
             errors=errors,
+            reserve_guard=reserve_guard,
         )
     print(
         f"COLLECT_SLOW_JOBS fetched={slow_jobs_counts['fetched']} failed={slow_jobs_counts['failed']} "
@@ -6017,6 +6157,20 @@ def main(argv: list[str] | None = None) -> int:
                         _set_diagnostic_failure_reason(canonical, "logs", None)
                     continue
 
+        # Tick first so a periodic re-read's fresh balance gates this run.
+        reserve_guard.tick()
+        if run.get("_success_sampled"):
+            if reserve_guard.below_reserve():
+                # Optional sampled-success download skipped under the PAT
+                # reserve floor; not added to logs_seen_set, so a later
+                # collection selects and fetches it again.
+                run["log_download_status"] = JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE
+                _set_diagnostic_failure_reason(run, "logs", None)
+                skipped_canonical = run_rows_by_identity.get((repository, run_id))
+                if skipped_canonical is not None:
+                    skipped_canonical["log_download_status"] = JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE
+                    _set_diagnostic_failure_reason(skipped_canonical, "logs", None)
+                continue
         try:
             payload = _fetch_run_log_archive(repository, run_id, token=token, cache=log_archive_cache)
             full_logs = _extract_full_logs_with_diagnostics(run, payload)
@@ -6198,6 +6352,7 @@ def main(argv: list[str] | None = None) -> int:
         budget_report = build_pat_budget_report(
             run_rows, pat_budget_day_utc, token, log_archive_cache,
             incomplete_listing=pat_budget_listing_incomplete,
+            reserve_guard=reserve_guard,
         )
         Path(args.pat_budget_output).write_text(budget_report, encoding="utf-8")
     if args.log_output_dir:
@@ -6209,6 +6364,7 @@ def main(argv: list[str] | None = None) -> int:
                 token=token,
                 errors=errors,
                 log_archive_cache=log_archive_cache,
+                reserve_guard=reserve_guard,
             )
         except Exception as exc:  # noqa: BLE001
             errors.append(
