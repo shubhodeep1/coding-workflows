@@ -3983,6 +3983,7 @@ jobs:
           PREPUSH_TEST_GATE_TIMEOUT_MINUTES: ${{ vars.PREPUSH_TEST_GATE_TIMEOUT_MINUTES || '15' }}
           PREPUSH_TEST_GATE_LARGE_FILE_TESTS: ${{ vars.PREPUSH_TEST_GATE_LARGE_FILE_TESTS || '50' }}
           PREPUSH_TEST_GATE_SHARDS: ${{ vars.PREPUSH_TEST_GATE_SHARDS || '4' }}
+          PREPUSH_HEAD_RERUN_ENABLED: ${{ vars.PREPUSH_HEAD_RERUN_ENABLED || 'true' }}
           # Issue #12798: the gate prepares follow-class live copies in its throwaway PR tree.
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}

@@ -434,6 +434,130 @@ def test_run_gate_unfinished_baseline_only_is_unverified_not_fail(tmp_path, monk
 	assert result["ran"] == ["tests/test_slow.py"]
 
 
+def _head_rerun_fake(baseline: Path, head_statuses: list[str], base_status: str = "pass"):
+	"""A fake run_units: the change's tree returns head_statuses in call order (issue #12801)."""
+	calls: dict[str, list] = {"head": [], "base": []}
+
+	def fake_run_units(units, cwd, deadline, shards):
+		if Path(cwd).resolve() == baseline.resolve():
+			calls["base"].append((deadline, [u["id"] for u in units]))
+			status = base_status
+		else:
+			index = len(calls["head"])
+			calls["head"].append((deadline, [u["id"] for u in units]))
+			status = head_statuses[min(index, len(head_statuses) - 1)]
+		tail = "FAIL: test_x (m.C)" if status == "fail" else ""
+		return [{**u, "status": status, "rc": {"pass": 0, "fail": 1}.get(status), "tail": tail} for u in units]
+
+	return fake_run_units, calls
+
+
+def test_run_gate_head_rerun_pass_is_unverified_not_caused(tmp_path, monkeypatch, capsys):
+	# Issue #12801: a unit that failed in the full run and passed on the
+	# merge-base is re-run once on the change's tree; a pass is unverified.
+	monkeypatch.delenv("PREPUSH_HEAD_RERUN_ENABLED", raising=False)
+	root = _repo(tmp_path, {"tests/test_flaky.py": FAILING})
+	baseline = _repo(tmp_path, {"tests/test_flaky.py": FAILING}, name="baseline")
+	fake, calls = _head_rerun_fake(baseline, ["fail", "pass"])
+	monkeypatch.setattr(gate, "run_units", fake)
+	selection = {"changed_files": [], "affected_tests": [{"path": "tests/test_flaky.py", "reasons": []}]}
+	result = gate.run_gate(root, selection, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "unverified"
+	assert result["failures"] == [] and result["inherited"] == []
+	assert {"item": "tests/test_flaky.py", "reason": "head_rerun_pass", "names": ["test_x"]} in result["unverified"]
+	assert len(calls["head"]) == 2 and len(calls["base"]) == 1
+	assert calls["head"][1][1] == ["tests/test_flaky.py"]
+	# The head re-run shares the merge-base re-run's deadline.
+	assert calls["head"][1][0] == calls["base"][0][0]
+	err = capsys.readouterr().err
+	assert "phase=head_rerun outcome=done units=1 passed=1 failed=0 unfinished=0" in err
+	assert "`tests/test_flaky.py`: head_rerun_pass (failed on this change: `test_x`)" in gate.write_summary(result)
+
+
+def test_run_gate_head_rerun_still_failing_stays_caused(tmp_path, monkeypatch, capsys):
+	monkeypatch.delenv("PREPUSH_HEAD_RERUN_ENABLED", raising=False)
+	root = _repo(tmp_path, {"tests/test_broken.py": FAILING})
+	baseline = _repo(tmp_path, {"tests/test_broken.py": FAILING}, name="baseline")
+	fake, calls = _head_rerun_fake(baseline, ["fail", "fail"])
+	monkeypatch.setattr(gate, "run_units", fake)
+	selection = {"changed_files": [], "affected_tests": [{"path": "tests/test_broken.py", "reasons": []}]}
+	result = gate.run_gate(root, selection, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/test_broken.py"]
+	assert result["failures"][0]["names"] == ["test_x"]
+	assert not any(u.get("reason") == "head_rerun_pass" for u in result["unverified"])
+	assert len(calls["head"]) == 2
+	assert "phase=head_rerun outcome=done units=1 passed=0 failed=1 unfinished=0" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["false", "OFF", "0", "no"])
+def test_run_gate_head_rerun_disabled_keeps_todays_result(tmp_path, monkeypatch, capsys, value):
+	monkeypatch.setenv("PREPUSH_HEAD_RERUN_ENABLED", value)
+	root = _repo(tmp_path, {"tests/test_flaky.py": FAILING})
+	baseline = _repo(tmp_path, {"tests/test_flaky.py": FAILING}, name="baseline")
+	fake, calls = _head_rerun_fake(baseline, ["fail", "pass"])
+	monkeypatch.setattr(gate, "run_units", fake)
+	selection = {"changed_files": [], "affected_tests": [{"path": "tests/test_flaky.py", "reasons": []}]}
+	result = gate.run_gate(root, selection, baseline, timeout_minutes=1, shards=1)
+	assert len(calls["head"]) == 1
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/test_flaky.py"]
+	assert result["unverified"] == []
+	err = capsys.readouterr().err
+	assert "phase=head_rerun outcome=disabled units=1" in err
+	assert "outcome=done units=" not in err
+
+
+@pytest.mark.parametrize("rerun_status", ["timeout", "error"])
+def test_run_gate_head_rerun_unfinished_keeps_caused(tmp_path, monkeypatch, capsys, rerun_status):
+	monkeypatch.delenv("PREPUSH_HEAD_RERUN_ENABLED", raising=False)
+	root = _repo(tmp_path, {"tests/test_flaky.py": FAILING})
+	baseline = _repo(tmp_path, {"tests/test_flaky.py": FAILING}, name="baseline")
+	fake, calls = _head_rerun_fake(baseline, ["fail", rerun_status])
+	monkeypatch.setattr(gate, "run_units", fake)
+	selection = {"changed_files": [], "affected_tests": [{"path": "tests/test_flaky.py", "reasons": []}]}
+	result = gate.run_gate(root, selection, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/test_flaky.py"]
+	# The first run's output stays the failure's names and tail.
+	assert result["failures"][0]["names"] == ["test_x"]
+	assert result["unverified"] == []
+	assert "phase=head_rerun outcome=done units=1 passed=0 failed=0 unfinished=1" in capsys.readouterr().err
+
+
+def test_run_gate_head_rerun_skips_static_new_and_baseline_skip_units(tmp_path, monkeypatch, capsys):
+	monkeypatch.delenv("PREPUSH_HEAD_RERUN_ENABLED", raising=False)
+	root = _repo(tmp_path, {"tests/test_new.py": FAILING})
+	baseline = _repo(tmp_path, {"README": ""}, name="baseline")
+	fake, calls = _head_rerun_fake(baseline, ["fail", "pass"])
+	monkeypatch.setattr(gate, "run_units", fake)
+	selection = {"changed_files": [], "affected_tests": [{"path": "tests/test_new.py", "reasons": []}]}
+	result = gate.run_gate(root, selection, baseline, timeout_minutes=1, shards=1)
+	# A test file missing on the merge-base has no merge-base evidence.
+	assert len(calls["head"]) == 1 and calls["base"] == []
+	assert result["status"] == "fail"
+	assert "phase=head_rerun" not in capsys.readouterr().err
+	units = [
+		{"id": "static:ruff", "kind": "static", "baseline_status": "pass"},
+		{"id": "tests/test_added.py", "kind": "test", "baseline_skip": True, "baseline_status": "pass"},
+		{"id": "tests/test_missing.py", "kind": "test"},
+	]
+	still, entries = gate.rerun_caused_on_head(units, root, time.monotonic() + 30, 1)
+	assert still == units and entries == []
+	assert len(calls["head"]) == 1
+
+
+def test_head_rerun_enabled_defaults_on(monkeypatch):
+	monkeypatch.delenv("PREPUSH_HEAD_RERUN_ENABLED", raising=False)
+	assert gate.head_rerun_enabled() is True
+	for value in ("true", "1", "yes", "", "garbage"):
+		monkeypatch.setenv("PREPUSH_HEAD_RERUN_ENABLED", value)
+		assert gate.head_rerun_enabled() is True
+	for value in ("false", " Off ", "0", "NO"):
+		monkeypatch.setenv("PREPUSH_HEAD_RERUN_ENABLED", value)
+		assert gate.head_rerun_enabled() is False
+
+
 def _gate_tmpdir(tmp_path: Path, monkeypatch) -> Path:
 	# The gate process's own TMPDIR, under which each unit gets its directory.
 	gate_tmp = tmp_path / "gate-tmp"
@@ -1094,6 +1218,8 @@ def _wrapper_env(tmp_path: Path, with_docker: bool = True) -> tuple[dict[str, st
 		fake.write_text(FAKE_DOCKER.replace("__LOG__", str(log)), encoding="utf-8")
 		fake.chmod(0o755)
 	env = {key: value for key, value in os.environ.items() if not key.startswith(("GITHUB_", "GIT_"))}
+	# The runner's head re-run switch (issue #12801) must not change the run line.
+	env.pop("PREPUSH_HEAD_RERUN_ENABLED", None)
 	env.update({"PATH": str(bin_dir), "RUNNER_TEMP": str(tmp_path), "TMPDIR": str(tmp_path)})
 	return env, log
 
@@ -1461,6 +1587,23 @@ def test_wrapper_forwards_venv_shards_and_large_file_limit(tmp_path):
 	assert "--shards 3" in run_line
 	for flag in ("--network none", "--read-only", "--cap-drop ALL"):
 		assert flag in run_line
+
+
+@pytest.mark.parametrize("value,forwarded", [("off", True), ("FALSE", True), ("0", True), (" off ", True), ("o ff", False), (None, False), ("true", False), ("x;rm -rf /", False)])
+def test_wrapper_forwards_head_rerun_switch_off(tmp_path, value, forwarded):
+	# Issue #12801: only the fixed literal `false` reaches the container.
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	env.pop("PREPUSH_HEAD_RERUN_ENABLED", None)
+	if value is not None:
+		env["PREPUSH_HEAD_RERUN_ENABLED"] = value
+	proc, _out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert ("--env PREPUSH_HEAD_RERUN_ENABLED=false" in run_line) is forwarded
+	if not forwarded:
+		assert "PREPUSH_HEAD_RERUN_ENABLED" not in run_line
+	assert "rm -rf" not in run_line
 
 
 def test_wrapper_drops_invalid_shards_and_large_file_values(tmp_path):
