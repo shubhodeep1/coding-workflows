@@ -258,6 +258,9 @@ jobs:
           # Issue #12826: the learnings scripts run from the trusted support checkout.
           WORKFLOW_SRC_OUTCOME: ${{ steps.checkout_workflow_src.outcome }}
           WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
+          # Backfills schemas and retrieval_profiles.v1.json missing from the
+          # caller's memory tree (ai_memory_lib._sync_memory_reference_files).
+          SUPPORT_AI_MEMORY_DIR: ${{ github.workspace }}/.codex-workflow-src/ai-memory
         run: |
           set -euo pipefail
 
