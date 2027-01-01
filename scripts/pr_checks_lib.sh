@@ -2813,7 +2813,7 @@ _pr_wait_for_required_checks()
 		# pending, no listed CI run is queued or running, and the runs listing
 		# was readable. Any change restarts the streak.
 		if [ "${PR_CHECKS_LAST_CI_STATE:-}" = "absent" ] && [ "${PR_CHECKS_LAST_PENDING:-0}" = "0" ] \
-			&& [ "${PR_CHECKS_RUNS_PENDING:-0}" = "0" ] && [ "${PR_CHECKS_RUNS_READ:-}" != "false" ]; then
+			&& [ "${PR_CHECKS_RUNS_PENDING:-0}" = "0" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 			[ "${ci_absent_since}" -ge 0 ] || ci_absent_since="${waited}"
 		else
 			ci_absent_since=-1

@@ -228,6 +228,17 @@ class AbsentCiHandoff(unittest.TestCase):
 		self.assertEqual(results, [(1, "timeout")], out)
 		self.assertEqual(_checks_lines(out), [_handoff_line(300)], out)
 
+	def test_no_handoff_without_a_readable_runs_listing(self) -> None:
+		# AUTO_MERGE_WAIT_WORKFLOWS=none reads no runs listing
+		# (PR_CHECKS_RUNS_READ=disabled), and an unreadable listing leaves it
+		# false: a queued CI run would be invisible, so no hand-off.
+		for runs_env, ci_runs in (({"AUTO_MERGE_WAIT_WORKFLOWS": "none"}, None), ({}, ["not json"])):
+			with self.subTest(env=runs_env, ci_runs=ci_runs):
+				results, _, out = _wait(check_runs=[LINT_ABSENT], ci_runs=ci_runs, handoff="1",
+					max_minutes="3", env=runs_env)
+				self.assertEqual(results, [(1, "timeout")], out)
+				self.assertNotIn("ci_absent_handoff", out)
+
 
 class TimeoutReasonTokens(unittest.TestCase):
 	def test_timeout_lines_in_the_source_carry_their_reason(self) -> None:
