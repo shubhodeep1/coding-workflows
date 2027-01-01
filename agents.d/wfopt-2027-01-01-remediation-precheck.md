@@ -6,7 +6,7 @@
 - `ISSUE_BODY_FILE` is a regular, non-symlink file.
 - The trusted `files_touched_scope_guard.py` comes from `IMPLEMENT_STAGED_SUPPORT_RUN_DIR`, else from `.codex-workflow-src/scripts/` copied to `${RUNTIME_DIR}/prepush_gate_support/`; the PR checkout's copy is never used.
 - `--remediation-no-code-check` exits 40 over `${RUNTIME_DIR}/prepush_gate_remediation_paths.txt`: the gate's changed-path list plus `git -c core.quotePath=false diff --name-only --no-renames HEAD` (captured inside the staged-support restore window), so a rename that moves code away still counts as code.
-- The trusted module's `select` over that list leaves `affected_tests`, `companion_files`, `registry_checks` and `static_checks` all empty (embedded helper mode `selection_empty`).
+- The trusted module's `select` over that list, followed by `git diff --name-status --no-renames HEAD` plus untracked files as `A\t<path>` (captured in the same window, so a new file counts as added, as in the gate run), leaves `affected_tests`, `companion_files`, `registry_checks` and `static_checks` all empty (embedded helper mode `selection_empty`; a missing or non-list key is `invalid` and fails open).
 - With `PERSIST_REPAIR_LOOP_ENABLED=true`, the plan done-check adds no tests.
 
 Exit 0, a non-empty selection, done-check tests or an unmet switch run the gate silently. Errors run the gate and log `outcome=info reason=remediation_precheck_fail_open detail=<helper_missing|list_failed|helper_exit_N|selection_failed>`. The commit-step remediation no-code guard in `scripts/implement_commit_changes.sh` is unchanged and stays authoritative.

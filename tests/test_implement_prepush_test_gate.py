@@ -1043,3 +1043,18 @@ def test_gate_step_forwards_the_remediation_guard_env():
 		assert line in gate
 	script = STEP_SCRIPT.read_text(encoding="utf-8")
 	assert '"${REMEDIATION_NO_CODE_GUARD_ENABLED:-true}"' in script and '"${PRIOR_PR_BASELINE_BRANCH:-}"' in script
+
+
+def test_remediation_precheck_counts_a_new_file_as_added(tmp_path):
+	# A new docs file is "A" in the gate run, so rule 4 selects generate-check;
+	# the precheck's selection must see the same status and run the gate.
+	repo, env = _setup(tmp_path, [PASS])
+	_git(repo, "checkout", "--", "lib/a.py")
+	(repo / "Makefile").write_text("generate-check:\n\ttrue\n", encoding="utf-8")
+	_git(repo, "add", "Makefile")
+	_git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "make")
+	_docs_only_change(repo)
+	proc = _run_step(repo, _remediation_env(tmp_path, env))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert REMEDIATION_SKIP not in proc.stderr and "remediation_precheck_fail_open" not in proc.stderr
+	assert _docker_runs(tmp_path) == 1

@@ -130,15 +130,16 @@ def main(argv):
 			not_run if isinstance(not_run, int) and not isinstance(not_run, bool) and not_run >= 0 else "unknown")
 	elif mode == "selection_empty":
 		# Remediation precheck (issue #12875): "empty" only for a JSON object
-		# whose four selection lists are each missing or an empty list.
+		# whose four selection lists are each present and an empty list; a
+		# missing or non-list key is "invalid", so the precheck fails open.
 		try:
 			selection = json.loads(Path(argv[2]).read_text(encoding="utf-8"))
 		except (OSError, ValueError):
 			selection = None
-		if not isinstance(selection, dict):
+		keys = ("affected_tests", "companion_files", "registry_checks", "static_checks")
+		if not isinstance(selection, dict) or not all(isinstance(selection.get(key), list) for key in keys):
 			print("invalid")
-		elif all(key not in selection or (isinstance(selection[key], list) and not selection[key])
-				for key in ("affected_tests", "companion_files", "registry_checks", "static_checks")):
+		elif all(not selection[key] for key in keys):
 			print("empty")
 		else:
 			print("nonempty")
@@ -832,6 +833,8 @@ implement_prepush_test_gate_remediation_precheck()
 	local gate_remediation_norenames="${RUNTIME_DIR}/prepush_gate_changed_norenames.txt"
 	local gate_remediation_paths="${RUNTIME_DIR}/prepush_gate_remediation_paths.txt"
 	local gate_remediation_selection="${RUNTIME_DIR}/prepush_gate_remediation_selection.json"
+	local gate_remediation_status="${RUNTIME_DIR}/prepush_gate_changed_status.txt"
+	local gate_remediation_select_input="${RUNTIME_DIR}/prepush_gate_remediation_select_input.txt"
 	[ "${REMEDIATION_NO_CODE_GUARD_ENABLED:-true}" = true ] || return 1
 	[ -z "${PRIOR_PR_BASELINE_BRANCH:-}" ] || return 1
 	[ "${HEAL_ROUTE:-false}" != true ] || return 1
@@ -849,8 +852,13 @@ implement_prepush_test_gate_remediation_precheck()
 		implement_prepush_test_gate_log "outcome=info reason=remediation_precheck_fail_open detail=helper_missing"
 		return 1
 	fi
-	if [ ! -f "${gate_remediation_norenames}" ] || [ ! -f "${gate_changed_file:-}" ] \
-		|| ! { cat "${gate_changed_file}" "${gate_remediation_norenames}" | sed '/^$/d' | sort -u > "${gate_remediation_paths}"; } 2>/dev/null; then
+	# pipefail in the subshell: a failed read reaches list_failed instead of
+	# silently shrinking the list (main runs with pipefail off). The selection
+	# input is the plain list followed by the name-status lines, so a new file
+	# counts as added (A), as in the gate run, not as modified (M).
+	if [ ! -f "${gate_remediation_norenames}" ] || [ ! -f "${gate_changed_file:-}" ] || [ ! -f "${gate_remediation_status}" ] \
+		|| ! ( set -o pipefail; sed '/^$/d' "${gate_changed_file}" "${gate_remediation_norenames}" | sort -u > "${gate_remediation_paths}" ) 2>/dev/null \
+		|| ! cat "${gate_remediation_paths}" "${gate_remediation_status}" > "${gate_remediation_select_input}" 2>/dev/null; then
 		implement_prepush_test_gate_log "outcome=info reason=remediation_precheck_fail_open detail=list_failed"
 		return 1
 	fi
@@ -865,7 +873,7 @@ implement_prepush_test_gate_remediation_precheck()
 			;;
 	esac
 	rm -f -- "${gate_remediation_selection}"
-	if implement_prepush_test_gate_py_module select --repo-root "${gate_worktree}" --paths-file "${gate_remediation_paths}" \
+	if implement_prepush_test_gate_py_module select --repo-root "${gate_worktree}" --paths-file "${gate_remediation_select_input}" \
 		--out "${gate_remediation_selection}" >/dev/null; then
 		gate_remediation_state="$(implement_prepush_test_gate_py selection_empty "${gate_remediation_selection}" 2>/dev/null)" || gate_remediation_state=""
 	fi
@@ -1009,6 +1017,9 @@ implement_prepush_test_gate_main()
 	# Issue #12875: the commit guard's rename-free, unquoted query, for the remediation precheck.
 	git -c core.quotePath=false diff --name-only --no-renames HEAD > "${RUNTIME_DIR}/prepush_gate_changed_norenames.txt" 2>/dev/null \
 		|| rm -f "${RUNTIME_DIR}/prepush_gate_changed_norenames.txt"
+	# Issue #12875: name-status lines (untracked files as A, as the gate run feeds them) for the precheck's selection.
+	{ git diff --name-status --no-renames HEAD && git ls-files --others --exclude-standard "${gate_untracked_excludes[@]}" | sed 's/^/A\t/'; } \
+		> "${RUNTIME_DIR}/prepush_gate_changed_status.txt" 2>/dev/null || rm -f "${RUNTIME_DIR}/prepush_gate_changed_status.txt"
 	implement_prepush_test_gate_staged_workspace reinstall
 	if [ ! -s "${gate_changed_file}" ]; then
 		implement_prepush_test_gate_log "outcome=skipped reason=no_changes"
