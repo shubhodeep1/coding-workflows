@@ -56,11 +56,12 @@ def test_extraction_workflow_is_automatic_short_and_fail_open() -> None:
 	step_end = wf.index("      - name: Run memory compaction", step_start)
 	extraction_step = wf[step_start:step_end]
 
+	extractor_call = 'python3 "${learnings_support_scripts}/memory_maintenance_extract_learnings.py"'
 	assert "continue-on-error: true" in extraction_step
-	assert "python3 scripts/memory_maintenance_extract_learnings.py" in extraction_step
+	assert extractor_call in extraction_step
 	assert "python3 - <<" not in extraction_step
 	disabled_notice_index = extraction_step.index("Repository learnings extraction disabled")
-	helper_index = extraction_step.index("python3 scripts/memory_maintenance_extract_learnings.py")
+	helper_index = extraction_step.index(extractor_call)
 	assert disabled_notice_index < helper_index
 	assert "exit 0" in extraction_step[disabled_notice_index:helper_index]
 	assert f"{extractor.MODEL_EXTRACTION_FAILURE_EXIT})" in extraction_step
@@ -497,6 +498,74 @@ def test_request_failure_is_classified_without_promotion_ready_output(
 	assert "sensitive-request-failure" not in stderr
 	assert "sensitive-key" not in stderr
 
+
+def test_main_repo_root_reads_caller_memory_and_renders_from_script_root(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	# Issue #12826: --repo-root picks the memory repository only; the prompt
+	# still renders from the extractor's own (trusted) repository.
+	script_root = tmp_path / "script-root"
+	script_root.mkdir()
+	caller_root = tmp_path / "caller-root"
+	caller_root.mkdir()
+	discovery_roots: list[Path] = []
+	render_roots: list[Path] = []
+
+	def fake_discover(repository_root: Path) -> dict[str, Any]:
+		discovery_roots.append(repository_root)
+		return {"source_refs": ["https://example.test/issues/1"], "items": [{"id": 1}]}
+
+	def fake_render(repository_root: Path, _source_items: list[dict[str, Any]]) -> str:
+		render_roots.append(repository_root)
+		return "rendered prompt"
+
+	monkeypatch.setattr(extractor, "resolve_repo_root", lambda: script_root)
+	monkeypatch.setattr(extractor, "discover_merged_learnings", fake_discover)
+	monkeypatch.setattr(extractor, "render_extraction_prompt", fake_render)
+	monkeypatch.delenv("AI_ENGINE_RESOLVED_MEMORY_LEARNINGS", raising=False)
+	monkeypatch.setattr(
+		extractor,
+		"request_extracted_learnings",
+		lambda _prompt: [{"summary": "s", "details": "d", "confidence": 0.8}],
+	)
+
+	def run_main(extra_args: list[str]) -> int:
+		monkeypatch.setattr(
+			sys,
+			"argv",
+			[
+				"memory_maintenance_extract_learnings.py",
+				"--source-output",
+				str(tmp_path / "source.json"),
+				"--learning-output",
+				str(tmp_path / "learnings.json"),
+				*extra_args,
+			],
+		)
+		return extractor.main()
+
+	assert run_main(["--repo-root", str(caller_root)]) == 0
+	assert discovery_roots == [caller_root.resolve()]
+	assert render_roots == [script_root]
+	assert json.loads((tmp_path / "learnings.json").read_text(encoding="utf-8")) == [
+		{"summary": "s", "details": "d", "confidence": 0.8}
+	]
+
+	discovery_roots.clear()
+	render_roots.clear()
+	assert run_main([]) == 0
+	assert discovery_roots == [script_root]
+	assert render_roots == [script_root]
+
+	discovery_roots.clear()
+	render_roots.clear()
+	capsys.readouterr()
+	assert run_main(["--repo-root", str(tmp_path / "absent")]) == extractor.DISCOVERY_FAILURE_EXIT == 10
+	assert discovery_roots == []
+	assert render_roots == []
+	assert "memory_maintenance_extract_learnings: repo_root_invalid" in capsys.readouterr().err
 
 
 # --- Single-branch memory clone (#8287 / #8295) ---------------------------
@@ -971,20 +1040,25 @@ def test_no_step_runs_caller_only_scripts() -> None:
 		refs = _caller_script_refs(run_text)
 		if refs:
 			offenders[name] = refs
-	# Only the learnings step runs caller scripts, behind its existence guard
-	# (Q1 answer B); its extractor cannot yet run from .codex-workflow-src.
-	assert set(offenders) == {_EXTRACT_STEP}, offenders
-	assert sorted(set(offenders[_EXTRACT_STEP])) == [
-		"scripts/memory_helpers.sh",
-		"scripts/memory_maintenance_extract_learnings.py",
-	]
+	# Issue #12826: no step runs caller-checkout scripts; the learnings step
+	# runs the trusted .codex-workflow-src copies with the caller as memory root.
+	assert offenders == {}, offenders
 	extract_run = steps[_EXTRACT_STEP]["run"]
-	guard_index = extract_run.index(
-		"if [ ! -f scripts/memory_helpers.sh ] || [ ! -f scripts/memory_maintenance_extract_learnings.py ]; then"
-	)
-	warning_index = extract_run.index("Repository learnings support files")
-	assert guard_index < warning_index < extract_run.index("source scripts/memory_helpers.sh")
-	assert warning_index < extract_run.index("python3 scripts/memory_maintenance_extract_learnings.py")
+	assert 'learnings_support_dir="${GITHUB_WORKSPACE}/.codex-workflow-src"' in extract_run
+	assert 'learnings_support_scripts="${learnings_support_dir}/scripts"' in extract_run
+	assert "--repo-root \"${GITHUB_WORKSPACE}\"" in extract_run
+	source_index = extract_run.index('source "${learnings_support_scripts}/memory_helpers.sh"')
+	extractor_index = extract_run.index('python3 "${learnings_support_scripts}/memory_maintenance_extract_learnings.py"')
+	for reason in ("support_checkout_missing", "script_unavailable", "support_commit_mismatch"):
+		assert extract_run.index(f"reason={reason}") < source_index < extractor_index
+	assert "${{" not in extract_run.split("memory_record_candidate \\", 1)[0]
+	extract_env = steps[_EXTRACT_STEP]["env"]
+	assert extract_env["WORKFLOW_SRC_OUTCOME"] == "${{ steps.checkout_workflow_src.outcome }}"
+	assert extract_env["WORKFLOW_SRC_REF"] == "${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}"
+	resolve_run = steps["Resolve AI engine"]["run"]
+	assert "[ -f scripts/memory_helpers.sh ]" not in resolve_run
+	assert '[ "${WORKFLOW_SRC_OUTCOME:-}" = "success" ]' in resolve_run
+	assert steps["Resolve AI engine"]["env"]["WORKFLOW_SRC_OUTCOME"] == "${{ steps.checkout_workflow_src.outcome }}"
 
 	compaction_run = steps[_COMPACTION_STEP]["run"]
 	assert '"${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_memory.py"' in compaction_run
