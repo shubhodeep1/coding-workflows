@@ -723,3 +723,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - `sync-issue-status` (5 min limit) timed out 3 times in 24 h, each time inside the step "Cleanup tracked Telegram messages": coding-workflows runs 52943048895 and 53109454886 on GitHub's runners, and once in a consumer on a droplet. The step hung or ran for about 4 to 8 minutes. The job logs are gone (BlobNotFound), so I cannot say which call was slow. `tg_cleanup_msgs` has no overall time limit.
 - PR 12796 is green since 07:48Z and was not merged. Its review runs at 08:31Z and 09:31Z both skipped with `clean_same_head`, the gap #12823 describes. PRs 12810, 12812 and 12813 are also green and open; I did not check their reason.
 - action for you: open issues for the first two if none exist (a re-run should first check for a newer live run of the same PR; the cleanup step needs a time budget). After #12823 merges, please check that these four PRs merge.
+
+## 2027-01-01 11:49Z note (no report id): PR 12825 is green, unmerged, and holds a merge slot
+- PR 12825 (head a2fde82da6e5) has `ci/final` success since 11:30:11Z. Its review run 53132473104 (11:32Z) ended with `AUTOFIX_GATE_SKIP reason=clean_same_head` and did not merge it.
+- It has held one of the merge-lease slots since 11:08:21Z; that lease expires at 19:08:21Z.
+- PR 12819: final CI run 53129825371 failed in tests-system-python shards 17, 21 and 22. Shards 17 and 22 failed at `tests/test_workflow_untrusted_input_contract.py:768` (`test_attempt_journal_review_editor_prompt_is_byte_identical_with_the_switch_off`). These are test assertions, not a droplet fault. A new full run, 53134059085, started at 11:47Z.
+- action for you: please check why 12825 does not merge, and whether 12819 needs a fix for that test.
