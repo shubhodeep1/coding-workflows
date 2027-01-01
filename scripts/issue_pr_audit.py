@@ -2547,7 +2547,9 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		"state_reason": item.get("state_reason"),
 		"author": item.get("author", ""),
 		"author_association": item.get("author_association", ""),
-		"automation": creating_automation(item, detail, str(raw.get("pipeline_login") or "")),
+		# D7: a redacted item's body markers never shape its reported automation,
+		# matching waste_signals and clean_category.
+		"automation": creating_automation(item, detail, str(raw.get("pipeline_login") or ""), body_markers=not redacted),
 		"created_at": item.get("created_at"),
 		"closed_at": item.get("closed_at"),
 		"merged_at": item.get("merged_at"),
