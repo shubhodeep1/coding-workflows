@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2027-01-01T06:11:44Z",
+  "issue_number": 12787,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/promote_candidate_follow.sh:364-438; cited_path=CI check run copilot-pull-request-reviewer (run 53096524982); files_touched=agents.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md, changelog.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md, scripts/promote_candidate_follow.sh, tests/test_promote_candidate_follow.py.",
+  "phase": "review_autofix",
+  "pr_number": 12795,
+  "record_id": "lesson_20270101061144_7dfa221839",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "CI check run copilot-pull-request-reviewer (run 53096524982)",
+    "scripts/promote_candidate_follow.sh",
+    "agents.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md",
+    "changelog.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md",
+    "tests/test_promote_candidate_follow.py"
+  ]
+}
