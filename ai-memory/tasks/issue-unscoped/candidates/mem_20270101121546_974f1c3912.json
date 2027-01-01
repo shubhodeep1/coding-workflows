@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_cancelled_rerun.py:4234-4252 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: `_ci_backstop_passed_run_of_pr` (called from `_ci_backstop_rerun_blocker` at line 4291 and the completed arm at lines 4394-4397) treats any same-PR, same-head successful final CI run as a blocker, with no check that it overlapped the cancelled run. An older success that finished before the cancelled run was created also blocks the hosted attempt 2 with `passed_run_on_head`.\n  WHY: A forced `unposted` full-suite dispatch (issue #12275) is cancelled, the older success blocks its re-run, and `ci/final` stays unposted, so the one recovery path is lost. The suggested fix is to count only a sibling whose `updated_at` is not earlier than the cancelled run's `created_at`, plus test cases for that. Severity is MAJOR in all three reviews.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_cancelled_rerun.py:4234-4252 (`_ci_backstop_passed_run_of_pr`, used by `_ci_backstop_rerun_blocker` at line 4291; reached from the active arm at line 4347 and the completed arm at lines 4394-4397) | severity=MAJOR | confidence=4\n  PROBLEM: The check blocks the hosted attempt 2 whenever any other final CI run of the same PR and head succeeded, no matter when it finished. It does not check that the passed run overlapped the cancelled one.\n  WHY: In the #12275 forced \"unposted\" dispatch, the old success finished 30 or more minutes before the forced run X was created. X is cancelled and then blocked with `passed_run_on_head`. The `<pr>:<head>:unposted` marker is already spent, so the merge train hands the waiter back and `ci/final` is never posted. Fix: skip `other` when `_iso_epoch(other.get(\"updated_at\"))` is None or earlier than `_iso_epoch(run.get(\"created_at\"))`, and add a parametrized case to `test_backstop_rerun_blocker_keeps_an_older_live_run_of_the_same_pr`.\n- HARDENING: scripts/ci_cancelled_rerun.py, active arm, lines 4347-4351. The blocker's reason is discarded, so a blocked cancel logs `rerouted rerun_pending`, which is misleading. Fix: keep the result and add `blocker=<reason>` to the token (about 4 lines).\n- HARDENING: scripts/ci_cancelled_rerun.py, completed arm, between line 4367 and line 4375. A blocked cancelled run spends a read slot, one jobs GET and one per-head listing GET on every tick. Fix: before `reads += 1`, run `_ci_backstop_live_run_of_pr` and `_ci_backstop_passed_run_of_pr` against the tick's own listings (about 6 lines).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_cancelled_rerun.py:4234-4252 (`_ci_backstop_passed_run_of_pr`, about lines 4234-4252, called from `_ci_backstop_rerun_blocker` at about line 4291 and from the completed arm at lines 4394-4397) | severity=MAJOR | confidence=3\n  PROBLEM: The check returns True for any same-PR, same-head final CI run with `conclusion == \"success\"`, with no timing condition. A passed sibling that finished before the cancelled run was created also blocks the re-run with `reason=passed_run_on_head`.\n  WHY: `scripts/pr_checks_lib.sh` (lines 2100-2138) force-dispatches a new run over an older success when `PR_FINAL_CI_FORCE_REASON` is `unposted` or `infra` (issue #12275). If that run is cancelled, the older success blocks attempt 2 and `ci/final` stays unposted. The forced dispatch is recorded once per head, so it is not redone. The #12815 case is different: a sibling that finished after the cancelled run was created. Fix: count a sibling only when `_iso_epoch(other.get(\"updated_at\"))` is present and `>= _iso_epoch(run.get(\"created_at\"))`. Tests need cases for a sibling that finished before the cancelled run and for one with no `updated_at`. `_final_run` in `tests/test_ci_cancelled_rerun.py` (line 2370) sets no `updated_at`.\n- HARDENING: scripts/ci_cancelled_rerun.py, active arm, line 4347. The blocker's reason is discarded and `rerouted rerun_pending` is logged, including for `passed_run_on_head`. Fix: store the result and add `blocker=<reason>` to the log token (about 4 lines).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_cancelled_rerun.py:4244-4251 (called from 4291) | severity=MAJOR | confidence=5\n  PROBLEM: The passed-run check treats any successful same-PR, same-head run as sufficient, without checking whether it completed before the cancelled run was created.\n  WHY: A forced `unposted` final-CI run can be dispatched despite an older success when `ci/final` is absent. If the forced run is cancelled before its jobs run, the fresh listing includes the older success. `_ci_backstop_passed_run_of_pr` returns true, so the rerun is skipped and the missing `ci/final` stays unresolved.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "147196089b207fbd8abdb5ad15b5d4818e738d4ebdbd0649da0886897755ecc2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12834,
+    "run_id": "53134063355",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53134063355",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101121546_974f1c3912",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12834,
+    "run_id": "53134063355"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T12:15:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
