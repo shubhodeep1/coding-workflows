@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Several PRs added job-token fallbacks, PAT reserve logic or trusted-ref checkouts in workflows such as security-audit, unblock_judge, memory_maintenance and collect_workflow_logs. When planning changes to workflows that read main or use secrets, check that a fallback path exists and that untrusted PR code is not executed with privileged tokens.",
+  "fingerprint": "c354be1488fecf4b213b68f283f42bf5e586267783b1c82b12f98771b261df14",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53186908600",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53186908600",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12801",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12828",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12836",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12846",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12853",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12816",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12841",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12855",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12859"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101192907_5a870b0c86",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Token, PAT and credential handling has repeatedly needed fallbacks and trusted-checkout discipline: job-token fallback for main reads, a reserved collector PAT, and trusted checkouts for memory maintenance.",
+  "timestamps": {
+    "created_at": "2027-01-01T19:29:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
