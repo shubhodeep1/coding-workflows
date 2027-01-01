@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #12840 Scope item 2: \"The PR body must say that consumers have no existing per-PR job this lint could join, and that the path filter limits it to plan PRs (runner-concurrency rule: justify new jobs; 0 jobs before, 1 job after, only on PRs touching docs/plans/).\"\n  expected_change_site: The pull request description, before the \"## Pre-push test gate\" heading (no repository file is the site for this)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description has only \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/12840\", \"Refs #12770\", the pre-push gate report and the Acceptance table, and it has no runner-concurrency justification and no before/after job count; the previous editor deferred this item (ISSUE 004, TASK_GAP_DEFERRED) because it cannot edit the PR body, and the text it proposed was never added; the new per-PR job in `workflow-templates/ai-lint-plan-activation-gates.yml` therefore still has no written justification; the repository files already carry the substance (the wrapper's `paths: ['docs/plans/**']` filter, the README subsection and the agents fragment), so only the PR-body text is missing; the runner-concurrency rule treats an unexplained new per-PR job as a review-blocker; reviewers disagree on severity (BLOCKER from openai_gpt-6-luna, MAJOR from anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash, NIT from anthropic_claude-sonnet-5_5), and the highest, BLOCKER, is used\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP\nRequirement: Issue #12840 Scope item 2: \"The PR body must say that consumers have no existing per-PR job this lint could join, and that the path filter limits it to plan PRs (runner-concurrency rule: justify new jobs; 0 jobs before, 1 job after, only on PRs touching docs/plans/).\"\nExpected change site: The pull request description, before the \"## Pre-push test gate\" heading.\nEvidence of absence: The PR description has only \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/12840\", \"Refs #12770\", the pre-push gate report and the Acceptance table. It gives no reason why the new job could not join an existing one and no before/after job counts. The previous editor deferred this (ISSUE 004) and the text it proposed was never added. The new per-PR job in `workflow-templates/ai-lint-plan-activation-gates.yml` still has no written justification.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\nVerified with no finding: the step order in `.github/workflows/lint_plan_activation_gates.yml`; `scripts/lint_plan_activation_gates.py` `collect_changed_plans` (line 321) runs `git diff` with `cwd=str(Path.cwd())`; the untracked `.codex-workflow-src` folder does not show up in the diff; the order assertion in `tests/test_lint_plan_activation_gates_workflow.py::test_caller_checkout_is_full_depth_in_the_default_path`; the triage exclusion list matches `tests/test_ci_failure_workflow_run_triggers.py:165-170`; `persist-credentials: false` and `contents: read` are kept. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP\nRequirement: Issue #12840 scope item 2: \"The PR body must say that consumers have no existing per-PR job this lint could join, and that the path filter limits it to plan PRs (0 jobs before, 1 job after, only on PRs touching docs/plans/).\"\nExpected change site: The PR description, before the \"## Pre-push test gate\" heading. No repository file is the site for this.\nEvidence of absence: The PR description still holds only \"Automated implementation. Closes \u2026\", \"Refs #12770\", the gate report and the acceptance table. It has no runner-concurrency justification and no before/after job count. The previous editor deferred it. The repository files already carry the substance (the wrapper's `paths: ['docs/plans/**']` filter, the README subsection, the agents fragment). Only the PR-body text is missing, and a code change cannot add it.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\nVerified with no finding: the step reorder; the triage exclusion entry sort order in `full.txt`; the `workflows: [\"*\"]` trigger in `workflow-templates/ai-check-failure-triage.yml`; `contents: read`, `persist-credentials: false`, and the fail-closed base ref check. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: Issue #12840 scope item 2 requires the PR body to explain that consumers have no existing per-PR job this lint could join, that the `docs/plans/**` path filter limits it to plan PRs, and that the job count changes from 0 to 1 for those PRs.\nExpected change site: Pull request description, before the \"Pre-push test gate\" section.\nEvidence of absence: The provided PR description has no such justification or before/after job count. The previous editor explicitly deferred this item, and the required text remains absent.\nSEVERITY: BLOCKER\nISSUE_CONFIDENCE: 5\nHARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP\nRequirement: Issue #12840, Scope item 2 \u2014 \"The PR body must say that consumers have no existing per-PR job this lint could join, and that the path filter limits it to plan PRs (runner-concurrency rule: justify new jobs; 0 jobs before, 1 job after, only on PRs touching docs/plans/).\"\nExpected change site: The pull request description body (before the \"## Pre-push test gate\" heading).\nEvidence of absence: The PR description contains only \"Automated implementation. Closes .../issues/12840\", \"Refs #12770\", the pre-push test gate report and the Acceptance table. The previous editor run deferred this (ISSUE 004, TASK_GAP_DEFERRED) and supplied the exact text, which was never added. The runner-concurrency rule treats an unexplained new per-PR job as a review-blocker.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\nNote (no finding emitted): README.md:5503 and the workflow header comment describe the in-repo pr-body-lint step group in the present tense; this matches the spec, because the issue's scope says that step group belongs to a separate issue and asks for it to be documented. The step reorder in .github/workflows/lint_plan_activation_gates.yml is correct.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "67e381658ff361c7b7e51c18e520a7f97aabbd6aec9da7b7f5be98ee37cd2e50",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12844,
+    "run_id": "53149285783",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53149285783",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101142538_b2f9f477bb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12844,
+    "run_id": "53149285783"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T14:25:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
