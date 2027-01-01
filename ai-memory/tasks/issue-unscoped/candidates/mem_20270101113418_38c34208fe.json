@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- external check copilot-pull-request-reviewer (no repository file):failed[0] log_tail | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The copilot-pull-request-reviewer check failed with \"Prompt too big after adding system message\" (errorCode custom_instructions_too_large, statusCode 422).\n  WHY: It comes from Copilot's own custom-instruction size limit and is unrelated to any hunk in the PR, so no edit here can fix it. All three reviewers rated it NIT. Confidence is 1 for opus and sonnet and 3 for glm, so the highest, 3, is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- external check copilot-pull-request-reviewer (no repository file):failed[0] log_tail \"Prompt too big after adding system message\" | severity=NIT | confidence=1\n  PROBLEM: This is the only failed check on the PR head. It failed because of the Copilot reviewer's own limit on custom-instruction size (errorCode custom_instructions_too_large, statusCode 422), not because of anything in the diff.\n  WHY: No hunk in this PR causes the failure and no edit in this PR can fix it. The editor should make no change for it.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- external check copilot-pull-request-reviewer (no repository file) | severity=NIT | confidence=1\n  PROBLEM: The check failed with \"Prompt too big after adding system message\" (custom_instructions_too_large, HTTP 422).\n  WHY: It comes from Copilot's own prompt-size limit. It cannot be mapped to any hunk in the PR, and no edit here can change it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- external check copilot-pull-request-reviewer (no repository file) | severity=NIT | confidence=3\n  PROBLEM: The only failed check-run fails with \"Prompt too big after adding system message\" (errorCode custom_instructions_too_large).\n  WHY: It is a Copilot service-side prompt-size limit on repository instructions, unrelated to any hunk in this PR. The reviewer recorded it for traceability only and recommended no code action.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5ffda13033610c0c535a468cb770e4c1dd7029fc26abad73f33ed9cd7fb6e4b0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12818,
+    "run_id": "53129895720",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53129895720",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101113418_38c34208fe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12818,
+    "run_id": "53129895720"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T11:34:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
