@@ -5579,9 +5579,16 @@ HEAL_SCOPE_CLOSURE_RESERVE_DEFAULT = 10
 # skip big step scripts such as scripts/orchestrate_poll_process.sh (#12242).
 HEAL_SCOPE_CLOSURE_MAX_READ_BYTES = 8_000_000
 HEAL_SCOPE_CLOSURE_TRUSTED_BRANCHES = ("stable", "promote-candidate")
+# Linked-run workflow scope (P1 of docs/plans/heal-scope-linked-runs-script-closure-plan.md,
+# Refs #12667): `heal-scope linked-scope` output schema, the conclusions a qualifying
+# linked run (and its failing job) may have, and the `runs=` ref limit that
+# _heal_scope_marker_shape_ok enforces (parent refs take their slots first).
+HEAL_LINKED_SCOPE_SCHEMA = "heal_linked_scope.v1"
+HEAL_LINKED_SCOPE_CONCLUSIONS = ("failure", "cancelled", "timed_out")
+HEAL_LINKED_SCOPE_MAX_RUNS = 3
 
 
-def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = (), step_scripts: Iterable[str] = (), closure_paths: Iterable[str] = (), closure_reserve: int = 0) -> str:
+def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable[str] = (), workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = (), step_scripts: Iterable[str] = (), closure_paths: Iterable[str] = (), closure_reserve: int = 0) -> str:
 	paths = []
 	dropped = 0
 	# Test files are already covered by the trailing ``tests/**`` glob, so only
@@ -5604,7 +5611,23 @@ def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable
 	# globs, and an empty list leaves the order, and so the marker, byte-identical.
 	workflow_list = list(workflow_paths)
 	steps = [path for path in step_scripts if isinstance(path, str)][:HEAL_SCOPE_STEP_SCRIPTS_MAX]
-	step_start = 1 + len(workflow_list)
+	changed_list = list(changed_files)
+	# Heal plan-hold rescope (P3, Refs #12667): the held plan's denied paths go
+	# right after the crash file, but only those the derivation below already
+	# produced (workflow, step, closure, subject, suspect or changed paths) and
+	# never a glob, so a hold can reorder the scope and never widen it. An empty
+	# list leaves the order, and so the marker, byte-identical.
+	closure_source = list(closure_paths)
+	# Only the capped closure counts as derived, so a promoted path is always
+	# one the same render without priority_paths could also list.
+	closure = [path for path in closure_source if isinstance(path, str)][:HEAL_SCOPE_CLOSURE_MAX_PATHS]
+	derived_paths = {path for path in (*workflow_list, *steps, *closure, *subjects, *suspects, *changed_list) if isinstance(path, str)}
+	priority: list[str] = []
+	for path in () if isinstance(priority_paths, (str, bytes)) else priority_paths:
+		if (isinstance(path, str) and path in derived_paths and path not in priority and len(priority) < HEAL_RESCOPE_MAX_PATHS
+			and not any(c in path for c in "*?[") and not _HEAL_SCOPE_STEP_GLOB_RE.fullmatch(path)):
+			priority.append(path)
+	step_start = 1 + len(priority) + len(workflow_list)
 	step_end = step_start + len(steps)
 	steps_kept = 0
 	# Script closure (#12242): each closure path is listed twice, right after
@@ -5614,12 +5637,11 @@ def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable
 	# (today's step-script slots never shrink); in the tail it only fills a free
 	# slot below 20. Neither copy counts as dropped, neither is a step glob, and
 	# an empty list leaves the order, and so the marker, byte-identical.
-	closure = [path for path in closure_paths if isinstance(path, str)][:HEAL_SCOPE_CLOSURE_MAX_PATHS]
 	reserve = closure_reserve if isinstance(closure_reserve, int) and not isinstance(closure_reserve, bool) else 0
 	reserve = min(max(reserve, 0), HEAL_SCOPE_CLOSURE_MAX_PATHS)
 	closure_head_end = step_end + len(closure)
 	closure_head_kept = 0
-	ordered = [crash_file, *workflow_list, *steps, *closure, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_files, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
+	ordered = [crash_file, *priority, *workflow_list, *steps, *closure, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_list, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
 	closure_tail_start = len(ordered)
 	ordered += closure
 	for index, path in enumerate(ordered):
@@ -6066,6 +6088,317 @@ def reconstruct_recovery_payload(
 		repeated_failure_reason=repeated,
 	)
 	return {"status": "ok", "payload": payload, "expected_fp": fp, "expected_issue": number, "expected_repo": self_repo}
+
+
+# --- Heal plan-hold rescope (P3, Refs #12667) --------------------------------
+# A heal issue's scope marker never changes once it is filed, so when the plan
+# gate (files_touched_scope_guard.py, reason heal_scope_plan_out_of_scope)
+# holds its plan, nothing re-issues it, even when a wider scope (linked runs,
+# P1; the script closure, P2) would now cover the denied paths. The hourly
+# recovery scan lists such issues (heal_scope_rescope_candidates), rebuilds
+# the workflow_run report from the run read through the API
+# (reconstruct_rescope_payload) and runs the unchanged intake with origin
+# rescope_scan. The intake re-renders the scope with the denied paths first
+# (render_heal_scope_marker priority_paths, which can never add a path) and
+# files a replacement only when every denied path is in it
+# (heal_rescope_covers); otherwise a person decides (needs_human).
+# Each attempt leaves one ai:heal-rescope:v1 marker (token login, whole line):
+# replaced / needs_human stop the scan for that denied set and render version,
+# and HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS failed markers do too. A new
+# render version (heal_scope_render_version) re-arms the issue. A marker
+# without render= (none is written today) reads as render 0.
+HEAL_RESCOPE_MARKER_RE = re.compile(
+	r"<!-- ai:heal-rescope:v1 outcome=(replaced|needs_human|failed) reason=([a-z][a-z0-9_]{0,59}) "
+	r"denied=([0-9a-f]{12})(?: render=([0-9]{1,3}))? run=([0-9]{1,20}) -->")
+# The plan gate's hold marker, as plan.yml writes it (one line of its comment).
+HEAL_RESCOPE_HOLD_RE = re.compile(
+	r"<!-- ai:automation-path-plan-hold:v1 issue=([0-9]+) reason=heal_scope_plan_out_of_scope source=plan "
+	r"paths=([A-Za-z0-9+/=]*) -->")
+HEAL_RESCOPE_PLAN_MARKER = "<!-- ai:plan-proposal:v1 -->"
+# plan.yml's heal-scope re-file (#12597) marker; a re-filed heal is never rescoped.
+HEAL_RESCOPE_REFILE_RE = re.compile(r"<!-- ai:heal-scope-refile:v1 heal=([0-9]+)(?=[\s>])")
+HEAL_RESCOPE_HOLD_MIN_AGE_SECONDS = 3600
+HEAL_RESCOPE_MAX_PATHS = 50
+HEAL_RESCOPE_OUTCOMES = ("replaced", "needs_human", "failed")
+
+
+def _heal_rescope_switch_on(value: Any) -> bool:
+	"""Unset, empty or "true" (any letter case) is on; anything else is off."""
+	return value is None or (isinstance(value, str) and value.lower() in ("", "true"))
+
+
+def heal_scope_render_version(env: Any = None) -> int:
+	"""Scope render version ``1 + L + 2*C`` of this helper, computed at run time.
+
+	L is 1 when the linked-run scope (``heal_linked_scope_runs``, P1) exists and
+	WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED is on; C is 1 when the script closure
+	(``heal_scope_script_closure``, P2, run inside ``heal-scope step-scripts``)
+	exists and WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED is on. ``env`` lets tests
+	inject the switches (default os.environ).
+	"""
+	source = os.environ if env is None else env
+	get = source.get if hasattr(source, "get") else (lambda _key: None)
+	linked = callable(globals().get("heal_linked_scope_runs")) and _heal_rescope_switch_on(get("WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED"))
+	closure = callable(globals().get("heal_scope_script_closure")) and _heal_rescope_switch_on(get("WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED"))
+	return 1 + int(linked) + 2 * int(closure)
+
+
+def heal_rescope_denied_hash(paths: Iterable[Any]) -> str:
+	"""First 12 hex characters of sha256 over the sorted, de-duplicated paths."""
+	unique = sorted({path for path in paths if isinstance(path, str)})
+	return hashlib.sha256("\n".join(unique).encode("utf-8")).hexdigest()[:12]
+
+
+def render_heal_rescope_marker(outcome: Any, reason: Any, denied_paths: Any, render: Any, run_id: Any) -> str:
+	token = str(reason or "")
+	run = str(run_id or "")
+	paths = [path for path in denied_paths if isinstance(path, str) and path] if isinstance(denied_paths, (list, tuple)) else []
+	if (outcome not in HEAL_RESCOPE_OUTCOMES or not re.fullmatch(r"[a-z][a-z0-9_]{0,59}", token)
+		or not re.fullmatch(r"[0-9]{1,20}", run) or not paths
+		or not isinstance(render, int) or isinstance(render, bool) or not 0 <= render <= 999):
+		raise ValueError("invalid heal rescope marker fields")
+	return f"<!-- ai:heal-rescope:v1 outcome={outcome} reason={token} denied={heal_rescope_denied_hash(paths)} render={render} run={run} -->"
+
+
+def _heal_rescope_time(value: Any) -> datetime | None:
+	if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z", value):
+		return None
+	try:
+		return datetime.fromisoformat(value[:19]).replace(tzinfo=timezone.utc)
+	except ValueError:
+		return None
+
+
+def _heal_rescope_lines(body: Any) -> list[str]:
+	return [line.strip() for line in body.splitlines()] if isinstance(body, str) else []
+
+
+def heal_rescope_decode_paths(paths_b64: Any) -> list[str] | None:
+	"""Decode a hold's ``paths=`` (base64 JSON array) like plan_superseded_merged_pr.py.
+
+	Returns the de-duplicated non-empty strings (1 to HEAL_RESCOPE_MAX_PATHS), or
+	None when the value is malformed, empty, holds a non-string or is too long.
+	"""
+	if not isinstance(paths_b64, str) or not paths_b64:
+		return None
+	try:
+		decoded = json.loads(base64.b64decode(paths_b64, validate=True).decode("utf-8"))
+	except (ValueError, UnicodeDecodeError):
+		return None
+	if not isinstance(decoded, list) or not decoded or len(decoded) > HEAL_RESCOPE_MAX_PATHS:
+		return None
+	if any(not isinstance(path, str) or not path or len(path) > 400 for path in decoded):
+		return None
+	unique: list[str] = []
+	for path in decoded:
+		if path not in unique:
+			unique.append(path)
+	return unique
+
+
+def heal_scope_rescope_candidates(nodes: Any, *, login: str, max_attempts: int, now: datetime | None = None, render: int | None = None) -> list[dict[str, Any]]:
+	"""Held heal issues the rescope scan may try (pure: no I/O, no API call).
+
+	``nodes`` are the recovery scan's GraphQL issue nodes (the list query
+	already filters open ``ai:workflow-heal`` issues created by ``login``):
+	``number body author{login} comments{nodes{body author{login} createdAt
+	databaseId}} timelineItems{nodes{source{state}}}``. An issue is kept when
+	its author is ``login`` and its body has a scope marker; the newest
+	``login``-authored plan-gate hold (``heal_scope_plan_out_of_scope``,
+	``source=plan``, for this issue) is newer, by (createdAt, databaseId), than
+	the newest ``login``-authored plan comment and at least
+	HEAL_RESCOPE_HOLD_MIN_AGE_SECONDS old; its paths decode; no open pull
+	request cross-references it (a missing or unreadable timeline excludes it);
+	no ``login``-authored re-file marker names it; no ``replaced`` /
+	``needs_human`` rescope marker has the same ``denied=`` and the current
+	``render=``; and fewer than ``max_attempts`` ``failed`` markers do.
+	"""
+	login_cf = login.strip().casefold() if isinstance(login, str) else ""
+	if not login_cf or not isinstance(nodes, list):
+		return []
+	attempts_cap = max_attempts if isinstance(max_attempts, int) and not isinstance(max_attempts, bool) and max_attempts > 0 else 1
+	current = heal_scope_render_version() if render is None else render
+	moment = now or _utc_now()
+	found: list[dict[str, Any]] = []
+	for node in nodes:
+		if not isinstance(node, dict):
+			continue
+		number = node.get("number")
+		if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+			continue
+		if isinstance(node.get("state"), str) and node["state"].upper() != "OPEN":
+			continue
+		if _comment_author_login(node).casefold() != login_cf:
+			continue
+		body = node.get("body")
+		if not isinstance(body, str) or "ai:workflow-heal-scope" not in body:
+			continue
+		comments_block = node.get("comments")
+		comments = comments_block.get("nodes") if isinstance(comments_block, dict) else None
+		timeline_block = node.get("timelineItems")
+		timeline = timeline_block.get("nodes") if isinstance(timeline_block, dict) else None
+		if not isinstance(comments, list) or not isinstance(timeline, list):
+			continue
+		if any(not isinstance(item, dict) or not isinstance(item.get("source"), dict) for item in timeline):
+			continue
+		if any(item["source"].get("state") == "OPEN" for item in timeline):
+			continue
+		# A cut timeline (more cross-references than the listing returned) may
+		# hide an open pull request, so it excludes the issue (fail closed).
+		total = timeline_block.get("totalCount", len(timeline))
+		if not isinstance(total, int) or isinstance(total, bool) or total > len(timeline):
+			continue
+		hold: tuple[tuple[datetime, int], str] | None = None
+		plan_key: tuple[datetime, int] | None = None
+		markers: list[tuple[str, str, int]] = []
+		refiled = unordered = False
+		for comment in comments:
+			if not isinstance(comment, dict) or _comment_author_login(comment).casefold() != login_cf:
+				continue
+			lines = _heal_rescope_lines(comment.get("body"))
+			created = _heal_rescope_time(comment.get("createdAt"))
+			database_id = comment.get("databaseId")
+			key = (created, database_id if isinstance(database_id, int) and not isinstance(database_id, bool) else 0) if created else None
+			if any(int(match.group(1)) == number for match in HEAL_RESCOPE_REFILE_RE.finditer(comment.get("body") or "")):
+				refiled = True
+			for line in lines:
+				marker = HEAL_RESCOPE_MARKER_RE.fullmatch(line)
+				if marker:
+					markers.append((marker.group(1), marker.group(3), int(marker.group(4) or 0)))
+			if HEAL_RESCOPE_PLAN_MARKER in lines:
+				if key is None:
+					unordered = True
+				elif plan_key is None or key > plan_key:
+					plan_key = key
+			holds = [match for match in (HEAL_RESCOPE_HOLD_RE.fullmatch(line) for line in lines) if match and int(match.group(1)) == number]
+			if holds:
+				if key is None:
+					unordered = True
+				elif hold is None or key > hold[0]:
+					hold = (key, holds[-1].group(2))
+		if refiled or unordered or hold is None or (plan_key is not None and hold[0] <= plan_key):
+			continue
+		if (moment - hold[0][0]).total_seconds() < HEAL_RESCOPE_HOLD_MIN_AGE_SECONDS:
+			continue
+		paths = heal_rescope_decode_paths(hold[1])
+		if paths is None:
+			continue
+		denied = heal_rescope_denied_hash(paths)
+		same = [outcome for outcome, marker_denied, marker_render in markers if marker_denied == denied and marker_render == current]
+		if "replaced" in same or "needs_human" in same or same.count("failed") >= attempts_cap:
+			continue
+		found.append({"number": number, "denied": denied, "render": current,
+			"paths_b64": base64.b64encode(json.dumps(paths).encode("utf-8")).decode("ascii")})
+	return found
+
+
+def heal_scope_rescope_check(*, issue: dict[str, Any], comments: Iterable[Any], pipeline_login: str) -> dict[str, Any]:
+	"""Decide whether a held heal issue with a verified scope may be rescoped.
+
+	Eligible only when the issue is open, authored by ``pipeline_login``, its
+	scope verifies (unedited, or edited only by ``pipeline_login`` with the
+	identical marker: verify_heal_scope_pipeline_edits over the ``edits``,
+	``edits_total`` and ``edits_has_next_page`` fields), and no comment by that
+	login carries the recovery marker on its last line (``already_replaced``) or
+	a re-file marker for it (``already_refiled``). Fails closed on an unknown
+	identity. heal_scope_recovery_check (markerless issues) is unchanged.
+	"""
+	issue = issue if isinstance(issue, dict) else {}
+	login = pipeline_login.strip() if isinstance(pipeline_login, str) else ""
+	if str(issue.get("state") or "").lower() != "open":
+		return {"eligible": False, "reason": "issue_closed", "scope_status": "unknown"}
+	if not login:
+		return {"eligible": False, "reason": "identity_unavailable", "scope_status": "unknown"}
+	author = _comment_author_login(issue)
+	if author.casefold() != login.casefold():
+		return {"eligible": False, "reason": "untrusted_issue_author", "scope_status": "unknown"}
+	body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+	labels = [label.get("name") if isinstance(label, dict) else label for label in issue.get("labels") or []] if isinstance(issue.get("labels"), list) else []
+	labels = [label for label in labels if isinstance(label, str)]
+	edited = issue.get("last_edited_at", issue.get("lastEditedAt"))
+	if edited in (None, ""):
+		scope = verify_heal_scope(body=body, author_login=author, last_edited_at=None, labels=labels, pipeline_login=login)
+	else:
+		scope = verify_heal_scope_pipeline_edits(body=body, author_login=author, labels=labels, pipeline_login=login,
+			edits=issue.get("edits"), edits_total=issue.get("edits_total"), edits_has_next_page=issue.get("edits_has_next_page"))
+	if scope.get("status") != "verified":
+		return {"eligible": False, "reason": f"scope_{scope.get('status')}", "scope_status": scope.get("status")}
+	number = issue.get("number")
+	for comment in comments if isinstance(comments, (list, tuple)) else []:
+		comment_body = comment.get("body") if isinstance(comment, dict) else None
+		if not isinstance(comment_body, str) or _comment_author_login(comment).casefold() != login.casefold():
+			continue
+		anchored = HEAL_SCOPE_RECOVERY_RE.fullmatch(comment_body.rstrip().rsplit("\n", 1)[-1].strip())
+		if anchored is not None:
+			return {"eligible": False, "reason": "already_replaced", "scope_status": "verified",
+				"replaced_by": int(anchored.group(1)), "replaced_repo": anchored.group(2)}
+		if any(isinstance(number, int) and int(match.group(1)) == number for match in HEAL_RESCOPE_REFILE_RE.finditer(comment_body)):
+			return {"eligible": False, "reason": "already_refiled", "scope_status": "verified"}
+	return {"eligible": True, "reason": "eligible", "scope_status": "verified", "marker": scope.get("marker", "")}
+
+
+def reconstruct_rescope_payload(*, issue: dict[str, Any], pipeline_login: str, self_repo: str, run: Any = None) -> dict[str, Any]:
+	"""Rebuild the workflow_run report of a held, scope-verified heal issue.
+
+	The body supplies only pipeline-written pointers: the ``source=<self>#run``
+	and ``fp`` markers, the first ``Failed run`` of the context block, the
+	``Head SHA`` line and the ``Target branch`` line. With ``run`` None the
+	result is ``{"status": "run_needed", "run_id"}``; with the run read through
+	the API (``GET actions/runs/<id>``) its id and head SHA must match, and the
+	payload is built from that run (build_workflow_run_payload), never from the
+	body. The intake re-verifies it (binding, provenance, fingerprint equality).
+	"""
+	issue = issue if isinstance(issue, dict) else {}
+	check = heal_scope_rescope_check(issue=issue, comments=[], pipeline_login=pipeline_login)
+	if not check.get("eligible"):
+		return {"status": "skip", "reason": str(check.get("reason") or "not_eligible")}
+	number = _positive_int(issue.get("number"))
+	if number is None or not is_valid_repo_slug(self_repo):
+		return {"status": "skip", "reason": "issue_invalid"}
+	body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+	markers = parse_heal_markers(body)
+	fp = markers.get("fp", "")
+	run_ids = heal_stale_recorded_runs({"body": body})
+	head = _RECOVERY_HEAD_SHA_RE.search(body)
+	branch_match = _HEAL_TARGET_BRANCH_RE.search(body)
+	branch = (branch_match.group(1) or branch_match.group(2) or "").strip() if branch_match else ""
+	if markers.get("source") != f"{self_repo}#run" or not _FP_HEX_RE.match(fp) or not run_ids or head is None or not is_valid_branch(branch):
+		return {"status": "skip", "reason": "markers_missing"}
+	run_id = run_ids[0]
+	if run is None:
+		return {"status": "run_needed", "run_id": run_id}
+	if not isinstance(run, dict) or str(run.get("id")) != run_id or str(run.get("head_sha") or "").lower() != head.group(1):
+		return {"status": "skip", "reason": "source_mismatch"}
+	repository = run.get("repository")
+	if isinstance(repository, dict) and "full_name" in repository and repository.get("full_name") != self_repo:
+		return {"status": "skip", "reason": "source_mismatch"}
+	payload = build_workflow_run_payload(repo=self_repo, workflow_run=run)
+	return {"status": "ok", "payload": payload, "expected_fp": fp, "expected_issue": number, "expected_repo": self_repo}
+
+
+def heal_rescope_covers(marker_text: Any, denied: Any, original_marker: Any = None) -> dict[str, Any]:
+	"""Whether every denied path is literally in the rendered scope marker's paths=.
+
+	A glob or directory (trailing ``/``) entry always counts as outside, and so
+	does everything when the marker or the denied list is missing (fail closed).
+	With ``original_marker`` (the held issue's verified scope marker), every
+	explicit path it lists must also still be in the rendered marker (``lost``
+	otherwise; an unreadable original counts as not covered): promoting the
+	held paths can push other paths past the 20 explicit slots, and a
+	replacement that lost them would be held again on them (ping-pong).
+	"""
+	match = HEAL_SCOPE_RE.search(marker_text) if isinstance(marker_text, str) else None
+	scope_paths = set(match.group(1).split(",")) if match else set()
+	paths = [path for path in denied if isinstance(path, str)] if isinstance(denied, (list, tuple)) else []
+	outside = [path for path in paths if path.endswith("/") or any(c in path for c in "*?[") or path not in scope_paths]
+	result = {"covered": bool(match) and bool(paths) and not outside, "outside": outside}
+	if original_marker is not None:
+		original = HEAL_SCOPE_RE.search(original_marker) if isinstance(original_marker, str) else None
+		lost = [path for path in original.group(1).split(",")[:-2] if path not in scope_paths] if original else []
+		result["lost"] = lost
+		result["covered"] = result["covered"] and original is not None and not lost
+	return result
+
 
 def carry_heal_scope(*, child_body: str, parent_verification: dict[str, Any]) -> str:
 	clean = strip_heal_scope_markers(child_body).rstrip()
@@ -13168,7 +13501,7 @@ def _heal_source_step_bound_ids(docs: list[Any], jobs: Any, step_name: str | Non
 	return {id(step) for _, step in bound}
 
 
-def heal_scope_linked_workflow_paths(run: Any, jobs: Any, *, repo: str, exists: Any, read_file: Any, step_bodies: list[str] | None = None) -> dict[str, Any]:
+def heal_scope_linked_workflow_paths(run: Any, jobs: Any, *, repo: str, exists: Any, read_file: Any, step_bodies: list[str] | None = None, step_name_override: str | None = None) -> dict[str, Any]:
 	"""Scope paths one linked run adds (issue #8360), with skip reasons.
 
 	``exists(path)`` checks for a regular file at the scope commit and
@@ -13181,6 +13514,11 @@ def heal_scope_linked_workflow_paths(run: Any, jobs: Any, *, repo: str, exists: 
 	every matched step bound to the failed job (_heal_source_step_bound_ids) is
 	appended to it, for heal_scope_source_step_scripts.
 	The default ``None`` leaves the behaviour unchanged.
+
+	``step_name_override`` (linked-run scope, Refs #12667): when a non-empty
+	string, it replaces _linked_scope_step_name as the step to match (the step
+	`heal-scope linked-scope` recorded, which may be a cancelled step). The
+	default ``None`` leaves the behaviour unchanged.
 	"""
 	paths: list[str] = []
 	skipped: list[dict[str, str]] = []
@@ -13277,7 +13615,7 @@ def heal_scope_linked_workflow_paths(run: Any, jobs: Any, *, repo: str, exists: 
 	if not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
 		_skip("jobs_malformed")
 		return _result()
-	step_name = _linked_scope_step_name(run, jobs)
+	step_name = step_name_override if isinstance(step_name_override, str) and step_name_override else _linked_scope_step_name(run, jobs)
 	matching = [step for doc in docs for step in _linked_scope_workflow_steps(doc) if step_name is not None and step.get("name") == step_name]
 	if not matching:
 		_skip("step_unmatched")
@@ -13524,7 +13862,7 @@ def _heal_scope_closure_run_trust(run: Any, default_branch: str) -> str:
 	return "ok" if head_branch in trusted else "branch_untrusted"
 
 
-def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, closure_enabled: bool = False, default_branch: str = "", closure_exists: Any = None, closure_read_file: Any = None) -> dict[str, Any]:
+def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, closure_enabled: bool = False, default_branch: str = "", closure_exists: Any = None, closure_read_file: Any = None, linked_seeds: Iterable[tuple] = (), closure_known_paths: Iterable[str] = ()) -> dict[str, Any]:
 	"""Scripts and prompts the failing source runs' steps name (AUD-003).
 
 	For each cached ``(run_file, jobs_file)`` pair, the first failed step
@@ -13542,10 +13880,25 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	``closure_reads`` and ``closure_skipped`` (``none``, ``read_cap``,
 	``read_failed`` or a trust reason). ``closure_exists`` and
 	``closure_read_file`` default to ``exists`` and ``read_file``.
+
+	``linked_seeds`` (linked-run scope, Refs #12667) are
+	``(run_file, jobs_file, step_name, parent_run_id[, job_id])`` tuples from a
+	valid ``linked_scope.json``; with the closure on, each trusted one adds the
+	scripts its recorded step names as extra seeds of the same walk (see
+	_heal_scope_source_step_scripts_with_closure). The default (empty) leaves
+	the output unchanged. Paths the scope already carries (step scripts, #8360
+	linked paths) are not removed here: ``closure`` already skips ``paths``, the
+	freeze drops its base paths and the renderer skips a path it has kept, so a
+	#8360 path the freeze cut can still reach the marker through the closure.
+	``closure_known_paths`` (the #8360 linked paths) are only moved behind the
+	other closure entries before the HEAL_SCOPE_CLOSURE_MAX_PATHS cap, and only
+	when a linked seed was used, so a duplicate never takes a slot from a script
+	the scope does not carry yet. The default (empty) leaves the output unchanged.
 	"""
 	if closure_enabled:
 		return _heal_scope_source_step_scripts_with_closure(pairs, repo=repo, exists=exists, read_file=read_file, default_branch=default_branch,
-			closure_exists=closure_exists or exists, closure_read_file=closure_read_file or read_file)
+			closure_exists=closure_exists or exists, closure_read_file=closure_read_file or read_file,
+			linked_seeds=linked_seeds, closure_known_paths=closure_known_paths)
 	paths: list[str] = []
 	for run_file, jobs_file in pairs:
 		if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
@@ -13567,11 +13920,20 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths)}
 
 
-def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, default_branch: str, closure_exists: Any, closure_read_file: Any) -> dict[str, Any]:
-	"""heal_scope_source_step_scripts with the script closure on (#12242)."""
+def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, default_branch: str, closure_exists: Any, closure_read_file: Any, linked_seeds: Iterable[tuple] = (), closure_known_paths: Iterable[str] = ()) -> dict[str, Any]:
+	"""heal_scope_source_step_scripts with the script closure on (#12242).
+
+	Linked seeds (Refs #12667) follow the parent candidates in ``trusted``: a
+	seed whose parent run is not a cached pair that passed
+	_heal_scope_closure_run_trust is skipped ``parent_skipped``; a seed whose
+	own run fails it is skipped with that reason. Seeds never enter ``paths``.
+	A seed that carries the selected job's id binds its step in that job only
+	(the step may be a cancelled one, which the failed-job binding ignores).
+	"""
 	candidates: list[str] = []
 	trusted: list[str] = []
 	reasons: list[str] = []
+	parent_trust: dict[str, str] = {}
 	for run_file, jobs_file in pairs:
 		try:
 			run = _load_json_file(run_file)
@@ -13581,6 +13943,8 @@ def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]
 		trust = _heal_scope_closure_run_trust(run, default_branch)
 		if trust != "ok":
 			reasons.append(trust)
+		if isinstance(run, dict) and isinstance(run.get("id"), int) and not isinstance(run.get("id"), bool):
+			parent_trust.setdefault(str(run["id"]), trust)
 		bodies: list[str] = []
 		heal_scope_linked_workflow_paths(run, jobs, repo=repo, exists=exists, read_file=read_file, step_bodies=bodies)
 		for body in bodies:
@@ -13592,6 +13956,44 @@ def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]
 				if trust == "ok" and candidate not in trusted:
 					trusted.append(candidate)
 	paths = candidates[:HEAL_SCOPE_STEP_SCRIPTS_MAX]
+	linked_seed_list = list(linked_seeds or ())
+	linked_used = 0
+	linked_skipped: list[dict[str, str]] = []
+	for seed in linked_seed_list:
+		try:
+			seed_run_file, seed_jobs_file, seed_step_name, seed_parent_id, *seed_extra = seed
+		except (TypeError, ValueError):
+			continue
+		seed_label = re.sub(r"[^0-9]", "", Path(str(seed_run_file)).name.split("-jobs", 1)[0])[:20] or "0"
+		try:
+			seed_run = _load_json_file(seed_run_file)
+			seed_jobs = _load_json_file(seed_jobs_file)
+		except (OSError, ValueError):
+			linked_skipped.append({"run_id": seed_label, "reason": "run_info_unavailable"})
+			continue
+		if isinstance(seed_run, dict) and isinstance(seed_run.get("id"), int) and not isinstance(seed_run.get("id"), bool):
+			seed_label = str(seed_run["id"])
+		if parent_trust.get(str(seed_parent_id)) != "ok":
+			linked_skipped.append({"run_id": seed_label, "reason": "parent_skipped"})
+			continue
+		seed_trust = _heal_scope_closure_run_trust(seed_run, default_branch)
+		if seed_trust != "ok":
+			linked_skipped.append({"run_id": seed_label, "reason": seed_trust})
+			continue
+		linked_used += 1
+		seed_job_id = seed_extra[0] if seed_extra else None
+		if isinstance(seed_job_id, int) and not isinstance(seed_job_id, bool) and isinstance(seed_jobs, dict) and isinstance(seed_jobs.get("jobs"), list):
+			seed_selected_jobs = [job for job in seed_jobs["jobs"] if isinstance(job, dict) and job.get("id") == seed_job_id]
+			if seed_selected_jobs:
+				seed_jobs = {**seed_jobs, "jobs": seed_selected_jobs}
+		seed_bodies: list[str] = []
+		heal_scope_linked_workflow_paths(seed_run, seed_jobs, repo=repo, exists=exists, read_file=read_file, step_bodies=seed_bodies,
+			step_name_override=seed_step_name if isinstance(seed_step_name, str) and seed_step_name else None)
+		for body in seed_bodies:
+			for candidate in _heal_source_step_candidates(body):
+				if candidate in trusted or not _safe_heal_path(candidate) or not exists(candidate):
+					continue
+				trusted.append(candidate)
 	walk = {"paths": [], "reads": 0, "truncated": False}
 	# A read that fails or is too large is counted so the result says so
 	# (closure_skipped=read_failed) instead of looking like "sources nothing".
@@ -13610,7 +14012,13 @@ def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]
 	if trusted:
 		walk = heal_scope_script_closure(trusted, exists=closure_exists, read_file=_closure_read_counted)
 	closure: list[str] = []
-	for candidate in [*trusted, *walk["paths"]]:
+	closure_order = [*trusted, *walk["paths"]]
+	if linked_used > 0:
+		# Dedupe against the #8360 linked paths before the cap (Refs #12667): they
+		# go last, so they only fill slots no script the scope lacks needs.
+		closure_known = {path for path in closure_known_paths or () if isinstance(path, str)}
+		closure_order = [path for path in closure_order if path not in closure_known] + [path for path in closure_order if path in closure_known]
+	for candidate in closure_order:
 		if candidate in paths or candidate in closure or len(closure) >= HEAL_SCOPE_CLOSURE_MAX_PATHS:
 			continue
 		closure.append(candidate)
@@ -13618,8 +14026,182 @@ def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]
 		closure_skipped = "read_cap" if walk["truncated"] else ("read_failed" if closure_unreadable[0] else "none")
 	else:
 		closure_skipped = reasons[0] if reasons else "none"
-	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths),
+	result = {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths),
 		"closure": closure, "closure_reads": walk["reads"], "closure_skipped": closure_skipped}
+	if linked_seed_list:
+		result["linked_seeds"] = {"used": linked_used, "skipped": linked_skipped}
+	return result
+
+
+def _heal_linked_scope_failing_step(jobs_doc: Any) -> dict[str, Any] | None:
+	"""The failing step of a linked run (Refs #12667), or ``None``.
+
+	The first job in API order whose conclusion is in
+	HEAL_LINKED_SCOPE_CONCLUSIONS; in it the first ``failure`` step
+	(``failed``), else the first ``cancelled`` step (``cancelled``), else the
+	step with the longest ``completed_at - started_at`` (``longest``; steps
+	without usable timestamps are ignored).
+	"""
+	if not isinstance(jobs_doc, dict) or not isinstance(jobs_doc.get("jobs"), list):
+		return None
+	job = next((item for item in jobs_doc["jobs"] if isinstance(item, dict) and item.get("conclusion") in HEAL_LINKED_SCOPE_CONCLUSIONS), None)
+	if job is None:
+		return None
+	steps = [step for step in job.get("steps") or [] if isinstance(step, dict) and isinstance(step.get("name"), str) and step["name"]]
+	chosen: dict[str, Any] | None = None
+	selection = ""
+	for conclusion, label in (("failure", "failed"), ("cancelled", "cancelled")):
+		chosen = next((step for step in steps if step.get("conclusion") == conclusion), None)
+		if chosen is not None:
+			selection = label
+			break
+	if chosen is None:
+		longest_secs = -1
+		for step in steps:
+			start = _parse_actions_ts(step.get("started_at"))
+			end = _parse_actions_ts(step.get("completed_at"))
+			if start is None or end is None or end < start:
+				continue
+			duration = int((end - start).total_seconds())
+			if duration > longest_secs:
+				longest_secs = duration
+				chosen = step
+		selection = "longest"
+	if chosen is None:
+		return None
+	job_id = job.get("id") if isinstance(job.get("id"), int) and not isinstance(job.get("id"), bool) else None
+	job_name = job.get("name") if isinstance(job.get("name"), str) else None
+	return {"job_id": job_id, "job_name": job_name, "step_name": chosen["name"], "selection": selection}
+
+
+def _heal_linked_scope_log(run_id: str, outcome: str, reason: str, path_count: int) -> None:
+	sys.stderr.write(f"WORKFLOW_HEAL linked_run_scope run={run_id} outcome={outcome} reason={reason} paths={path_count}\n")
+
+
+def heal_linked_scope_runs(*, linked_dir: str, parent_runs: Iterable[Any], parent_jobs: Iterable[Any], parent_log_map: Any, repo: str, self_repo: str, enabled: str, max_runs: int = HEAL_LINKED_SCOPE_MAX_RUNS) -> dict[str, Any]:
+	"""Linked runs that qualify for the heal scope (P1, Refs #12667).
+
+	Candidates are the ids in ``linked_dir/fetched_ids.txt`` (runs
+	_heal_fetch_linked_runs already read), in file order. A run qualifies only
+	when its id was found in a failed parent job's log (``parent_log_map``),
+	the heal is self-repo, the run is the source repository's, its conclusion
+	is failure, cancelled or timed_out, its ``created_at`` lies inside that
+	parent job's ``[started_at, completed_at]`` window and its
+	``triggering_actor.login`` equals the parent run's (case-insensitive, both
+	present). At most ``max_runs`` (clamped to 0-3) qualify; the rest are
+	rejected ``run_cap``. Writes one ``WORKFLOW_HEAL linked_run_scope`` stderr
+	line per candidate. Returns ``{"schema": HEAL_LINKED_SCOPE_SCHEMA, "runs": [...]}``.
+	"""
+	cap = max(0, min(int(max_runs), HEAL_LINKED_SCOPE_MAX_RUNS))
+	# ``parent_runs`` and ``parent_jobs`` are paired by position (the intake's
+	# ${LOG_DIR}/run-<id>-info.json and -jobs.json copies).
+	parent_run_list = list(parent_runs)
+	parent_jobs_list = list(parent_jobs)
+	parents_by_id: dict[str, dict[str, Any]] = {}
+	parent_jobs_by_run: dict[str, list[Any]] = {}
+	for parent_index, parent in enumerate(parent_run_list):
+		if not isinstance(parent, dict) or not isinstance(parent.get("id"), int) or isinstance(parent.get("id"), bool):
+			continue
+		parents_by_id.setdefault(str(parent["id"]), parent)
+		jobs_doc = parent_jobs_list[parent_index] if parent_index < len(parent_jobs_list) else None
+		if isinstance(jobs_doc, dict) and isinstance(jobs_doc.get("jobs"), list):
+			parent_jobs_by_run.setdefault(str(parent["id"]), jobs_doc["jobs"])
+	log_map = parent_log_map if isinstance(parent_log_map, dict) else {}
+	switch_on = str(enabled or "").strip().lower() == "true"
+	self_heal = bool(repo) and bool(self_repo) and str(repo).casefold() == str(self_repo).casefold()
+	runs_out: list[dict[str, Any]] = []
+	try:
+		id_lines = Path(linked_dir, "fetched_ids.txt").read_text(encoding="utf-8").splitlines()
+	except OSError:
+		id_lines = []
+	seen_ids: set[str] = set()
+	for raw_id in id_lines:
+		run_id = raw_id.strip()
+		if not re.fullmatch(r"[1-9][0-9]{0,19}", run_id) or run_id in seen_ids:
+			continue
+		seen_ids.add(run_id)
+		entries = log_map.get(run_id)
+		if not isinstance(entries, list) or not entries:
+			_heal_linked_scope_log(run_id, "rejected", "malformed", 0)
+			continue
+		try:
+			run = _load_json_file(str(Path(linked_dir, f"run-{run_id}.json")))
+			jobs = _load_json_file(str(Path(linked_dir, f"run-{run_id}-jobs.json")))
+		except (OSError, ValueError):
+			_heal_linked_scope_log(run_id, "rejected", "malformed", 0)
+			continue
+		repository = run.get("repository") if isinstance(run, dict) else None
+		full_name = repository.get("full_name") if isinstance(repository, dict) else None
+		if not isinstance(run, dict) or not isinstance(jobs, dict) or str(run.get("id")) != run_id or not isinstance(full_name, str) or not full_name:
+			_heal_linked_scope_log(run_id, "rejected", "malformed", 0)
+			continue
+		if not switch_on:
+			_heal_linked_scope_log(run_id, "rejected", "switch_off", 0)
+			continue
+		if not self_heal:
+			_heal_linked_scope_log(run_id, "rejected", "consumer_heal", 0)
+			continue
+		if full_name.casefold() != str(repo).casefold():
+			_heal_linked_scope_log(run_id, "rejected", "malformed", 0)
+			continue
+		if run.get("conclusion") not in HEAL_LINKED_SCOPE_CONCLUSIONS:
+			_heal_linked_scope_log(run_id, "rejected", "conclusion", 0)
+			continue
+		created = _parse_actions_ts(run.get("created_at"))
+		actor = run.get("triggering_actor") if isinstance(run.get("triggering_actor"), dict) else {}
+		run_login = actor.get("login")
+		first_reason = ""
+		passing_parent: int | None = None
+		for entry in entries:
+			reason = ""
+			parent_id = str(entry.get("run_id")) if isinstance(entry, dict) else ""
+			job_id = str(entry.get("job_id")) if isinstance(entry, dict) else ""
+			parent = parents_by_id.get(parent_id)
+			parent_job = next((job for job in parent_jobs_by_run.get(parent_id, []) if isinstance(job, dict) and str(job.get("id")) == job_id), None)
+			start = _parse_actions_ts(parent_job.get("started_at")) if isinstance(parent_job, dict) else None
+			end = _parse_actions_ts(parent_job.get("completed_at")) if isinstance(parent_job, dict) else None
+			if parent is None or parent_job is None:
+				# The parent run or job is missing from the cached input, not a timing miss.
+				reason = "malformed"
+			elif created is None or start is None or end is None or not (start <= created <= end):
+				reason = "outside_window"
+			else:
+				parent_actor = parent.get("triggering_actor") if isinstance(parent.get("triggering_actor"), dict) else {}
+				parent_login = parent_actor.get("login")
+				if not isinstance(run_login, str) or not run_login or not isinstance(parent_login, str) or not parent_login:
+					reason = "actor_missing"
+				elif run_login.casefold() != parent_login.casefold():
+					reason = "actor_mismatch"
+			if not reason:
+				passing_parent = int(parent_id)
+				break
+			first_reason = first_reason or reason
+		if passing_parent is None:
+			_heal_linked_scope_log(run_id, "rejected", first_reason or "outside_window", 0)
+			continue
+		if len(runs_out) >= cap:
+			_heal_linked_scope_log(run_id, "rejected", "run_cap", 0)
+			continue
+		try:
+			workflow_paths = list(verify_run(run, repo=full_name, kind="workflow_run")["referenced_paths"])
+		except ValueError:
+			_heal_linked_scope_log(run_id, "rejected", "malformed", 0)
+			continue
+		workflow_paths = list(dict.fromkeys(path for path in workflow_paths if isinstance(path, str)))
+		head_repository = run.get("head_repository") if isinstance(run.get("head_repository"), dict) else {}
+		head_name = head_repository.get("full_name")
+		runs_out.append({
+			"ref": f"{repo}:{run_id}",
+			"run_id": int(run_id),
+			"parent_run_id": passing_parent,
+			"event": run.get("event") if isinstance(run.get("event"), str) else None,
+			"head_branch": run.get("head_branch") if isinstance(run.get("head_branch"), str) else None,
+			"head_repository": head_name if isinstance(head_name, str) else None,
+			"workflow_paths": workflow_paths,
+			"step": _heal_linked_scope_failing_step(jobs),
+		})
+		_heal_linked_scope_log(run_id, "added", "none", len(workflow_paths))
+	return {"schema": HEAL_LINKED_SCOPE_SCHEMA, "runs": runs_out}
 
 
 # --- Consumer step helpers (AUD-001, Refs #12103) ----------------------------
@@ -13881,9 +14463,84 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 					text_name = name.decode("utf-8", errors="replace")
 					if _HEAL_CLOSURE_PATH_RE.fullmatch(text_name):
 						closure_files.add(text_name)
+		linked_seed_tuples = _heal_linked_scope_seed_tuples(getattr(args, "linked_scope_json", "") or "", getattr(args, "linked_dir", "") or "")
+		closure_known_list: list[str] = []
+		if linked_seed_tuples:
+			try:
+				closure_known_raw = json.loads(getattr(args, "closure_known_json", "") or "[]")
+			except ValueError:
+				closure_known_raw = []
+			if isinstance(closure_known_raw, list):
+				closure_known_list = [path for path in closure_known_raw if isinstance(path, str)]
 		return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file, closure_enabled=True,
-			default_branch=str(getattr(args, "default_branch", "") or ""), closure_exists=closure_files.__contains__, closure_read_file=_read_closure_file)
+			default_branch=str(getattr(args, "default_branch", "") or ""), closure_exists=closure_files.__contains__, closure_read_file=_read_closure_file,
+			linked_seeds=linked_seed_tuples, closure_known_paths=closure_known_list)
 	return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file)
+
+
+def _heal_linked_scope_seed_tuples(linked_scope_path: str, linked_dir: str) -> list[tuple[str, str, str, Any, Any]]:
+	"""Closure seeds from a valid ``linked_scope.json`` (Refs #12667), else ``[]``.
+
+	Only a regular file (not a symlink) whose ``schema`` is
+	HEAL_LINKED_SCOPE_SCHEMA and whose ``runs`` is a list counts. Each entry with
+	an int ``run_id`` and a dict ``step`` whose ``step_name`` is a non-empty
+	string maps to ``linked_dir/run-<id>.json`` and ``-jobs.json``, its
+	``parent_run_id`` and the step's ``job_id``.
+	"""
+	if not linked_scope_path or not linked_dir:
+		return []
+	scope_file = Path(linked_scope_path)
+	if scope_file.is_symlink() or not scope_file.is_file():
+		return []
+	try:
+		doc = _load_json_file(str(scope_file))
+	except (OSError, ValueError):
+		return []
+	if not isinstance(doc, dict) or doc.get("schema") != HEAL_LINKED_SCOPE_SCHEMA or not isinstance(doc.get("runs"), list):
+		return []
+	seeds: list[tuple[str, str, str, Any, Any]] = []
+	for entry in doc["runs"]:
+		if not isinstance(entry, dict):
+			continue
+		run_id = entry.get("run_id")
+		step = entry.get("step")
+		if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id < 1 or not isinstance(step, dict):
+			continue
+		step_name = step.get("step_name")
+		if not isinstance(step_name, str) or not step_name:
+			continue
+		seeds.append((str(Path(linked_dir, f"run-{run_id}.json")), str(Path(linked_dir, f"run-{run_id}-jobs.json")), step_name, entry.get("parent_run_id"), step.get("job_id")))
+	return seeds
+
+
+def _heal_linked_scope_cli(args: argparse.Namespace) -> dict[str, Any]:
+	"""`heal-scope linked-scope` (Refs #12667): reads only cached files."""
+	parent_runs: list[Any] = []
+	parent_jobs: list[Any] = []
+	jobs_files = list(getattr(args, "parent_jobs_json", None) or [])
+	for index, run_file in enumerate(getattr(args, "parent_run_json", None) or []):
+		try:
+			parent_run = _load_json_file(run_file)
+		except (OSError, ValueError):
+			parent_run = None
+		try:
+			parent_job_doc = _load_json_file(jobs_files[index]) if index < len(jobs_files) else None
+		except (OSError, ValueError):
+			parent_job_doc = None
+		parent_runs.append(parent_run)
+		parent_jobs.append(parent_job_doc)
+	log_map: Any = {}
+	if getattr(args, "parent_log_map", ""):
+		try:
+			log_map = _load_json_file(args.parent_log_map)
+		except (OSError, ValueError):
+			log_map = {}
+	linked_dir = getattr(args, "linked_dir", "") or ""
+	if not linked_dir or not Path(linked_dir).is_dir():
+		raise ValueError("linked dir missing")
+	return heal_linked_scope_runs(linked_dir=linked_dir, parent_runs=parent_runs, parent_jobs=parent_jobs, parent_log_map=log_map,
+		repo=args.repo or "", self_repo=args.self_repo or "", enabled=str(args.enabled if args.enabled is not None else ""),
+		max_runs=int(getattr(args, "max_runs", HEAL_LINKED_SCOPE_MAX_RUNS)))
 
 
 def _heal_test_files_for_names(checkout: str, ref: str, names: Iterable[str]) -> list[str]:
@@ -13969,7 +14626,10 @@ def _cmd_heal_scope(args: argparse.Namespace) -> int:
 		if not isinstance(closure_reserve, int) or isinstance(closure_reserve, bool):
 			closure_reserve = 0
 		closure_reserve = min(max(closure_reserve, 0), HEAL_SCOPE_CLOSURE_MAX_PATHS)
-		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts, closure_paths=closure_paths, closure_reserve=closure_reserve)
+		# priority_paths (P3 rescope, Refs #12667) is present only in a rescope_scan
+		# intake's inputs; render_heal_scope_marker keeps only derived paths.
+		priority_paths = [path for path in (data.get("priority_paths") or []) if isinstance(path, str)][:HEAL_RESCOPE_MAX_PATHS]
+		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), priority_paths=priority_paths, workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts, closure_paths=closure_paths, closure_reserve=closure_reserve)
 		sys.stdout.write(marker + "\n")
 	elif args.operation == "failing-tests":
 		merged: dict[str, list[str]] = {"names": [], "files": [], "pairs": [], "nodes": []}
@@ -13998,6 +14658,26 @@ def _cmd_heal_scope(args: argparse.Namespace) -> int:
 		except Exception:  # noqa: BLE001 - never block the scope freeze
 			step_scripts_result = {"outcome": "none", "paths": [], "count": 0}
 		_write_json(step_scripts_result)
+	elif args.operation == "linked-scope":
+		# Fail open (Refs #12667): any error adds no linked run, today's scope.
+		try:
+			linked_scope_result = _heal_linked_scope_cli(args)
+		except Exception:  # noqa: BLE001 - never block the scope freeze
+			linked_scope_result = {"schema": HEAL_LINKED_SCOPE_SCHEMA, "runs": []}
+		_write_json(linked_scope_result)
+	elif args.operation == "rescope-candidates":
+		# Heal plan-hold rescope (P3, Refs #12667): JSONL candidates, no API
+		# call; any internal error prints nothing (no candidate).
+		try:
+			now = _heal_rescope_time(args.now) if args.now else None
+			if args.now and now is None:
+				raise ValueError("invalid --now")
+			found = heal_scope_rescope_candidates(_load_json_file(args.nodes), login=args.login, max_attempts=int(args.max_attempts), now=now)
+			text = "".join(json.dumps(item, sort_keys=True) + "\n" for item in found)
+		except Exception:  # noqa: BLE001 - a malformed listing is no candidate
+			text = ""
+		sys.stdout.write(text)
+		return 0
 	elif args.operation == "check-marker":
 		result = check_heal_scope_marker_file(args.marker_file)
 		_write_json(result)
@@ -14044,6 +14724,10 @@ def _cmd_heal_scope_recovery(args: argparse.Namespace) -> int:
 	comments = _load_json_file(args.comments_json) if args.comments_json else []
 	issue = issue if isinstance(issue, dict) else {}
 	comments = comments if isinstance(comments, list) else []
+	if args.operation == "rescope":
+		run = _load_json_file(args.run_json) if args.run_json else None
+		_write_json(reconstruct_rescope_payload(issue=issue, pipeline_login=args.pipeline_login, self_repo=args.self_repo, run=run))
+		return 0
 	if args.operation == "reconstruct":
 		pull = _load_json_file(args.pull_json) if args.pull_json else None
 		pull_comments = _load_json_file(args.pull_comments_json) if args.pull_comments_json else []
@@ -14054,6 +14738,24 @@ def _cmd_heal_scope_recovery(args: argparse.Namespace) -> int:
 	result = heal_scope_recovery_check(issue=issue, comments=comments, pipeline_login=args.pipeline_login)
 	result["scan_attempts"] = count_heal_scope_recovery_scan_attempts(comments, args.pipeline_login)
 	_write_json(result)
+	return 0
+
+
+def _cmd_heal_scope_rescope(args: argparse.Namespace) -> int:
+	"""Heal plan-hold rescope (P3, Refs #12667): check, marker or covers."""
+	if args.operation == "marker":
+		paths = _load_json_file(args.paths_file)
+		sys.stdout.write(render_heal_rescope_marker(args.outcome, args.reason, paths if isinstance(paths, list) else [], heal_scope_render_version(), args.run_id) + "\n")
+		return 0
+	if args.operation == "covers":
+		paths = _load_json_file(args.paths_file)
+		marker_text = Path(args.marker_file).read_text(encoding="utf-8", errors="replace") if args.marker_file else ""
+		original_text = Path(args.original_marker_file).read_text(encoding="utf-8", errors="replace") if args.original_marker_file else None
+		_write_json(heal_rescope_covers(marker_text, paths if isinstance(paths, list) else [], original_text))
+		return 0
+	issue = _load_json_file(args.issue_json)
+	comments = _load_json_file(args.comments_json) if args.comments_json else []
+	_write_json(heal_scope_rescope_check(issue=issue if isinstance(issue, dict) else {}, comments=comments if isinstance(comments, list) else [], pipeline_login=args.pipeline_login))
 	return 0
 
 
@@ -14924,6 +15626,27 @@ def _read_text_files(paths: Iterable[str]) -> list[str]:
 def _cmd_linked_runs(args: argparse.Namespace) -> int:
 	excluded = [value for value in str(args.exclude_run_ids or "").split(",")]
 	refs = select_linked_runs(_read_text_files(args.log_files or []), args.repo, excluded, args.limit)
+	if getattr(args, "summaries_json", ""):
+		# Linked-run scope (Refs #12667): the failed parent jobs whose own log
+		# names each selected run. Selection, order and cap are unchanged.
+		try:
+			summaries = _load_json_file(args.summaries_json)
+		except (OSError, ValueError):
+			summaries = []
+		job_refs: list[tuple[int, int, set[str]]] = []
+		for summary in summaries if isinstance(summaries, list) else []:
+			if not isinstance(summary, dict):
+				continue
+			parent_id = str(summary.get("run_id") or "")
+			job_id = str(summary.get("job_id") or "")
+			log_file = summary.get("log_file")
+			if not re.fullmatch(r"[1-9][0-9]{0,19}", parent_id) or not re.fullmatch(r"[1-9][0-9]{0,19}", job_id) or not isinstance(log_file, str) or not log_file:
+				continue
+			texts = _read_text_files([log_file])
+			found_ids = {ref["run_id"] for ref in extract_run_refs(texts, args.repo, limit=10_000)}
+			job_refs.append((int(parent_id), int(job_id), found_ids))
+		for ref in refs:
+			ref["parents"] = [{"run_id": parent_id, "job_id": job_id} for parent_id, job_id, found_ids in job_refs if ref["run_id"] in found_ids]
 	sys.stdout.write(json.dumps(refs) + "\n")
 	return 0
 
@@ -16457,8 +17180,13 @@ def build_parser() -> argparse.ArgumentParser:
 	p.set_defaults(func=_cmd_heal_queue)
 
 	p = sub.add_parser("heal-scope")
-	p.add_argument("operation", choices=("render", "verify", "verify-edits", "carry", "strip", "failing-tests", "check-marker", "linked-workflow-paths", "step-scripts"))
+	p.add_argument("operation", choices=("render", "verify", "verify-edits", "carry", "strip", "failing-tests", "check-marker", "linked-workflow-paths", "step-scripts", "linked-scope", "rescope-candidates"))
 	p.add_argument("--log-files", nargs="*")
+	# rescope-candidates (P3, Refs #12667): the recovery scan's listing nodes.
+	p.add_argument("--nodes", default="")
+	p.add_argument("--login", default="")
+	p.add_argument("--max-attempts", default="3")
+	p.add_argument("--now", default="")
 	# linked-workflow-paths (issue #8360): cached linked run / jobs JSON pairs.
 	p.add_argument("--run-json", action="append", default=[])
 	p.add_argument("--jobs-json", action="append", default=[])
@@ -16473,6 +17201,17 @@ def build_parser() -> argparse.ArgumentParser:
 	# step-scripts (#12242): WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED as resolved by the intake; only "true" (any case) turns the closure on.
 	p.add_argument("--closure-enabled", default="false")
 	p.add_argument("--default-branch", default="")
+	# linked-scope (Refs #12667): cached linked runs, the parents' cached run / jobs
+	# JSON (paired by position), the parent log map and the room left in runs=.
+	# step-scripts reuses --linked-dir with --linked-scope-json; --closure-known-json
+	# (the #8360 linked paths) only moves those paths last before the closure cap.
+	p.add_argument("--linked-dir", default="")
+	p.add_argument("--parent-run-json", action="append", default=[])
+	p.add_argument("--parent-jobs-json", action="append", default=[])
+	p.add_argument("--parent-log-map", default="")
+	p.add_argument("--max-runs", type=int, default=HEAL_LINKED_SCOPE_MAX_RUNS)
+	p.add_argument("--linked-scope-json", default="")
+	p.add_argument("--closure-known-json", default="[]")
 	p.add_argument("--marker-file", default="")
 	p.add_argument("--input-json", default="")
 	p.add_argument("--body-file", default="")
@@ -16501,7 +17240,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.set_defaults(func=_cmd_heal_port)
 
 	p = sub.add_parser("heal-scope-recovery", help="Decide whether a markerless heal issue may be replaced (check), print the recovery marker (marker) or scan marker (scan-marker), or rebuild its report for the recovery scan (reconstruct)")
-	p.add_argument("operation", choices=("check", "marker", "reconstruct", "scan-marker"))
+	p.add_argument("operation", choices=("check", "marker", "reconstruct", "scan-marker", "rescope"))
 	p.add_argument("--issue-json", default="")
 	p.add_argument("--comments-json", default="")
 	p.add_argument("--pipeline-login", default="")
@@ -16512,7 +17251,23 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--self-repo", default="")
 	p.add_argument("--reason", default="")
 	p.add_argument("--run-id", default="")
+	# rescope (P3, Refs #12667): the source run read through the API.
+	p.add_argument("--run-json", default="")
 	p.set_defaults(func=_cmd_heal_scope_recovery)
+
+	p = sub.add_parser("heal-scope-rescope", help="Heal plan-hold rescope: decide whether a held, scope-verified heal issue may be rescoped (check), print the ai:heal-rescope:v1 marker (marker), or test whether a rendered scope covers the denied paths (covers)")
+	p.add_argument("operation", choices=("check", "marker", "covers"))
+	p.add_argument("--issue-json", default="")
+	p.add_argument("--comments-json", default="")
+	p.add_argument("--pipeline-login", default="")
+	p.add_argument("--outcome", default="")
+	p.add_argument("--reason", default="")
+	p.add_argument("--paths-file", default="")
+	p.add_argument("--run-id", default="")
+	p.add_argument("--marker-file", default="")
+	# covers: the held issue's verified scope marker; its explicit paths must stay.
+	p.add_argument("--original-marker-file", default="")
+	p.set_defaults(func=_cmd_heal_scope_rescope)
 
 	p = sub.add_parser("verify-phase-provenance", help="Verify a phase failure report against GitHub-read run, job and comment evidence")
 	p.add_argument("--payload-json", required=True)
@@ -16573,6 +17328,8 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--repo", required=True)
 	p.add_argument("--exclude-run-ids", default="")
 	p.add_argument("--limit", type=int, default=4)
+	# Linked-run scope (Refs #12667): add per-entry `parents` from each failed job's own log.
+	p.add_argument("--summaries-json", default="")
 	p.set_defaults(func=_cmd_linked_runs)
 
 	p = sub.add_parser("linked-run-timeline", help="Render a linked run's step timeline (always exits 0)")

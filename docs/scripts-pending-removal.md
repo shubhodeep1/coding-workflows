@@ -77,14 +77,15 @@ Copy this block when adding a new entry:
 
 ### `scripts/workflow_failure_heal_recovery_scan.sh` + the `recovery-candidates` / `recovery-scan` jobs and `schedule` trigger of `.github/workflows/workflow-failure-heal-intake.yml`
 
-- **Introduced in:** PR for #7333 (2026-10-13)
+- **Introduced in:** PR for #7333 (2026-10-13); extended with the heal plan-hold rescope mode (P3, Refs #12667, 2026-12-31)
 - **Type:** single-use
-- **Removal trigger:** no open, pipeline-authored `ai:workflow-heal` issue without a scope marker for 30 consecutive days. The intake's creation guards (#7059, #6871) already refuse markerless bodies, so no new ones are filed.
+- **Removal trigger:** two parts. (1) Markerless recovery: no open, pipeline-authored `ai:workflow-heal` issue without a scope marker for 30 consecutive days. The intake's creation guards (#7059, #6871) already refuse markerless bodies, so no new ones are filed. (2) Plan-hold rescope: no `heal_rescope` log line and no open heal issue with a `heal_scope_plan_out_of_scope` plan hold for 30 consecutive days, or the rescope mode has first moved to another scheduled job. Removing only the markerless recovery (part 1) keeps the script, both jobs, the `schedule` trigger, the `rescope_scan` intake origin, `heal-scope rescope-candidates`, `heal-scope-recovery rescope` and `heal-scope-rescope`; the whole entry goes only when part 2 also holds.
 - **Removal preflight checks:**
-  - The `recovery-candidates` job of `workflow-failure-heal-intake.yml` logs `heal_scope_recovery outcome=scan reason=listed count=0` on every run of the last 30 days (`gh run list --workflow workflow-failure-heal-intake.yml --event schedule -R shubhodeep1/coding-workflows`).
+  - The `recovery-candidates` job of `workflow-failure-heal-intake.yml` logs `heal_scope_recovery outcome=scan reason=listed count=0` (with `rescope=0` when the rescope switch is on) on every run of the last 30 days (`gh run list --workflow workflow-failure-heal-intake.yml --event schedule -R shubhodeep1/coding-workflows`).
   - `gh issue list -R shubhodeep1/coding-workflows -l ai:workflow-heal -s open --json number,body --jq '[.[] | select(.body | contains("ai:workflow-heal-scope") | not)] | length'` prints `0`.
   - The `recovery-scan` job logs of the last 30 days contain no `heal_scope_recovery outcome=replaced` or `outcome=attempt_failed` line.
-  - The removal PR also drops the `recovery_scan` origin and `REPORT_AUTH=reconstructed` from `scripts/workflow_failure_heal_intake.sh`, `heal-scope-recovery reconstruct` / `scan-marker` from `scripts/workflow_failure_heal.py`, `tests/test_workflow_failure_heal_recovery_scan.py` (and its `ci.yml` entry) and the `docs/INVENTORY.md` line.
+  - For the rescope mode (part 2): the `recovery-scan` and intake job logs of the last 30 days contain no `WORKFLOW_HEAL heal_rescope` line, and `gh search issues --repo shubhodeep1/coding-workflows --state open --label ai:workflow-heal "heal_scope_plan_out_of_scope" --json number --jq length` prints `0`.
+  - The removal PR also drops the `recovery_scan` origin and `REPORT_AUTH=reconstructed` from `scripts/workflow_failure_heal_intake.sh`, `heal-scope-recovery reconstruct` / `scan-marker` from `scripts/workflow_failure_heal.py`, `tests/test_workflow_failure_heal_recovery_scan.py` (and its `ci.yml` entry) and the `docs/INVENTORY.md` line; when part 2 holds it also drops the `rescope_scan` origin, `HEAL_SCOPE_RESCOPE_ENABLED`, `heal-scope rescope-candidates`, `heal-scope-recovery rescope` and the `heal-scope-rescope` operations.
 - **Owner:** @shubhodeep1
 
 ### `scripts/sync_claude_live_copies.py` + `.github/workflows/sync-claude-live-copies.yml`

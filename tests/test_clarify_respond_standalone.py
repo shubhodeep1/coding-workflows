@@ -763,6 +763,29 @@ def test_clarify_prompt_never_blocks_on_credentials(prompt: Path) -> None:
 	assert "emit exactly `BLOCKED: <short reason>`" in blocked.split("\n- ", 1)[0]
 
 
+HEAL_SCOPE_PROMPT_RULE = (
+	"- For a workflow heal (`ai:workflow-heal`), the editable paths are fixed by the pipeline "
+	"(see HEAL SCOPE when present). Never ask a question, offer an option or choose an answer "
+	"that widens that scope or re-issues the heal. Decide within the scope; if the fix needs a "
+	"path outside it, say so plainly and let the plan gate hold the plan.\n"
+)
+
+
+def test_prompts_carry_the_heal_scope_rule_in_both_pairs() -> None:
+	# Heal #8287: clarify-respond auto-answered "re-issue with the correct
+	# scope", which no code does, and the heal stalled.
+	for pair, start, end in ((RESPOND_PROMPTS, "Decision rules:", "Derivation ladder:"),
+			(CLARIFY_PROMPTS, "Rules:", "Advisory signal:")):
+		sections = []
+		for prompt in pair:
+			text = prompt.read_text(encoding="utf-8")
+			assert text.count(HEAL_SCOPE_PROMPT_RULE) == 1, prompt
+			section = text[text.index(start):text.index(end)]
+			assert HEAL_SCOPE_PROMPT_RULE in section, prompt
+			sections.append(section)
+		assert sections[0] == sections[1]
+
+
 def test_runtime_clarify_prompt_keeps_placeholder_rule() -> None:
 	text = (ROOT / ".github" / "workflows" / "clarify.yml").read_text(encoding="utf-8")
 	inline = text.split("<<'PROMPT'", 1)[1].split("\n          PROMPT", 1)[0]
