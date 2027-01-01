@@ -9901,6 +9901,9 @@ def test_gh_api_primary_rate_limit_not_retried():
 	exc = RuntimeError(f"gh api failed for repos/owner/repo/actions/runs/1/logs (exit=1): {stderr_text}")
 	assert collector._is_retryable_log_archive_exception(exc) is False
 	assert collector._is_primary_rate_limit_text(stderr_text) is True
+	already = "HTTP 403: API rate limit already exceeded for user ID 11442166."
+	assert collector._is_primary_rate_limit_text(already) is True
+	assert _count_gh_attempts(already) == (1, 1)
 
 
 def test_gh_api_secondary_rate_limit_still_retried():

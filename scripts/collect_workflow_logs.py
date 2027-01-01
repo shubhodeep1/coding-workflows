@@ -1667,7 +1667,9 @@ def gh_api_bytes(
 def _is_primary_rate_limit_text(text: str) -> bool:
     """True for the primary REST limit ("API rate limit exceeded"), never for a secondary-limit message."""
     lowered = str(text or "").lower()
-    return PRIMARY_RATE_LIMIT_MARKER in lowered and "secondary" not in lowered
+    # Also match "API rate limit already exceeded ..." (same primary limit).
+    is_primary = PRIMARY_RATE_LIMIT_MARKER in lowered or re.search(r"api rate limit already exceeded", lowered)
+    return bool(is_primary) and "secondary" not in lowered
 
 
 def _collector_gh_reserve_calls() -> int:
