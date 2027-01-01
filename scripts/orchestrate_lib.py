@@ -1325,7 +1325,10 @@ def build_tracking_issue_body(
 		for gate in activation_gates:
 			if not isinstance(gate, dict):
 				continue
-			gate_kind = _render_activation_gate_text(gate.get("kind"))
+			# Coerce here too: orchestrate.yml passes unvalidated data to
+			# build_tracking_state, so the snapshot must match the live body.
+			raw_gate_kind = _collapse_activation_gate_text(str(gate.get("kind") or ""))
+			gate_kind = _render_activation_gate_text(raw_gate_kind if raw_gate_kind in ACTIVATION_GATE_KINDS else "other")
 			gate_name = _render_activation_gate_text(gate.get("name"))
 			gate_action = _render_activation_gate_text(gate.get("action"))
 			lines.append(f"- {gate_kind}: {gate_name} \u2014 {gate_action}")

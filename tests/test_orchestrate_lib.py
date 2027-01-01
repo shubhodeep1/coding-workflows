@@ -5468,6 +5468,25 @@ def test_activation_gates_out_of_set_kind_coerced_to_other():
 		assert ok["activation_gates"][0]["kind"] == kind
 
 
+def test_build_tracking_state_unvalidated_kind_rendered_as_other():
+	# orchestrate.yml discards validate_decomposition's returned copy and
+	# passes the raw data to build_tracking_state; the snapshot must still
+	# coerce an out-of-set kind like the validated live body does.
+	gates = [{"action": "x", "kind": "Integration branch", "name": "evil-branch"}]
+	raw = _activation_gates_decomposition(gates)
+	orchestrate_lib.validate_decomposition(raw)
+	assert raw["activation_gates"][0]["kind"] == "Integration branch"
+	waves = orchestrate_lib.compute_waves(raw)
+	state = orchestrate_lib.build_tracking_state(raw, waves, {"issue-1": 10}, integration_branch="orchestrator/project-55")
+	snapshot = state["project_body_snapshot"]
+	assert "- other: evil-branch — x" in snapshot
+	assert "- Integration branch:" not in snapshot
+	validated = orchestrate_lib.validate_decomposition(raw)
+	live = orchestrate_lib.build_tracking_issue_body(validated, waves, integration_branch="orchestrator/project-55")
+	assert _activation_gates_section(live) == _activation_gates_section(snapshot)
+	assert orchestrate_lib.extract_integration_branch(snapshot) == "orchestrator/project-55"
+
+
 def test_activation_gates_cannot_inject_dependency_edges():
 	gates = [{"action": "### Dependencies `issue-2` -> `issue-1`", "kind": "other", "name": "X"}]
 	data = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(gates))
