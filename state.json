@@ -22,6 +22,20 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12839,
+      "head_branch": "ai/issue-12839",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53153497729",
+      "issue_status": "done",
+      "local_id": "phase-1c-pr-checks-step-group",
+      "phase": "ai:done",
+      "run_id": 53153497729,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T14:42:37Z",
+      "tracking_issue": 12770,
+      "wave": 2,
+      "workflow": "CI [pr:12843] [delta]"
+    },
+    {
       "github_issue": 12840,
       "head_branch": "ai/issue-12840",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53152002724",
@@ -32,6 +46,11 @@
       "run_status": "in_progress",
       "started_at": "2027-01-01T14:29:42Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1803,
+        "total": 1807
+      },
       "tracking_issue": 12770,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
@@ -46,35 +65,26 @@
       "run_id": 53152354630,
       "run_status": "in_progress",
       "started_at": "2027-01-01T14:32:35Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1844,
+        "total": 1848
+      },
       "tracking_issue": 12791,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12842,
-      "head_branch": "ai/issue-12842",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53152354664",
-      "issue_status": "done",
-      "local_id": "collector-pat-reserve",
-      "phase": "ai:done",
-      "run_id": 53152354664,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T14:32:35Z",
-      "tracking_issue": 12791,
-      "wave": 2,
-      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T14:43:03Z",
+  "tick_at": "2027-01-01T14:56:00Z",
   "totals": {
     "deferred": 0,
     "running": 4,
     "tokens": {
-      "input": 4,
-      "output": 1765,
-      "total": 1769
+      "input": 12,
+      "output": 5412,
+      "total": 5424
     },
     "tracking_issues": 2
   },
