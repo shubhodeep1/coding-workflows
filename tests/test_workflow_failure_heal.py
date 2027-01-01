@@ -16757,6 +16757,20 @@ def test_red_main_test_group_ineligible_runs_get_no_test_key(tmp_path: Path, cap
 	assert baseline["action"] == "duplicate" and baseline["match"] == "fingerprint"
 
 
+def test_red_main_test_group_legacy_key_heal_does_not_match_new_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	# #12803 transition (documented): a heal opened before #12803 carries the
+	# old `red-main-test|<workflow>|<node>|<branch>` key, so a nightly failure
+	# of that test opens one more heal; later reports match the new heal.
+	legacy_key = hashlib.sha256(f"red-main-test|ci|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
+	nightly = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log(), **RED_MAIN_NIGHTLY_CLI)
+	assert nightly["test_key"] and nightly["test_key"] != legacy_key
+	legacy_heal = _red_main_test_issue(11292, fp="1" * 64, group="e" * 64, test_group=legacy_key)
+	assert heal.budget_decision([legacy_heal], fp="2" * 64, now=P5_NOW, red_main_test_group=nightly["test_key"])["action"] == "open"
+	new_heal = _red_main_test_issue(11425, fp="3" * 64, group="f" * 64, test_group=nightly["test_key"])
+	decision = heal.budget_decision([legacy_heal, new_heal], fp="2" * 64, now=P5_NOW, red_main_test_group=nightly["test_key"])
+	assert decision["action"] == "duplicate" and decision["existing_issue"] == 11425 and decision["red_main_group_via"] == "test"
+
+
 def test_red_main_group_key_strips_matrix_suffix_only_with_test_grouping() -> None:
 	stripped_31 = heal.red_main_group_key("CI", "tests-system-python (31)", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
 	stripped_7 = heal.red_main_group_key("CI", "tests-system-python (7)", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
