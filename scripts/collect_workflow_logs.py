@@ -521,6 +521,10 @@ AI_MEMORY_SUMMARY_INT_KEYS = (
     "retrieve_duration_ms_max",
     # Max select_duration_ms over exact op=retrieve lines (issue #12396, finding S1).
     "retrieve_select_duration_ms_max",
+    # Refs wfopt-2026-12-22-2 M1
+    "retrieve_records_considered_sum",
+    # Refs wfopt-2026-12-22-2 M1
+    "retrieve_miss_no_eligible",
 )
 # Upper bound for a re-validated cached summary counter: a summary is a sum of
 # at most AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN per-line values, each capped
@@ -4281,7 +4285,14 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
             value = raw.get(key)
             if type(value) is bool:
                 payload[key] = value
-        for key in ("records_selected", "estimated_tokens", "push_attempts", "duration_ms", "select_duration_ms"):
+        for key in (
+            "records_selected",
+            "estimated_tokens",
+            "push_attempts",
+            "duration_ms",
+            "select_duration_ms",
+            "records_considered",
+        ):
             value = raw.get(key)
             if type(value) is int and 0 <= value <= AI_MEMORY_TELEMETRY_MAX_INT:
                 payload[key] = value
@@ -4392,6 +4403,12 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                     if payload.get("records_selected", 0) > 0:
                         summary["retrieve_hits"] += 1
                     summary["retrieve_tokens_sum"] += payload.get("estimated_tokens", 0)
+                    # Refs wfopt-2026-12-22-2 M1: separate an empty store (nothing
+                    # eligible) from a keyword mismatch (records considered, none
+                    # selected). Older emitters without the fields count 0.
+                    summary["retrieve_records_considered_sum"] += payload.get("records_considered", 0)
+                    if payload.get("enabled") is not False and payload.get("miss_reason") == "no_eligible_records":
+                        summary["retrieve_miss_no_eligible"] += 1
                 if payload["op"] == "retrieve" and "duration_ms" in payload:
                     # Exact op match (issue #12204): shell fail-open lines also carry
                     # duration_ms under other ops and must not count toward the max.

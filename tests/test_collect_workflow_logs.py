@@ -5127,6 +5127,8 @@ def test_ai_memory_telemetry_parsed_from_full_logs():
 		"push_retries_max": 3,
 		"retrieve_duration_ms_max": 0,
 		"retrieve_select_duration_ms_max": 0,
+		"retrieve_records_considered_sum": 0,
+		"retrieve_miss_no_eligible": 0,
 		# _AM_FAIL_OPEN carries no stderr_category or push_retry_reasons, so
 		# only fail_open_ops is added (workflow-optimization-2026-12-14 M1).
 		"fail_open_ops": {"record-run-event": 1},
@@ -5177,6 +5179,8 @@ def test_ai_memory_telemetry_rejects_malformed_and_oversized():
 		"push_retries_max": 0,
 		"retrieve_duration_ms_max": 0,
 		"retrieve_select_duration_ms_max": 0,
+		"retrieve_records_considered_sum": 0,
+		"retrieve_miss_no_eligible": 0,
 	}
 	assert collector._ai_memory_telemetry_payload(typed_lines[2]) == {"op": "promote"}
 	assert collector._ai_memory_telemetry_payload(None) is None
@@ -5300,6 +5304,8 @@ def test_apply_ai_memory_telemetry_trust_and_cache():
 		"push_retries_max": 0,
 		"retrieve_duration_ms_max": 0,
 		"retrieve_select_duration_ms_max": 0,
+		"retrieve_records_considered_sum": 0,
+		"retrieve_miss_no_eligible": 0,
 		"keyword_method": {"llm": 1, "plain": 0, "none": 0},
 	}
 	# Cached counters above the summed per-run bound are rejected, not clamped.
@@ -5409,6 +5415,64 @@ def test_ai_memory_retrieve_select_duration_ms_max():
 	assert cleaned["retrieve_select_duration_ms_max"] == collector.AI_MEMORY_TELEMETRY_MAX_INT
 	legacy = {key: value for key, value in summary.items() if key != "retrieve_select_duration_ms_max"}
 	assert collector._cached_ai_memory({"ai_memory": legacy})["retrieve_select_duration_ms_max"] == 0
+
+
+def test_ai_memory_retrieve_records_considered_and_no_eligible():
+	# Refs wfopt-2026-12-22-2 M1: an empty store (no eligible records) must be
+	# separable from a keyword mismatch (records considered, none selected).
+	def _summary(lines):
+		return collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+
+	mismatch = 'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "enabled": true, "records_selected": 0, "records_considered": 7}'
+	summary = _summary([mismatch])
+	assert summary["retrieve_records_considered_sum"] == 7
+	assert summary["retrieve_miss_no_eligible"] == 0
+	assert collector._ai_memory_telemetry_payload(mismatch)["records_considered"] == 7
+	empty_store = 'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "enabled": true, "records_selected": 0, "records_considered": 0, "miss_reason": "no_eligible_records"}'
+	summary = _summary([empty_store])
+	assert summary["retrieve_miss_no_eligible"] == 1
+	assert summary["retrieve_records_considered_sum"] == 0
+	# enabled=false lines are not counted as no-eligible.
+	disabled = 'AI_MEMORY_TELEMETRY: {"op": "retrieve", "enabled": false, "miss_reason": "no_eligible_records", "records_considered": 0}'
+	assert _summary([disabled])["retrieve_miss_no_eligible"] == 0
+	# Invalid records_considered values are dropped.
+	bad = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_considered": -1}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_considered": "7"}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_considered": true}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_considered": 7.0}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_considered": 1000000001}',
+	]
+	for line in bad:
+		assert "records_considered" not in collector._ai_memory_telemetry_payload(line), line
+	assert _summary(bad)["retrieve_records_considered_sum"] == 0
+	# Valid lines sum; non-retrieve ops add nothing.
+	summed = _summary([
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_considered": 3}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_considered": 4}',
+		'AI_MEMORY_TELEMETRY: {"op": "record-run-event", "records_considered": 50}',
+	])
+	assert summed["retrieve_records_considered_sum"] == 7
+	assert summed["retrieve_miss_no_eligible"] == 0
+	# Cached rows: legacy rows default to 0, poisoned values become 0, valid values kept.
+	summary = _summary([mismatch, empty_store])
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	legacy = {
+		key: value
+		for key, value in summary.items()
+		if key not in ("retrieve_records_considered_sum", "retrieve_miss_no_eligible")
+	}
+	cleaned = collector._cached_ai_memory({"ai_memory": legacy})
+	assert cleaned["retrieve_records_considered_sum"] == 0
+	assert cleaned["retrieve_miss_no_eligible"] == 0
+	for poisoned_value in (-1, "5", True, collector.AI_MEMORY_SUMMARY_MAX_INT + 1):
+		poisoned = dict(summary, retrieve_records_considered_sum=poisoned_value, retrieve_miss_no_eligible=poisoned_value)
+		cleaned = collector._cached_ai_memory({"ai_memory": poisoned})
+		assert cleaned["retrieve_records_considered_sum"] == 0
+		assert cleaned["retrieve_miss_no_eligible"] == 0
+	kept = collector._cached_ai_memory({"ai_memory": dict(summary, retrieve_records_considered_sum=12)})
+	assert kept["retrieve_records_considered_sum"] == 12
+	assert kept["retrieve_miss_no_eligible"] == 1
 
 
 # Fail-open breakdown maps (workflow-optimization-2026-12-14 M1, Refs #11324).
