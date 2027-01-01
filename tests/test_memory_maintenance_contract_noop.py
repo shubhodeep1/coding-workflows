@@ -708,11 +708,13 @@ _TEST_RUN_URL = f"{_TEST_SERVER_URL}/{_TEST_REPOSITORY}/actions/runs/{_TEST_RUN_
 
 _STUB_AI_MEMORY = """import json, os, sys
 with open(os.environ["STUB_COMPACT_LOG"], "w", encoding="utf-8") as handle:
-	json.dump({"argv": sys.argv[1:], "cwd": os.getcwd()}, handle)
+	json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "tg_secret": "TG_BOT_SECRET" in os.environ}, handle)
 sys.exit(int(os.environ.get("STUB_COMPACT_RC", "0")))
 """
 
-_STUB_TG_OK = """tg_send_msg()
+# Mimics tg_helpers.sh's cwd-relative gh_helpers.sh fallback.
+_STUB_TG_OK = """[ -f scripts/gh_helpers.sh ] && source scripts/gh_helpers.sh
+tg_send_msg()
 {
 	printf '%s|%s\\n' "$1" "$2" >> "${STUB_TG_LOG}"
 	return 0
@@ -807,6 +809,7 @@ def _run_compaction_step(
 			"STUB_COMPACT_LOG": str(compact_log),
 			"STUB_COMPACT_RC": str(compact_rc),
 			"STUB_TG_LOG": str(tg_log),
+			"TG_BOT_SECRET": "dummy-tg-secret",
 		}
 	)
 	result = subprocess.run(
@@ -846,6 +849,7 @@ def test_compaction_runs_trusted_ai_memory_from_support_checkout(tmp_path: Path)
 	call = json.loads(compact_log.read_text(encoding="utf-8"))
 	assert call["argv"] == ["compact", "--month", _expected_archive_month(), "--prune", "true"]
 	assert Path(call["cwd"]).resolve() == workspace.resolve()
+	assert call["tg_secret"] is False
 	assert _tg_lines(tg_log) == []
 	assert "::error::" not in result.stdout + result.stderr
 	assert "codex_contract_noop" in result.stdout
@@ -900,6 +904,8 @@ def test_compaction_failure_alert_does_not_change_result(
 	tmp_path: Path, tg_stub: str, compact_rc: int, expected_rc: int
 ) -> None:
 	workspace, head = _build_compaction_workspace(tmp_path, tg_stub=tg_stub)
+	(workspace / "scripts").mkdir()
+	(workspace / "scripts" / "gh_helpers.sh").write_text("echo CALLER_GH_HELPERS_SOURCED\n", encoding="utf-8")
 
 	result, compact_log, tg_log = _run_compaction_step(
 		tmp_path, workspace, outcome="success", src_ref=head, compact_rc=compact_rc
@@ -907,6 +913,7 @@ def test_compaction_failure_alert_does_not_change_result(
 
 	assert result.returncode == expected_rc, result.stdout + result.stderr
 	assert compact_log.exists()
+	assert "CALLER_GH_HELPERS_SOURCED" not in result.stdout + result.stderr
 	alerts = _tg_lines(tg_log)
 	if compact_rc == 0:
 		assert alerts == []
