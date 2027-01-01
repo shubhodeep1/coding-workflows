@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-22-2.md\",\"issues\":[{\"id\":\"o1-follower-cycle-ambiguous-issues\",\"title\":\"Promote follower: name the matching tracking issues on the cycle_ambiguous skip line\",\"priority\":1},{\"id\":\"m1-memory-retrieve-considered\",\"title\":\"Collector: keep records_considered and no_eligible_records in the run-row ai_memory summary\",\"priority\":2},{\"id\":\"final-report-and-delete-source\",\"title\":\"Record verdicts for workflow-optimization-2026-12-22-2.md and delete the source doc\",\"priority\":3}],\"dependency_edges\":[{\"from\":\"o1-follower-cycle-ambiguous-issues\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"m1-memory-retrieve-considered\",\"to\":\"final-report-and-delete-source\"}]}",
+  "fingerprint": "dfeff2099d195267808ad2728f74337799df41ad92c4ca50db0314ba4e5be984",
+  "lineage": {
+    "issue_number": 12786,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53091327324",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53091327324",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20270101050604_521cc4e933",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12786,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53091327324"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-22-2.md' into 3 issues (tracking #12786)",
+  "timestamps": {
+    "created_at": "2027-01-01T05:06:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
