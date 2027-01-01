@@ -169,6 +169,7 @@ INVALID_CASES = [
 	(json.dumps(_with_proposal(action="balance_adjust", preconditions={"status": "pending"})), "schema_invalid"),
 	(json.dumps(_with_proposal(action="balance_adjust", params={"user_id": 7, "direction": "credit", "amount_fun": 12.5})), "schema_invalid"),
 	(json.dumps(_with_proposal(action="balance_adjust", params={"user_id": 7, "direction": "credit", "amount_fun": "-1"})), "schema_invalid"),
+	(json.dumps(_with_proposal(action="balance_adjust", params={"user_id": 7, "direction": "credit", "amount_fun": "12.5\n"})), "schema_invalid"),
 	(json.dumps(_with_proposal(action="game_api_replay_level", params={"api_key_id": "K1", "game_id": "G1", "user_id": 7})), "schema_invalid"),
 	(json.dumps(_with_proposal(rationale="r" * 501)), "schema_invalid"),
 ]
