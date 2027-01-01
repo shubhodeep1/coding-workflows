@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_merge_train.sh:3100-3108, 4185-4198 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The record of a successful merge-on-hold enrolment (`tick_mh_green`, `tm_mh_green`, `tm_mh_merged`) lasts only for the current tick, so an enrolled holder that is still open calls `_mt_merge_lease_grant_merge` / `_mt_merge_on_grant` again on every later tick.\n  WHY: Each repeat re-runs the gate reads, `gh pr merge --auto --match-head-commit`, the GraphQL linked-issues read and the `ai:ready-to-merge` label POSTs on the shared rate budget, and can turn auto-merge back on after a maintainer switched it off by hand; the reviewers disagree on severity: opus and sonnet rate it NIT (idempotent, accepted by the issue, no wrong merge) and luna rates it MAJOR (breaks the \"second tick must not merge or dispatch again\" requirement), so the highest rating is used here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A second tick after a successful merge call must not merge or dispatch again.\"\n  expected_change_site: `scripts/review_merge_train.sh`, the merge-on-hold paths in `_mt_merge_lease_tick` and `_mt_merge_lease_tick_multi`; regression coverage in `tests/test_merge_lease_merge_on_grant.py`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Both paths track success only in tick-local variables (`tick_mh_green`, `tm_mh_green`, and `tm_mh_merged`), so a later tick can call `_mt_merge_lease_grant_merge` again for the same still-open green head. The added second-tick test at `tests/test_merge_lease_merge_on_grant.py:473-488` covers only a PR that is already closed. (anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 explicitly rejected this gap, citing the issue's \"auto-merge enrolment for the same head is idempotent, and a closed PR is released as holder_closed as today\".)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_merge_train.sh:`_mt_merge_lease_tick` lines 3100-3108 (`elif _mt_merge_lease_grant_merge \"${tick_holder_row}\" \"${tick_base}\"`) and `_mt_merge_lease_tick_multi` lines 4185-4198. Both reach `_mt_merge_on_grant` (lines 5364-5407). | severity=NIT | confidence=3\n  PROBLEM: Nothing carries over from one tick to the next that the merge on hold already succeeded for this head (`tick_mh_green`, `tm_mh_green`, `tm_mh_merged` last one call only), so an enrolled but still-open holder repeats the gate reads, the `gh pr merge --auto --match-head-commit` call, the GraphQL linked-issue read and the label POSTs on every tick until the TTL or the maximum hold ends the lease. It also turns auto-merge back on after a manual disable.\n  WHY: This causes no wrong merge (the writes are idempotent and issue item 5 accepts this), but it costs repeated REST/GraphQL calls on the shared rate budget. `test_second_tick_after_the_merge_releases_the_closed_holder` covers only a PR that has already closed.\n- HARDENING_SUGGESTION: scripts/review_merge_train.sh `_mt_merge_lease_tick` around lines 3100-3108 and `_mt_merge_lease_tick_multi` around lines 4185-4198. Skip the call when `<pr>:<head>` is already recorded as enrolled (a `MERGE_LEASE_REDISPATCHED`-style marker with a distinct prefix) and log `merge_on_hold_skipped reason=already_enrolled`. A marker miss stays fail-open. Estimated 8-10 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_merge_train.sh:the merge-on-hold call sites in `_mt_merge_lease_tick` (`elif _mt_merge_lease_grant_merge \"${tick_holder_row}\" \"${tick_base}\"`) and in the `_mt_merge_lease_tick_multi` kept-holder loop (`elif _mt_merge_lease_grant_merge \"${tm_mh_row}\" \"${tm_base}\"`). Both reach `_mt_merge_on_grant` at lines 5313-5409. | severity=NIT | confidence=3\n  PROBLEM: No marker records that auto-merge was already enabled for this head. An enrolled holder that stays open (because of branch protection, a required review or a merge queue) repeats the whole gate sequence, the merge call, the GraphQL read and the label POSTs (lines 5364-5407) on every tick until the PR closes or the lease expires. It also re-enables auto-merge after a manual disable.\n  WHY: The repeated API cost on the shared rate budget is real, but the outcome is correct (no double merge, no review dispatch) and the issue accepts that enrolment is idempotent. `test_second_tick_after_the_merge_releases_the_closed_holder` covers only a PR that has already closed.\n- HARDENING_SUGGESTION: scripts/review_merge_train.sh merge-on-hold call sites in `_mt_merge_lease_tick` and `_mt_merge_lease_tick_multi`. Skip the call when the same `pr:head` is already in a `MERGE_LEASE_REDISPATCHED`-style marker and log `merge_on_hold_skipped reason=already_enrolled`. Estimated 8-10 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_merge_train.sh:3100-3105 and 4185-4195 | severity=MAJOR | confidence=5\n  PROBLEM: A successful merge-on-hold enrolment is tracked only in variables local to the current tick. No per-head success marker stops a later tick from calling `_mt_merge_lease_grant_merge` again.\n  WHY: If `gh pr merge --auto` succeeds but the PR stays open, the next tick calls the helper again, which repeats the merge request and its gate reads and can re-enable auto-merge after someone disabled it. This violates the requirement that a second tick must not merge or dispatch again.\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"A second tick after a successful merge call must not merge or dispatch again.\"\n  Expected change site: `scripts/review_merge_train.sh`, the merge-on-hold paths in `_mt_merge_lease_tick` and `_mt_merge_lease_tick_multi`; regression coverage in `tests/test_merge_lease_merge_on_grant.py`.\n  Evidence of absence: Both paths track success only in tick-local variables (`tick_mh_green`, `tm_mh_green`, and `tm_mh_merged`), so a later tick can call `_mt_merge_lease_grant_merge` again for the same still-open green head. The added second-tick test at `tests/test_merge_lease_merge_on_grant.py:473-488` covers only a PR that is already closed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4895f0d6dc8e2ee284f4745b6f90398f4db9a4e32ff76b5f2894ac624ea24220",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12855,
+    "run_id": "53165886462",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53165886462",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101164752_94a52a729d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12855,
+    "run_id": "53165886462"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T16:47:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
