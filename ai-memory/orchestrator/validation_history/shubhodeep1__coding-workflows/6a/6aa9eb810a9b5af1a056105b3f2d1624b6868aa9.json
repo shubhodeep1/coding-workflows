@@ -71,6 +71,18 @@
       "run_id": 53047575080,
       "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53047575080",
       "source": "orchestrate_poll.mark_validation_complete"
+    },
+    {
+      "context": "validation passed; integration head moved",
+      "cycle": 1,
+      "outcome": "passed",
+      "raw_conclusion": "success",
+      "raw_status": "pass",
+      "recorded_at": "2026-12-31T22:30:55Z",
+      "run_attempt": 1,
+      "run_id": 53047575080,
+      "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53047575080",
+      "source": "orchestrate_poll.mark_validation_complete"
     }
   ],
   "integration_sha": "6aa9eb810a9b5af1a056105b3f2d1624b6868aa9",
