@@ -2,20 +2,6 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12772,
-      "head_branch": "ai/issue-12772",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53119126268",
-      "issue_status": "merged",
-      "local_id": "phase-1b-write-plan-rules",
-      "phase": "ai:merged",
-      "run_id": 53119126268,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T09:26:04Z",
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
       "github_issue": 12794,
       "head_branch": "ai/issue-12794",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53117535035",
@@ -36,18 +22,18 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12788,
-      "head_branch": "ai/issue-12788",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53119112670",
-      "issue_status": "merged",
-      "local_id": "m1-memory-retrieve-considered",
-      "phase": "ai:merged",
-      "run_id": 53119112670,
+      "github_issue": 12794,
+      "head_branch": "ai/issue-12794",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53120402169",
+      "issue_status": "done",
+      "local_id": "orphan-rb-12794",
+      "phase": "ai:done",
+      "run_id": 53120402169,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T09:25:56Z",
-      "tracking_issue": 12786,
+      "started_at": "2027-01-01T09:38:03Z",
+      "tracking_issue": 12770,
       "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI [pr:12821] [delta]"
     },
     {
       "github_issue": 12792,
@@ -68,27 +54,13 @@
       "tracking_issue": 12791,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12792,
-      "head_branch": "ai/issue-12792",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53116981019",
-      "issue_status": "done",
-      "local_id": "absent-ci-handoff",
-      "phase": "ai:done",
-      "run_id": 53116981019,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T09:05:44Z",
-      "tracking_issue": 12791,
-      "wave": 1,
-      "workflow": "CI [pr:12815] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T09:37:25Z",
+  "tick_at": "2027-01-01T09:50:58Z",
   "totals": {
     "deferred": 0,
-    "running": 5,
+    "running": 3,
     "tokens": {
       "input": 8,
       "output": 3792,
