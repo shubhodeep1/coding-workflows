@@ -1,0 +1,32 @@
+{
+  "discovered_at": "2027-01-01T06:07:21Z",
+  "issue_number": 12765,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 013 as out-of-scope; anchor=.github/workflows/review_autofix.yml:3443; cited_path=repository-level Copilot custom instructions (copilot-pull-request-reviewer check, run 53095723546); files_touched=.github/workflows/review_autofix.yml, README.md, agents.d/12765-security-hold-durable-record.md, changelog.d/12765-security-hold-durable-record.md, scripts/orchestrate_poll_process.sh, scripts/pr_checks_lib.sh, scripts/review_apply_fixes.sh, scripts/review_autofix_step_deterministic_skip_merge.sh, scripts/review_autofix_step_post_editor_summary.sh, scripts/review_enable_auto_merge.sh, scripts/review_issue_ledger.sh, scripts/review_rb_judge.sh, scripts/review_security_hold_sweep.py, tests/test_orchestrate_plan_drift.py, tests/test_pr_merge_state_guard.py, tests/test_review_issue_ledger.py, tests/test_review_rb_judge_security_pass.py, tests/test_review_security_hold_sweep.py, tests/test_review_unreachable_followup.py.",
+  "phase": "review_autofix",
+  "pr_number": 12793,
+  "record_id": "lesson_20270101060721_c9bd89b9f0",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "repository-level Copilot custom instructions (copilot-pull-request-reviewer check, run 53095723546)",
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/12765-security-hold-durable-record.md",
+    "changelog.d/12765-security-hold-durable-record.md",
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/pr_checks_lib.sh",
+    "scripts/review_apply_fixes.sh",
+    "scripts/review_autofix_step_deterministic_skip_merge.sh",
+    "scripts/review_autofix_step_post_editor_summary.sh",
+    "scripts/review_enable_auto_merge.sh",
+    "scripts/review_issue_ledger.sh",
+    "scripts/review_rb_judge.sh",
+    "scripts/review_security_hold_sweep.py",
+    "tests/test_orchestrate_plan_drift.py",
+    "tests/test_pr_merge_state_guard.py",
+    "tests/test_review_issue_ledger.py",
+    "tests/test_review_rb_judge_security_pass.py",
+    "tests/test_review_security_hold_sweep.py",
+    "tests/test_review_unreachable_followup.py"
+  ]
+}
