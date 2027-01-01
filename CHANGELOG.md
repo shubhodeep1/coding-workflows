@@ -9755,6 +9755,16 @@ On a base branch without required checks, such as an `orchestrator/project-*` br
 
 What this means for operators: pull requests in repositories or projects without required checks merge again after a passed review, whether or not Copilot could review them. Branch protection is not changed: a base that requires the Copilot check still waits for it.
 
+- **CS triage repair proposals now match what the consumer accepts, and `schema_invalid` says which field failed.**
+
+The consumer of `cs_investigate.yml` dropped every verdict with a repair proposal, because the prompt and the cs_verdict v1 schema described `preconditions` as a list of strings while the consumer requires an object with exact keys per action. The prompt and schema now use the consumer's table: `balance_adjust`, `wof_replay_outcome`, `game_api_replay_level` and `withdrawal_approve`, each with exact `params` and `preconditions` keys (enforced in the schema with `oneOf`, which the stdlib validator in `scripts/cs_verdict.py` now supports), `amount_fun` as a decimal string, and `rationale` at most 500 characters. `withdrawal_reject` is gone; when no action fits, the model escalates as `money_or_security` with no proposal. `root_function` is a code name or `null`.
+
+When a verdict fails the schema, `scripts/cs_verdict.py validate` now logs `CS_VERDICT_SCHEMA_ERRORS count=... shown=... errors=<path:rule>,...` on stderr: schema paths and rule names only (at most 10, each at most 120 characters), never values or model text.
+
+Refs #12683
+
+- **The CS investigator now reads repository files over 2 MiB.** Its read-only copy of the target repository left out every file over 2 MiB, so in a consumer it never saw a 4 MB server file and told CS staff that code "is not in the checked-out tree". `scripts/cs_investigate.sh` now exports those files as read-only chunks with `codex_isolated_workspace.py export-oversized` (scope mode `all`, the security audit's caps: `CS_OVERSIZED_FILE_MAX_BYTES`, default 16 MiB per file, and `CS_OVERSIZED_TOTAL_MAX_BYTES`, default 64 MiB in total) and passes the chunk folder to the agent through the include path. The prompt gets a trusted section that lists each exported file with its chunks, says to cite the original repository path and line, and lists files still left out (binary or over a cap) as "not available to you", not missing. The credential and hidden-path filters still apply. A failed export no longer affects the verdict: the run goes on without chunks and the prompt says those files are not available. One `CS_OVERSIZED_EXPORT` line per run logs the counts. Targets with no file over 2 MiB get the same prompt as before. Refs #12814.
+
 ### For contributors
 
 A size finding with no open issue now reads the closed `ai:ci-budget` listing, the same single read job-duration findings use. When the commit time cannot be read, nothing changes: no listing is read and the issue is opened.
