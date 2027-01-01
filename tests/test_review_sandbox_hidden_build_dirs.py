@@ -167,3 +167,45 @@ def test_hidden_build_output_dirs_reports_committed_action_bundles(tmp_path):
 		".cache/dist/y.js",
 	}
 	assert workspace_module.hidden_build_output_dirs(tracked) == {".github/actions/setup/dist": 2}
+
+
+def test_hidden_note_names_files_left_out_for_a_secret_like_name(tmp_path):
+	"""Incident (coding-workflows #12741): the project judge could not see the
+	merged tests/test_workflow_checkout_credentials.py and re-filed it."""
+	host = _repo(tmp_path)
+	_write(host / "tests" / "test_workflow_checkout_credentials.py", "MARKER_CONTENT = 1\n")
+	_write(host / ".github" / "workflows" / "propagate-consumer-secrets.yml")
+	_write(host / ".vault" / "secret.txt")
+	_write(host / "certs" / "secret.pem")
+	_write(host / "docs" / "secret `x`.md")
+	_write(host / "docs" / "secret-gone.md")
+	_git(host, "add", "-A", "-f")
+	_git(host, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "named")
+	(host / "docs" / "secret-gone.md").unlink()
+	_write(host / "untracked-secret.txt")
+	workspace, manifest, stderr = _snapshot(tmp_path, host)
+	# Still hidden: only the path is reported, never the content.
+	assert not (workspace / "tests" / "test_workflow_checkout_credentials.py").exists()
+	assert "REVIEW_ISOLATION_SNAPSHOT hidden_named_files=2" in stderr
+	assert "test_workflow_checkout_credentials" not in stderr
+	note = _note(manifest)
+	assert "- `cloudflare/worker/dist/` (3 committed files)" in note
+	assert "- `tests/test_workflow_checkout_credentials.py`" in note
+	assert "- `.github/workflows/propagate-consumer-secrets.yml`" in note
+	assert "Do not report them as missing" in note
+	for unlisted in ("MARKER_CONTENT", ".vault", "secret.pem", "`x`", "secret-gone", "untracked-secret"):
+		assert unlisted not in note
+
+
+def test_hidden_named_files_note_ignores_unsafe_sidecar_entries_and_caps_the_list(tmp_path):
+	manifest = tmp_path / "baseline.json"
+	sidecar = manifest.with_name(manifest.name + ".hidden_named_files.json")
+	names = [f"src/secret_{i:02d}.py" for i in range(45)]
+	sidecar.write_text(json.dumps([*names, "src/secret evil.py", "../secret.py", "/etc/secret", "src/plain.py", "config/secret.pem.j2", 7]), encoding="utf-8")
+	note = _note(manifest)
+	assert note.count("- `src/secret_") == 40
+	assert "...and 5 more" in note
+	assert "evil" not in note and ".." not in note.replace("...", "") and "/etc" not in note and "plain" not in note
+	assert "secret.pem.j2" not in note
+	sidecar.write_text(json.dumps({"src/secret.py": 1}), encoding="utf-8")
+	assert _note(manifest) == ""
