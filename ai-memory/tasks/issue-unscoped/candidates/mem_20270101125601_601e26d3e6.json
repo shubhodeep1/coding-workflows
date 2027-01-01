@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_cancelled_rerun.py:4260-4262 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: A success that finished in the same second the cancelled run was created compares equal (`other_finished < own_created` is false) and is treated as overlapping, so `_ci_backstop_rerun_blocker` returns `passed_run_on_head` and skips the needed re-run.\n  WHY: The skipped run can age out of the completed-arm lookback window, leaving ci/final unposted with `reason=spent`. Severity disagreement: luna said MAJOR, glm said NIT (it called the tie-break deliberate and tested), and opus raised it only as a hardening suggestion (`<` to `<=`, risk score 1). The highest severity is used. Luna blamed `_iso_epoch` truncation at 4088-4097, but glm, opus and sonnet said GitHub timestamps are already second-precision, so the ambiguity comes from the data.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_cancelled_rerun.py:4261 (`_ci_backstop_passed_run_of_pr`) | hardening suggestion, no severity stated\n  PROBLEM: A success that finished in the same second the cancelled run was created is treated as overlapping, which is the ambiguous boundary.\n  WHY: A skipped re-run costs more than an extra re-run. The suggested fix is to change `<` to `<=` and flip the expected value of the \"Finished in the same second\" test case at tests/test_ci_cancelled_rerun.py:2719-2720 to \"\". HARDENING_RISK_SCORE: 1.\n- All other checklist sections: NONE. The reviewer did not confirm luna's pass-1 `_iso_epoch` truncation finding as a defect.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_cancelled_rerun.py:4088-4097, 4260-4262 | severity=MAJOR | confidence=4\n  PROBLEM: Both timestamps are truncated to whole seconds before comparison, so a success that finished earlier in the same second the cancelled run was created compares equal and is treated as overlapping.\n  WHY: `_ci_backstop_rerun_blocker` returns `passed_run_on_head` and skips the needed re-run, and the cancelled run is no longer retried once it ages past the completed-arm lookback window at 4367-4368. The test at tests/test_ci_cancelled_rerun.py:2712-2713 exercises equal-second timestamps but does not cover the earlier-success ordering.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_cancelled_rerun.py:4260-4262 (with `_iso_epoch` at 4088-4097) | severity=NIT | confidence=3\n  PROBLEM: The pass-arm tie-break treats a success whose `updated_at` equals the cancelled run's `created_at` as overlapping, so it returns `passed_run_on_head` and blocks the re-run. The reviewer corrected luna's mechanism: GitHub timestamps are already second-precision, so truncation is not the cause, and the tie is documented (docstring at 4242-4246) and tested at tests/test_ci_cancelled_rerun.py:2712-2713.\n  WHY: The residual concern is the tie-break direction. Blocking in the #12275 forced-dispatch case skips a needed re-run that then ages out of the window (`_ci_backstop_recent_seconds`, 4159-4166, applied at 4368), leaving ci/final unposted with `reason=spent`.\n- Reviewer notes, no defects: the #12275 exemption and the PR #12815 case are verified. The live arm's wedged-queued filter is wired through the guard label at scripts/ci_cancelled_rerun.py:4229 and PY_GUARD_SITES at tests/test_zombie_queued_guard_contract.py:56. The new reason tokens flow through the unchanged log contract. There are no new API calls. The `copilot-pull-request-reviewer` failure (HTTP 422 `custom_instructions_too_large`) is an external limit.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7b49d346e48bcd6c3c0ec99f71a5b3f234882107f922b7413e368f093f914805",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12834,
+    "run_id": "53139350403",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53139350403",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101125601_601e26d3e6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12834,
+    "run_id": "53139350403"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T12:56:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
