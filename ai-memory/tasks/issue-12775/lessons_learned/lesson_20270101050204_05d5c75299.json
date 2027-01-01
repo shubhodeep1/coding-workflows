@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2027-01-01T05:02:04Z",
+  "issue_number": 12775,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=.claude/commands/implement-plan-ai.md:9; cited_path=copilot-pull-request-reviewer (external CI check run 53089752966; no repository file); files_touched=.claude/commands/implement-plan-ai.md, .claude/commands/implement-plan-claude.md, changelog.d/12775-implement-plan-activation-gates-check.md, tests/test_audit_plans_command.py, workflow-templates/.claude/commands/implement-plan-ai.md, workflow-templates/.claude/commands/implement-plan-claude.md.",
+  "phase": "review_autofix",
+  "pr_number": 12781,
+  "record_id": "lesson_20270101050204_05d5c75299",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer (external CI check run 53089752966; no repository file)",
+    ".claude/commands/implement-plan-ai.md",
+    ".claude/commands/implement-plan-claude.md",
+    "changelog.d/12775-implement-plan-activation-gates-check.md",
+    "tests/test_audit_plans_command.py",
+    "workflow-templates/.claude/commands/implement-plan-ai.md",
+    "workflow-templates/.claude/commands/implement-plan-claude.md"
+  ]
+}
