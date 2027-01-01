@@ -1165,6 +1165,8 @@ class Scaler:
 				idle[pool] += 1
 			else:
 				self.idle_since.pop(name, None)
+				# Busy (or not online): like a 422, restart the refused-delete count.
+				self.destroy_held_failures.pop(name, None)
 		# Droplets this process created that the tag listing does not show yet
 		# (DigitalOcean's list can lag a create): booting supply, and their JIT
 		# runners are not orphans.

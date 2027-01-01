@@ -2299,6 +2299,18 @@ def test_a_busy_answer_restarts_the_refused_runner_delete_count() -> None:
 	assert "destroy_held" not in h.alerter.keys()
 
 
+def test_a_runner_seen_busy_restarts_the_refused_runner_delete_count() -> None:
+	h, name = _stale_spare()
+	h.github.fail["delete_runner"] = ApiError(503, "unavailable")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.scaler.destroy_held_failures == {name: 2}
+	h.github.runners[REPO][name]["busy"] = True
+	h.scaler.reconcile()
+	assert h.scaler.destroy_held_failures == {}
+	assert "destroy_held" not in h.alerter.keys()
+
+
 def test_the_runner_is_deleted_before_its_idle_droplet_and_a_failed_droplet_delete_is_retried(monkeypatch) -> None:
 	h, name = _stale_spare()
 	delete, seen = h.do.delete_droplet, []
