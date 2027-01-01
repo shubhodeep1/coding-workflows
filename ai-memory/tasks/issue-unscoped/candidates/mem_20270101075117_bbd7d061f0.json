@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12799-audit-fix-report-age.md:1 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The PR adds the `op=file_issue ... outcome=expired` value (`scripts/issue_pr_audit_act.py:859`) and a trailing `expired=<n>` key on the `op=file_issues` summary (line 862, driven by `OUTCOMES`), but the fragment has only one block, under `<!-- agents: section=\"Workflow architecture\" -->`, and adds no \"gains (#12799)\" entry to the `## Stable log prefixes (contractual)` registry (agents.md:7614, precedent agents.md:7896 from #12595).\n  WHY: Nothing fails at runtime, but the contractual log-prefix registry no longer matches the log shape that ships, so parsers and workflow-log-analysis consumers that read that section miss `outcome=expired` and `expired=`; both reviewers rated it NIT (mapped to low here); anthropic_claude-sonnet-5_5 chose not to re-raise it because the fragment already documents the change under Workflow architecture.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"read a new `ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS` ... Default 7 ... 0 turns the check off\"; \"give a plan ... a new outcome, `expired`. Add `expired` to `OUTCOMES` and `COMPLETE_OUTCOMES`\"; \"Update the module docstring\"; tests for 13-day expiry, 3-day filing, limit-0 override, invalid-value fallback.\n  expected_change_site: scripts/issue_pr_audit_act.py, tests/test_issue_pr_audit_act.py, .github/workflows/workflow-log-analysis.yml\n  confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: the reviewer found nothing missing; it lists every deliverable as present: env read at scripts/issue_pr_audit_act.py:898 with MAX_REPORT_AGE_DAYS_DEFAULT=7 / HIGH=365 (:158-163), outcome branches at :828-829 with `expired` in OUTCOMES/COMPLETE_OUTCOMES (:182-183), docstring updated (:115-128), workflow env line added (.github/workflows/workflow-log-analysis.yml:716), README variable row (README.md:314), changelog.d and agents.d fragments present, and all four requested tests implemented (tests/test_issue_pr_audit_act.py:1084-1178) (reviewer severity NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12799-audit-fix-report-age.md:line 1 holds the only marker, `<!-- agents: section=\"Workflow architecture\" -->`; contract lines agents.md:7614 and agents.md:7896 | severity=NIT | confidence=4\n  PROBLEM: The PR adds the `op=file_issue ... outcome=expired` value (`scripts/issue_pr_audit_act.py:859` emits it) and a trailing `expired=<n>` key on the `op=file_issues` summary (line 862, driven by `OUTCOMES`), but does not add the matching \"gains (#12799)\" entry to the contractual log-prefix registry. #12595 set the precedent when it added `delivered`.\n  WHY: The PR does not break at runtime, but parsers that rely on the contractual registry will treat `outcome=expired` and `expired=` as undocumented. Suggested fix: add a second block under `<!-- agents: section=\"Stable log prefixes (contractual)\" -->` saying \"- `ISSUE_PR_AUDIT_ACT` gains (#12799) the `op=file_issue` outcome `expired` and the `expired=<n>` key appended at the end of `op=file_issues`.\" The reviewer notes that a previous round recorded this as non-blocking.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Every deliverable in issue #12799 is in the diff: the env var with a default in the helper (line 898), `expired` in `OUTCOMES`/`COMPLETE_OUTCOMES` (lines 182-184), the expiry check before the capped and create branches (line 828), the docstring, all four tests, and the workflow env wiring with its contract test (`tests/test_workflow_issue_pr_audit_wiring.py`).\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12799-audit-fix-report-age.md:line 1 (single block targeting only `## Workflow architecture`); contract registry at agents.md:7614 and precedent line agents.md:7896 | severity=NIT | confidence=4\n  PROBLEM: The PR extends the contractual `ISSUE_PR_AUDIT_ACT` log-line shape with the new `op=file_issue` outcome `expired` (scripts/issue_pr_audit_act.py:127 docstring, real log call at :859) and a trailing `expired=` key on the `op=file_issues` summary (:862, `OUTCOMES` at :182), but adds no corresponding registry line to `## Stable log prefixes (contractual)` in agents.md, despite the #12595 \"gains\" precedent at agents.md:7896.\n  WHY: No runtime failure; the contractual log-prefix registry goes stale, and log parsers and workflow-log-analysis consumers keyed off that section miss the `expired` outcome and `expired=` key. The reviewer says the fragment documents the change only under `## Workflow architecture`, which is why it disagrees with anthropic_claude-sonnet-5_5's pass-1 view.\n- TASK_GAP\n  Requirement: \"read a new `ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS` ... Default 7 ... 0 turns the check off\"; \"give a plan ... a new outcome, `expired`. Add `expired` to `OUTCOMES` and `COMPLETE_OUTCOMES`\"; \"Update the module docstring\"; tests for 13-day expiry, 3-day filing, limit-0 override, invalid-value fallback.\n  Expected change site: scripts/issue_pr_audit_act.py, tests/test_issue_pr_audit_act.py, .github/workflows/workflow-log-analysis.yml\n  Evidence of absence: none \u2014 all deliverables are present: env read at scripts/issue_pr_audit_act.py:898 with MAX_REPORT_AGE_DAYS_DEFAULT=7 / HIGH=365 (:158-163), outcome branches at :828-829 with `expired` in OUTCOMES/COMPLETE_OUTCOMES (:182-183), docstring updated (:115-128), workflow env line added (.github/workflows/workflow-log-analysis.yml:716), README variable row (README.md:314), changelog.d and agents.d fragments present, and all four requested tests implemented (tests/test_issue_pr_audit_act.py:1084-1178) matching the issue's acceptance table.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: scripts/issue_pr_audit_act.py _report_age_cutoff (:592-608): none, since the helper already fails closed; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7e77b6525ca5b21c216842f7f995e55cd2fa9e817bbaf44782df667c5447168d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12813,
+    "run_id": "53107948080",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53107948080",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101075117_bbd7d061f0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12813,
+    "run_id": "53107948080"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T07:51:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
