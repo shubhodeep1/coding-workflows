@@ -1568,6 +1568,10 @@ def test_implement_head_check_proceeds_on_unchanged_closed_fork_unreadable_or_fa
 	(None, {NEW_HEAD_RUNS_ROUTE: mod.GhApiError("rc=1")}, "proceed", "new_head_check_unreadable"),
 	(None, {}, "proceed", "new_head_check_unreadable"),
 	(None, {NEW_HEAD_RUNS_ROUTE: _new_head_runs(("queued", None))}, "skip", "head_advanced"),
+	# A listing cut short of total_count can hide a failed run on page 2.
+	(None, {NEW_HEAD_RUNS_ROUTE: {**_new_head_runs(("completed", "success")), "total_count": 101}}, "proceed", "new_head_check_unreadable"),
+	# A missing or unknown status is malformed, not pending.
+	(None, {NEW_HEAD_RUNS_ROUTE: _new_head_runs((None, None))}, "proceed", "new_head_check_unreadable"),
 	(_issue(body=_body(check_run_id=FAILED_JOB_ID)), {NEW_HEAD_CHECKS_ROUTE: {"total_count": 1, "check_runs": [
 		{"head_sha": MOVED_HEAD_SHA, "status": "completed", "conclusion": "success"}]}}, "skip", "head_advanced"),
 	(_issue(body=_body(check_run_id=FAILED_JOB_ID)), {NEW_HEAD_CHECKS_ROUTE: {"total_count": 1, "check_runs": [

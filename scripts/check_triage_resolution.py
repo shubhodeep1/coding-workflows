@@ -1438,6 +1438,10 @@ def _new_head_check_state(repo: str, triage: dict[str, Any], new_head: str) -> s
 			# Workflow-run triage: the check name is the workflow name.
 			payload = _gh_api([f"repos/{repo}/actions/runs?head_sha={new_head}&per_page=100"])
 			listed = payload.get("workflow_runs") if isinstance(payload, dict) else None
+			total = payload.get("total_count") if isinstance(payload, dict) else None
+			# A listing cut short (over 100 runs) can hide a failed run: proceed.
+			if isinstance(listed, list) and (not isinstance(total, int) or total > len(listed)):
+				return "unreadable"
 			runs = [run for run in listed if isinstance(run, dict) and run.get("name") == check_name] if isinstance(listed, list) else None
 	except GhApiError:
 		return "unreadable"
@@ -1450,6 +1454,10 @@ def _new_head_check_state(repo: str, triage: dict[str, Any], new_head: str) -> s
 		if not isinstance(run, dict) or run.get("head_sha") != new_head:
 			return "unreadable"
 		if run.get("status") != "completed":
+			# Only a known in-flight status counts as pending; a missing or
+			# unknown status is a malformed read and proceeds.
+			if run.get("status") not in ("queued", "in_progress", "waiting", "requested", "pending"):
+				return "unreadable"
 			pending = True
 			continue
 		if run.get("conclusion") != "success":
