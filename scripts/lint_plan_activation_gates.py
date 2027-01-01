@@ -205,13 +205,15 @@ def _lint_gates_section(
 			)
 			break
 	if not rows:
-		return [
+		# Keep the second-table finding collected above, if any.
+		findings.append(
 			Finding(
 				plan_path,
 				heading_line,
 				f"`## Activation Gates (human)` table has no rows. {FIX_HINT}",
 			)
-		]
+		)
+		return findings
 
 	header_cells = tuple(_split_table_cells(header_text))
 	if header_cells != EXPECTED_HEADER:

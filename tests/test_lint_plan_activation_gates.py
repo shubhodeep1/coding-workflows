@@ -186,6 +186,17 @@ def test_second_table_in_section_errors() -> None:
 	assert len(errors) == 1 and ",line=9::" in errors[0] and "exactly one table" in errors[0], output
 
 
+def test_empty_table_followed_by_second_table_reports_both() -> None:
+	exit_code, output, _plan_path = _lint_text(
+		"# Plan\n\n## Activation Gates (human)\n\n" + HEADER + "\n" + HEADER + VALID_ROW + "\n## Risks\n"
+	)
+	assert exit_code == 1, output
+	errors = _error_lines(output)
+	assert len(errors) == 2, output
+	assert any("no rows" in line for line in errors), output
+	assert any(",line=8::" in line and "exactly one table" in line for line in errors), output
+
+
 def test_short_header_with_matching_delimiter_reports_header() -> None:
 	short_header = "| Action | Kind | Name |\n|---|---|---|\n"
 	exit_code, output, _plan_path = _lint_text(
