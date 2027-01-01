@@ -110,7 +110,15 @@ def test_caller_checkout_is_full_depth_in_the_default_path() -> None:
 	assert with_.get("persist-credentials") is False, with_
 	assert "path" not in with_ and "repository" not in with_, with_
 	names = [step.get("name") for step in _steps()]
-	assert names.index("Ensure workflow support source checkout") < names.index("Checkout caller repository") < names.index("Lint plan activation gates")
+	# The root checkout runs first: run later, it would clean the workspace and
+	# delete the .codex-workflow-src support clone before the lint step.
+	assert (
+		names.index("Checkout caller repository")
+		< names.index("Checkout workflow support source")
+		< names.index("Checkout workflow support source fallback")
+		< names.index("Ensure workflow support source checkout")
+		< names.index("Lint plan activation gates")
+	), names
 
 
 def test_lint_step_passes_the_base_ref_through_env_only() -> None:

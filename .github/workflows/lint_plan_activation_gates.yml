@@ -51,6 +51,16 @@ jobs:
             echo "SCRIPT_REF=${support_ref_pin}" >> "$GITHUB_ENV"
           fi
 
+      # Full history so origin/<base ref> and the merge base exist for the
+      # lint's three-dot diff. Default path: never .codex-workflow-src. It runs
+      # first: a root checkout cleans the workspace and would delete an
+      # earlier .codex-workflow-src clone.
+      - name: Checkout caller repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Checkout workflow support source
         id: checkout_support_source
         continue-on-error: true
@@ -91,14 +101,6 @@ jobs:
             echo "::error::PLAN_ACTIVATION_GATES_LINT outcome=support_missing ref=${SCRIPT_REF}: .codex-workflow-src/scripts/lint_plan_activation_gates.py is not in the support source"
             exit 1
           fi
-
-      # Full history so origin/<base ref> and the merge base exist for the
-      # lint's three-dot diff. Default path: never .codex-workflow-src.
-      - name: Checkout caller repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@v7
