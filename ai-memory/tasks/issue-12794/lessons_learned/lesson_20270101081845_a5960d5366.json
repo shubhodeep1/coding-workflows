@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2027-01-01T08:18:45Z",
+  "issue_number": 12794,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.claude/commands/implement-plan-claude.md:9-10; cited_path=.claude/commands/implement-plan-ai.md, .claude/commands/implement-plan-claude.md; files_touched=changelog.d/12794-implement-plan-activation-gates-lint-signal.md, tests/test_audit_plans_command.py, workflow-templates/.claude/commands/implement-plan-ai.md, workflow-templates/.claude/commands/implement-plan-claude.md.",
+  "phase": "review_autofix",
+  "pr_number": 12821,
+  "record_id": "lesson_20270101081845_a5960d5366",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".claude/commands/implement-plan-ai.md, .claude/commands/implement-plan-claude.md",
+    ".claude/commands/implement-plan-claude.md",
+    "changelog.d/12794-implement-plan-activation-gates-lint-signal.md",
+    "tests/test_audit_plans_command.py",
+    "workflow-templates/.claude/commands/implement-plan-ai.md",
+    "workflow-templates/.claude/commands/implement-plan-claude.md"
+  ]
+}
