@@ -761,6 +761,11 @@ plan_evidence_broker_round
 # paths, written by the probe to PLAN_SCOPE_IN_SCOPE_PATHS_FILE, and a reply
 # that is a clear plan replaces the blocked output. Both re-runs share the
 # plan_scope_paths_retry_ran sentinel, so a planning run makes at most one.
+# Issue #12829: reason=advisory_list_only (no files_touched list, only the
+# advisory "Expected files" section) behind the same BLOCKED: scope-hint gate
+# starts one re-plan instead (plan_scope_advisory_retry) that tells the planner
+# no file list is enforced; a clear-plan reply replaces the blocked output. It
+# shares the sentinel too, so a planning run still makes at most one re-run.
 plan_scope_paths_retry_ran=false
 plan_scope_paths_rerun_once()
 {
@@ -786,6 +791,29 @@ plan_scope_paths_rerun_once()
     bash "${CODEX_ISOLATED_EXEC}" run --mode read-only -- --ask-for-approval never -c model_verbosity=low -c include_apply_patch_tool=true exec --skip-git-repo-check --model "${rerun_model}" --sandbox danger-full-access < "${prompt_file}" > "${out_file}" 2> >(tee -a "${RUNTIME_DIR}/codex_log.txt" >&2) || rerun_rc=$?
   fi
   return "${rerun_rc}"
+}
+# plan_scope_reply_is_clear_plan <file> (issues #12481, #12829)
+# Returns 0 only when the reply, closed fences stripped, has a STATUS: CLEAR
+# line and nothing parse_plan (plan.yml) still treats as blocked or needing
+# clarification: no BLOCKED:, WAITING:, SCOPE_MISSING:, EVIDENCE_REQUEST: or
+# PLAN_SELF_CHECK: BLOCKER: line, no NEEDS_CLARIFICATION status and no Q-ID
+# block with Choices: or (RECOMMENDED). Shared by both scope re-plans.
+plan_scope_reply_is_clear_plan()
+{
+  perl -0777 -e '
+    $_ = do { local $/; <> } // "";
+    s{(^|\n)([ \t]*((?:```|~~~))[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=\n|$))}{$1}gms;
+    exit 1 if /^[ \t]*(?:(?:BLOCKED|WAITING|SCOPE_MISSING|EVIDENCE_REQUEST):|PLAN_SELF_CHECK:[ \t]*BLOCKER:)/mi;
+    exit 1 if /STATUS:.*NEEDS_CLARIFICATION/i;
+    my ($q_line, $n) = (undef, 0);
+    for my $l (split /\n/) {
+      $n++;
+      if ($l =~ /^\s*(?:>\s*)*(?:\*\*)?Q[0-9]+(?:\*\*)?:(?:\*\*)?\s+/i) { $q_line = $n; next; }
+      next unless defined $q_line && $n - $q_line <= 20;
+      exit 1 if $l =~ /^\s*(?:>\s*)*Choices:\s*$/i || $l =~ /\(RECOMMENDED\)/i;
+    }
+    exit(/^[ \t]*STATUS:[ \t]*CLEAR[ \t\r]*$/m ? 0 : 1);
+  ' "$1"
 }
 # plan_scope_in_scope_retry <paths_file> <issue_log> (issue #12481)
 # Re-runs the planner once with a trusted note that the listed paths are in the
@@ -846,20 +874,7 @@ plan_scope_in_scope_retry()
     echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=failed"
     return 0
   fi
-  if ! perl -0777 -e '
-    $_ = do { local $/; <> } // "";
-    s{(^|\n)([ \t]*((?:```|~~~))[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=\n|$))}{$1}gms;
-    exit 1 if /^[ \t]*(?:(?:BLOCKED|WAITING|SCOPE_MISSING|EVIDENCE_REQUEST):|PLAN_SELF_CHECK:[ \t]*BLOCKER:)/mi;
-    exit 1 if /STATUS:.*NEEDS_CLARIFICATION/i;
-    my ($q_line, $n) = (undef, 0);
-    for my $l (split /\n/) {
-      $n++;
-      if ($l =~ /^\s*(?:>\s*)*(?:\*\*)?Q[0-9]+(?:\*\*)?:(?:\*\*)?\s+/i) { $q_line = $n; next; }
-      next unless defined $q_line && $n - $q_line <= 20;
-      exit 1 if $l =~ /^\s*(?:>\s*)*Choices:\s*$/i || $l =~ /\(RECOMMENDED\)/i;
-    }
-    exit(/^[ \t]*STATUS:[ \t]*CLEAR[ \t\r]*$/m ? 0 : 1);
-  ' "${in_scope_output}"; then
+  if ! plan_scope_reply_is_clear_plan "${in_scope_output}"; then
     echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=still_blocked"
     return 0
   fi
@@ -868,6 +883,51 @@ plan_scope_in_scope_retry()
     return 0
   fi
   echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=planned"
+  return 0
+}
+# plan_scope_advisory_retry <issue_log> (issue #12829)
+# Re-runs the planner once with a fixed, trusted note: the issue has no
+# files_touched list and its "Expected files" section is advisory. Nothing from
+# the planner output or the issue body is quoted. The reply replaces the blocked
+# output only when plan_scope_reply_is_clear_plan accepts it; otherwise the
+# first output stays. Logs exactly one PLAN_SCOPE_BLOCK op=retry ...
+# reason=advisory_list_only line; writes nothing to GITHUB_ENV; always returns 0.
+plan_scope_advisory_retry()
+{
+  local issue_log="$1"
+  local advisory_prompt="${RUNTIME_DIR}/plan_scope_advisory_prompt.txt"
+  local advisory_output="${RUNTIME_DIR}/plan_output_advisory_retry.txt"
+  local advisory_before="${RUNTIME_DIR}/plan_output_before_advisory_retry.txt"
+  local advisory_rc=0
+  if ! {
+    cat "${CODEX_PROMPT_FILE}"
+    printf '\n=== ADVISORY EXPECTED FILES (one retry) ===\n'
+    printf '%s\n' "Your previous answer blocked planning because files the plan needs are outside files_touched."
+    printf '%s\n' "This issue has no files_touched list, so no file list is enforced. Its \"Expected files\" section is advisory: it comes from the decomposition and is not a limit."
+    printf '%s\n' "Include the tests and registries that pin what this change adds or changes, name each one under Files likely to change, and write the full plan as the planning task above asks."
+    printf '%s\n' "Keep blocking (BLOCKED: <short reason>) only when a missing file is a product file the issue text excludes, or a protected path (.github/, .claude/, scripts/, db/contracts/) the issue does not name."
+  } > "${advisory_prompt}"; then
+    echo "PLAN_SCOPE_BLOCK op=retry issue=${issue_log} outcome=rerun_failed reason=advisory_list_only"
+    return 0
+  fi
+  if command -v sanitize_codex_prompt_file >/dev/null 2>&1; then
+    sanitize_codex_prompt_file "${advisory_prompt}"
+  fi
+  rm -f -- "${advisory_output}"
+  plan_scope_paths_rerun_once "${advisory_prompt}" "${advisory_output}" || advisory_rc=$?
+  if [ "${advisory_rc}" -ne 0 ] || [ ! -f "${advisory_output}" ] || ! grep -q '[^[:space:]]' "${advisory_output}"; then
+    echo "PLAN_SCOPE_BLOCK op=retry issue=${issue_log} outcome=rerun_failed reason=advisory_list_only"
+    return 0
+  fi
+  if ! plan_scope_reply_is_clear_plan "${advisory_output}"; then
+    echo "PLAN_SCOPE_BLOCK op=retry issue=${issue_log} outcome=still_blocked reason=advisory_list_only"
+    return 0
+  fi
+  if ! cp -f -- "${CODEX_OUTPUT_FILE}" "${advisory_before}" || ! cp -f -- "${advisory_output}" "${CODEX_OUTPUT_FILE}"; then
+    echo "PLAN_SCOPE_BLOCK op=retry issue=${issue_log} outcome=rerun_failed reason=advisory_list_only"
+    return 0
+  fi
+  echo "PLAN_SCOPE_BLOCK op=retry issue=${issue_log} outcome=planned reason=advisory_list_only"
   return 0
 }
 plan_scope_paths_retry_round()
@@ -917,12 +977,17 @@ plan_scope_paths_retry_round()
   # Issue #12481: re-plan only for a scope block, i.e. a closed-fence-stripped
   # BLOCKED: line whose reason carries the router's SCOPE_HINT_RE hint; a stray
   # SCOPE_MISSING: line next to another block (or a clear plan) never re-plans.
-  if [ "${probe_reason}" = "already_in_scope" ] && perl -0777 -e '
+  # Issue #12829: advisory_list_only passes the same gate.
+  if { [ "${probe_reason}" = "already_in_scope" ] || [ "${probe_reason}" = "advisory_list_only" ]; } && perl -0777 -e '
     $_ = do { local $/; <> } // "";
     s{(^|\n)([ \t]*((?:```|~~~))[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=\n|$))}{$1}gms;
     exit((/^[ \t]*BLOCKED:[ \t]*(.*\S)[ \t\r]*$/mi && $1 =~ /files[_ ]touched|outside|scope/i) ? 0 : 1);
   ' "${CODEX_OUTPUT_FILE}"; then
-    plan_scope_in_scope_retry "${in_scope_file}" "${issue_log}" || true
+    if [ "${probe_reason}" = "already_in_scope" ]; then
+      plan_scope_in_scope_retry "${in_scope_file}" "${issue_log}" || true
+    else
+      plan_scope_advisory_retry "${issue_log}" || true
+    fi
     rm -f -- "${in_scope_file}"
     return 0
   fi

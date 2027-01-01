@@ -575,3 +575,160 @@ def test_already_in_scope_retry_keeps_a_double_dot_inside_a_file_name(tmp_path: 
 	path_lines = [line for line in got["prompt_seen"].splitlines() if line.startswith("- ")]
 	assert path_lines == [f"- {path}"]
 	assert got["output"] == IN_SCOPE_PLAN and "outcome=planned" in got["stdout"]
+
+
+# Issue #12829: an issue with no files_touched list but with the advisory
+# "Expected files" section (rendered by scripts/orchestrate_lib.py) reports
+# advisory_list_only, and run_plan_codex.sh re-plans once.
+ORCHESTRATE_LIB = REPO_ROOT / "scripts" / "orchestrate_lib.py"
+
+
+def _render_expected_files(paths: list[str]) -> str:
+	proc = subprocess.run(
+		[sys.executable, "-B", str(ORCHESTRATE_LIB), "render-expected-files", "--paths-json-file", "-"],
+		input=json.dumps(paths), capture_output=True, text=True, check=True, timeout=60,
+		env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+	)
+	assert proc.stdout.strip(), proc.stderr
+	return proc.stdout
+
+
+ADVISORY_SECTION = _render_expected_files(["tests/test_games_registry.py", "tests/test_games_embed.py"])
+ADVISORY_HEADING = ADVISORY_SECTION.splitlines()[0]
+ADVISORY_BODY = "Add the page, practice, embed and badge flags.\n\n" + ADVISORY_SECTION
+ADVISORY_OP = "reason=advisory_list_only"
+ADVISORY_BLOCK = (
+	"BLOCKED: files the plan needs are outside files_touched (seven registry-driven tests fail)\n"
+	"PLAN_SELF_CHECK: BLOCKER: scope\nSTATUS: NOT_CLEAR\n"
+)
+
+
+def test_router_advisory_heading_matches_orchestrate_lib() -> None:
+	match = re.search(r'^ADVISORY_EXPECTED_FILES_HEADING = "(.*)"$', SCRIPT.read_text(encoding="utf-8"), re.M)
+	assert match, "router heading constant missing"
+	assert match.group(1) == ADVISORY_HEADING
+
+
+def test_advisory_expected_files_only_reports_advisory_list_only(tmp_path: Path) -> None:
+	for name, output in {"prose": PROSE_SCOPE_BLOCK, "evidence": ADVISORY_BLOCK, "named": _blocked("tests/test_a.py")}.items():
+		(tmp_path / name).mkdir()
+		result, outputs = _run(tmp_path / name, output, body=ADVISORY_BODY)
+		_assert_not_routed(result, outputs, "advisory_list_only")
+	# CRLF line endings still match the heading line.
+	(tmp_path / "crlf").mkdir()
+	result, outputs = _run(tmp_path / "crlf", PROSE_SCOPE_BLOCK, body=ADVISORY_BODY.replace("\n", "\r\n"))
+	_assert_not_routed(result, outputs, "advisory_list_only")
+	# Invalid or too many paths keep their earlier reasons.
+	(tmp_path / "bad").mkdir()
+	result, outputs = _run(tmp_path / "bad", _blocked("tests/*.py"), body=ADVISORY_BODY)
+	_assert_not_routed(result, outputs, "invalid_path")
+
+
+def test_advisory_heading_in_a_fence_or_reworded_keeps_no_scope_block(tmp_path: Path) -> None:
+	bodies = {
+		"closed_fence": "Intro.\n```\n" + ADVISORY_SECTION + "```\n",
+		"unclosed_fence": "Intro.\n```text\n" + ADVISORY_SECTION,
+		"indented": "Intro.\n  " + ADVISORY_SECTION,
+		"quoted": "Intro.\n> " + ADVISORY_SECTION,
+		"inline": "Intro: " + ADVISORY_SECTION,
+		"reworded": "Intro.\n**Expected files** (from the decomposition)\n- `tests/test_a.py`\n",
+		"none": "Fix the report.\n",
+	}
+	for name, body in bodies.items():
+		for kind, output in (("prose", PROSE_SCOPE_BLOCK), ("named", _blocked("tests/test_a.py"))):
+			case = tmp_path / f"{name}_{kind}"
+			case.mkdir()
+			result, outputs = _run(case, output, body=body)
+			_assert_not_routed(result, outputs, "no_scope_block")
+
+
+def test_files_touched_list_keeps_todays_reasons_with_an_advisory_section(tmp_path: Path) -> None:
+	body = BODY + "\n" + ADVISORY_SECTION
+	cases = tmp_path
+	(cases / "prose").mkdir()
+	result, outputs = _run(cases / "prose", PROSE_SCOPE_BLOCK, body=body)
+	_assert_not_routed(result, outputs, "scope_block_without_paths")
+	(cases / "routed").mkdir()
+	result, outputs = _run(cases / "routed", _blocked("tests/test_a.py"), body=body)
+	assert outputs["scope_routed"] == "true" and outputs["scope_reason"] == ""
+	(cases / "in_scope").mkdir()
+	result, outputs = _run(cases / "in_scope", _blocked("docs/guide/a.md"), body=body)
+	_assert_not_routed(result, outputs, "already_in_scope")
+	# A non-scope block with only the advisory section stays no_scope_lines.
+	(cases / "non_scope").mkdir()
+	result, outputs = _run(cases / "non_scope", "BLOCKED: a private credential is required\n", body=ADVISORY_BODY)
+	_assert_not_routed(result, outputs, "no_scope_lines")
+
+
+def _advisory_round(tmp_path: Path, first_output: str = ADVISORY_BLOCK, **kwargs) -> dict:
+	kwargs.setdefault("reply", IN_SCOPE_PLAN)
+	kwargs.setdefault("body", ADVISORY_BODY)
+	return _run_retry_round(tmp_path, first_output, **kwargs)
+
+
+def test_advisory_list_retry_uses_the_second_plan(tmp_path: Path) -> None:
+	for name, first in {"prose": ADVISORY_BLOCK, "named": _blocked("tests/test_a.py")}.items():
+		got = _advisory_round(tmp_path / name, first)
+		assert got["calls"] == ["engine"], name
+		assert got["output"] == IN_SCOPE_PLAN, name
+		assert (got["runtime"] / "plan_output_before_advisory_retry.txt").read_text(encoding="utf-8") == first, name
+		assert got["github_env"] == "", name
+		assert got["prompt"] == RETRY_PROMPT, name
+		seen = got["prompt_seen"]
+		assert seen.startswith(RETRY_PROMPT), name
+		tail = seen[len(RETRY_PROMPT):]
+		assert "=== ADVISORY EXPECTED FILES (one retry) ===" in tail, name
+		assert "protected path (.github/, .claude/, scripts/, db/contracts/)" in tail, name
+		assert "seven registry-driven" not in tail and "SCOPE_MISSING:" not in tail and "tests/test_a.py" not in tail, name
+		assert got["stdout"].count(ADVISORY_OP) == 1, name
+		assert f"PLAN_SCOPE_BLOCK op=retry issue={ISSUE} outcome=planned {ADVISORY_OP}" in got["stdout"], name
+		assert IN_SCOPE_OP not in got["stdout"], name
+		assert not list(got["runtime"].glob("plan-scope-*")), name
+
+
+def test_advisory_list_retry_keeps_the_first_output_when_blocked_again_or_failed(tmp_path: Path) -> None:
+	still_blocked = {
+		"blocked": "BLOCKED: files outside files_touched\nSTATUS: CLEAR\n",
+		"scope_line": "A plan.\nSCOPE_MISSING: tests/test_a.py\nSTATUS: CLEAR\n",
+		"not_clear": "Q1: which?\nSTATUS: NOT_CLEAR\n",
+		"fenced_clear": "A plan.\n```\nSTATUS: CLEAR\n```\n",
+		"self_check_blocker": "A plan.\nPLAN_SELF_CHECK: BLOCKER: scope\nSTATUS: CLEAR\n",
+		"q_choices": "A plan.\nQ1: which file?\nChoices:\n- A) one\nSTATUS: CLEAR\n",
+	}
+	for name, reply in still_blocked.items():
+		got = _advisory_round(tmp_path / name, reply=reply)
+		assert got["calls"] == ["engine"] and got["output"] == ADVISORY_BLOCK, name
+		assert f"PLAN_SCOPE_BLOCK op=retry issue={ISSUE} outcome=still_blocked {ADVISORY_OP}" in got["stdout"], name
+		assert not (got["runtime"] / "plan_output_before_advisory_retry.txt").exists(), name
+	failed = {
+		"rc": {"engine_fail": "3"},
+		"empty": {"reply": "  \n"},
+		"capacity": {"engine": "claude", "prelude": 'claude_run() { cat "$2" > /dev/null; echo engine >> "${STUB_LOG}"; return 80; }\n'},
+	}
+	for name, extra in failed.items():
+		got = _advisory_round(tmp_path / name, **extra)
+		assert got["calls"] == ["engine"] and got["output"] == ADVISORY_BLOCK, name
+		assert got["stdout"].count(ADVISORY_OP) == 1, name
+		assert f"PLAN_SCOPE_BLOCK op=retry issue={ISSUE} outcome=rerun_failed {ADVISORY_OP}" in got["stdout"], name
+		assert got["github_env"] == "", name
+	# Claude unavailable (rc 75) falls back to codex in the same re-plan.
+	got = _advisory_round(tmp_path / "fallback", engine="claude", prelude='claude_run() { echo claude >> "${STUB_LOG}"; return 75; }\n')
+	assert got["calls"] == ["claude", "engine"] and got["output"] == IN_SCOPE_PLAN
+	assert "outcome=planned" in got["stdout"]
+
+
+def test_advisory_list_retry_never_runs_for_other_blocks(tmp_path: Path) -> None:
+	cases = {
+		"waiting": ("WAITING: pr=o/r#5\n" + ADVISORY_BLOCK, {}),
+		"disabled": (ADVISORY_BLOCK, {"PLAN_SCOPE_BLOCK_ROUTING_ENABLED": "false"}),
+		"credential": ("BLOCKED: a private credential is required\n", {}),
+		"non_scope_named": ("BLOCKED: a private credential is required\nSCOPE_MISSING: tests/test_a.py\n", {}),
+		"clear_with_stray_line": ("A plan.\nSCOPE_MISSING: tests/test_a.py\nSTATUS: CLEAR\n", {}),
+		"no_section": (ADVISORY_BLOCK, {"body": "Fix the report.\n"}),
+	}
+	for name, (first_output, extra) in cases.items():
+		got = _advisory_round(tmp_path / name, first_output, **extra)
+		assert got["calls"] == [] and got["output"] == first_output, name
+		assert ADVISORY_OP not in got["stdout"] and "op=retry" not in got["stdout"], name
+		assert not (got["runtime"] / "plan_scope_advisory_prompt.txt").exists(), name
+		assert not list(got["runtime"].glob("plan-scope-*")), name
