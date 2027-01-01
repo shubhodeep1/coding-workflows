@@ -416,6 +416,8 @@ if [ -f "${support}/sync_claude_live_copies.py" ] && [ ! -L "${support}/sync_cla
 	else
 		gate_log "outcome=warning reason=claude_follow_prepare_failed"
 	fi
+else
+	gate_log "outcome=note reason=claude_follow_helper_absent"
 fi
 # The PR tree gets a fresh, local, one-commit Git repository, as the old
 # filtered snapshot had (review_untrusted_workspace.py snapshot): tests that

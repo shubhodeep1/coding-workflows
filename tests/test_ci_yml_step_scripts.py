@@ -48,6 +48,8 @@ PREPARE_ENV = {
 	"PUSH_BEFORE_SHA": "${{ github.event.before }}",
 	"PYTHONDONTWRITEBYTECODE": "1",
 	"CLAUDE_LIVE_PREPARE_SCOPE": "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'follow' || 'all' }}",
+	# Issue #12798: the follow rule is active only where the hold switch is on.
+	"CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED": "${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}",
 	"CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED": "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}",
 }
 

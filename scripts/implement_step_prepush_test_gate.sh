@@ -299,6 +299,10 @@ implement_prepush_test_gate_locate()
 			if found="$(implement_prepush_test_gate_pick "${src}/scripts/review_untrusted_workspace.py")"; then
 				install -m 0644 "${found}" "${fallback}/review_untrusted_workspace.py" || true
 			fi
+			# Issue #12798: sibling helper for the wrapper's follow-class preparation.
+			if found="$(implement_prepush_test_gate_pick "${src}/scripts/sync_claude_live_copies.py")"; then
+				install -m 0644 "${found}" "${fallback}/sync_claude_live_copies.py" || true
+			fi
 		fi
 	fi
 	if [ -z "${gate_template}" ] && found="$(implement_prepush_test_gate_pick "${src}/prompts/mode-implement-repair-tests.txt")"; then
