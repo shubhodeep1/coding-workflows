@@ -138,9 +138,13 @@ jobs:
               ;;
           esac
           engine_helper="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_engine.sh"
+          # Issue #12828: extraction runs the trusted copies, so only they
+          # decide whether the Claude pool is worth fetching.
+          trusted_learnings_helpers="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/memory_helpers.sh"
+          trusted_learnings_extractor="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/memory_maintenance_extract_learnings.py"
           if [ "${extraction_enabled}" = "true" ] \
-            && [ -f scripts/memory_helpers.sh ] \
-            && [ -f scripts/memory_maintenance_extract_learnings.py ] \
+            && [ -f "${trusted_learnings_helpers}" ] && [ ! -L "${trusted_learnings_helpers}" ] \
+            && [ -f "${trusted_learnings_extractor}" ] && [ ! -L "${trusted_learnings_extractor}" ] \
             && [ -f "${engine_helper}" ] && [ ! -L "${engine_helper}" ]; then
             support_head="$(git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null || true)"
             if [[ "${WORKFLOW_SRC_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${support_head}" != "${WORKFLOW_SRC_REF}" ]; then
@@ -241,6 +245,8 @@ jobs:
           MEMORY_LEARNINGS_EXTRACT_ENABLED: ${{ vars.MEMORY_LEARNINGS_EXTRACT_ENABLED || 'true' }}
           AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED: ${{ vars.AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED || '' }}
           PYTHONDONTWRITEBYTECODE: "1"
+          WORKFLOW_SRC_OUTCOME: ${{ steps.checkout_workflow_src.outcome }}
+          WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
           AI_ENGINE_RESOLVED_MEMORY_LEARNINGS: ${{ steps.memory_learnings_engine.outputs.engine || '' }}
           MEMORY_LEARNINGS_SUPPORT_DIR: ${{ github.workspace }}/.codex-workflow-src/scripts
           SUPPORT_INSTRUCTIONS_FILE: ${{ github.workspace }}/.codex-workflow-src/unattended_system_instructions.md
@@ -274,12 +280,28 @@ jobs:
               ;;
           esac
 
-          # Issue #12777 (Q1 answer B): consumers do not carry the learnings
-          # scripts. The extractor cannot yet run from .codex-workflow-src
-          # because it finds its repository from the script's own location,
-          # so the step skips here with the real reason.
-          if [ ! -f scripts/memory_helpers.sh ] || [ ! -f scripts/memory_maintenance_extract_learnings.py ]; then
-            echo "::warning::Repository learnings support files (scripts/memory_helpers.sh, scripts/memory_maintenance_extract_learnings.py) are missing from the caller checkout; learnings extraction is skipped in this repository. The extractor cannot yet run from .codex-workflow-src because it finds its repository from the script's own location."
+          # Issue #12828: consumers do not carry the learnings scripts, so the
+          # step sources memory_helpers.sh and runs the extractor from the
+          # trusted workflow-source checkout (.codex-workflow-src), never the
+          # caller checkout. The checks match "Run memory compaction", but a
+          # failed check skips (this step is fail-open). The working directory
+          # stays the caller checkout and --repo-root points at it, so the
+          # memory branch read and written is still the caller's.
+          learnings_support_dir="${GITHUB_WORKSPACE}/.codex-workflow-src"
+          learnings_helpers_path="${learnings_support_dir}/scripts/memory_helpers.sh"
+          learnings_extractor_path="${learnings_support_dir}/scripts/memory_maintenance_extract_learnings.py"
+          if [ "${WORKFLOW_SRC_OUTCOME:-}" != "success" ] || [ ! -d "${learnings_support_dir}" ] || [ -L "${learnings_support_dir}" ]; then
+            echo "::warning::Repository learnings extraction skipped in ${GITHUB_REPOSITORY:-}: trusted workflow support checkout missing (reason=support_checkout_missing)"
+            exit 0
+          fi
+          if [ ! -f "${learnings_helpers_path}" ] || [ -L "${learnings_helpers_path}" ] \
+            || [ ! -f "${learnings_extractor_path}" ] || [ -L "${learnings_extractor_path}" ]; then
+            echo "::warning::Repository learnings extraction skipped in ${GITHUB_REPOSITORY:-}: scripts/memory_helpers.sh or scripts/memory_maintenance_extract_learnings.py is missing or not a regular file in the trusted workflow support checkout (reason=script_unavailable)"
+            exit 0
+          fi
+          learnings_support_head="$(git -C "${learnings_support_dir}" rev-parse HEAD 2>/dev/null || true)"
+          if [[ "${WORKFLOW_SRC_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${learnings_support_head}" != "${WORKFLOW_SRC_REF}" ]; then
+            echo "::warning::Repository learnings extraction skipped in ${GITHUB_REPOSITORY:-}: trusted workflow support checkout is not at ${WORKFLOW_SRC_REF} (reason=support_commit_mismatch)"
             exit 0
           fi
 
@@ -288,7 +310,8 @@ jobs:
             exit 0
           fi
 
-          source scripts/memory_helpers.sh
+          # shellcheck source=/dev/null
+          source "${learnings_helpers_path}"
           if ! declare -F memory_bootstrap >/dev/null 2>&1 \
             || ! declare -F memory_record_candidate >/dev/null 2>&1 \
             || ! declare -F memory_promote >/dev/null 2>&1; then
@@ -301,7 +324,8 @@ jobs:
           work_dir="$(mktemp -d)"
 
           set +e
-          python3 scripts/memory_maintenance_extract_learnings.py \
+          python3 "${learnings_extractor_path}" \
+            --repo-root "${GITHUB_WORKSPACE}" \
             --source-output "${work_dir}/merged_learnings_source.json" \
             --learning-output "${work_dir}/repo_learnings.json"
           extract_status=$?

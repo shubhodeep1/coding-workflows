@@ -470,12 +470,13 @@ def test_kept_engine_prints_the_helper_line_once(tmp_path: Path) -> None:
 
 
 def test_resolve_ai_engine_holds_back_the_helper_line(tmp_path: Path) -> None:
+	# Issue #12828: the learnings scripts live only in the trusted checkout.
 	workspace = tmp_path / "workspace"
-	(workspace / "scripts").mkdir(parents=True)
-	(workspace / "scripts" / "memory_helpers.sh").write_text("", encoding="utf-8")
-	(workspace / "scripts" / "memory_maintenance_extract_learnings.py").write_text("", encoding="utf-8")
 	helper_dir = workspace / ".codex-workflow-src" / "scripts"
 	helper_dir.mkdir(parents=True)
+	(helper_dir / "memory_helpers.sh").write_text("", encoding="utf-8")
+	(helper_dir / "memory_maintenance_extract_learnings.py").write_text("", encoding="utf-8")
+	assert not (workspace / "scripts").exists()
 	(helper_dir / "ai_engine.sh").write_text(
 		"ai_engine_for_role()\n{\n"
 		"\techo '::warning::helper warning' >&2\n"
@@ -531,45 +532,93 @@ def test_extract_cleanup_drops_pool_tokens() -> None:
 	assert 'rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"' in run
 
 
-
-CALLER_SUPPORT_MISSING_WARNING = (
-	"::warning::Repository learnings support files (scripts/memory_helpers.sh, "
-	"scripts/memory_maintenance_extract_learnings.py) are missing from the caller checkout; "
-	"learnings extraction is skipped in this repository. The extractor cannot yet run from "
-	".codex-workflow-src because it finds its repository from the script's own location."
-)
-
-
-@pytest.mark.parametrize("present", [(), ("memory_helpers.sh",)], ids=["no_scripts", "helpers_only"])
-def test_extract_step_warns_when_caller_support_files_missing(tmp_path: Path, present: tuple[str, ...]) -> None:
-	# Issue #12777 (Q1 answer B): a consumer checkout has no learnings scripts;
-	# the step says so plainly instead of blaming OPENROUTER_API_KEY.
+@pytest.mark.parametrize("trusted_layout", ["missing", "symlink"])
+def test_resolve_ai_engine_ignores_caller_scripts(tmp_path: Path, trusted_layout: str) -> None:
+	# Issue #12828: caller copies of the learnings scripts never enable Claude.
 	workspace = tmp_path / "workspace"
-	workspace.mkdir()
-	if present:
-		(workspace / "scripts").mkdir()
-		for name in present:
-			(workspace / "scripts" / name).write_text("echo SOURCED_CALLER_HELPER\n", encoding="utf-8")
+	(workspace / "scripts").mkdir(parents=True)
+	(workspace / "scripts" / "memory_helpers.sh").write_text("", encoding="utf-8")
+	(workspace / "scripts" / "memory_maintenance_extract_learnings.py").write_text("", encoding="utf-8")
+	helper_dir = workspace / ".codex-workflow-src" / "scripts"
+	helper_dir.mkdir(parents=True)
+	(helper_dir / "memory_helpers.sh").write_text("", encoding="utf-8")
+	if trusted_layout == "symlink":
+		(helper_dir / "memory_maintenance_extract_learnings.py").symlink_to(
+			workspace / "scripts" / "memory_maintenance_extract_learnings.py"
+		)
+	(helper_dir / "ai_engine.sh").write_text(
+		"echo ENGINE_HELPER_SOURCED >&2\n"
+		"ai_engine_for_role()\n{\n"
+		f"\techo '{SELECTED_HELPER_LINE}' >&2\n"
+		"\tprintf 'claude\\n'\n}\n",
+		encoding="utf-8",
+	)
 	runner_temp = tmp_path / "runner_temp"
 	runner_temp.mkdir()
+	output = tmp_path / "github_output"
+	output.write_text("", encoding="utf-8")
 	env = {
 		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-		"HOME": str(tmp_path),
+		"GITHUB_OUTPUT": str(output),
+		"GITHUB_WORKSPACE": str(workspace),
 		"RUNNER_TEMP": str(runner_temp),
 		"MEMORY_LEARNINGS_EXTRACT_ENABLED": "true",
-		"AI_ENGINE_RESOLVED_MEMORY_LEARNINGS": "codex",
+		"WORKFLOW_SRC_REF": "",
 	}
 	result = subprocess.run(
-		["bash", "-c", _step_run_text(EXTRACT_STEP)],
+		["bash", "-c", _step_run_text("Resolve AI engine")],
 		cwd=workspace,
 		env=env,
 		capture_output=True,
 		text=True,
-		check=False,
+		check=True,
 	)
-	combined = result.stdout + result.stderr
-	assert result.returncode == 0, combined
-	assert combined.count(CALLER_SUPPORT_MISSING_WARNING) == 1
-	assert "OPENROUTER_API_KEY unavailable" not in combined
-	assert "SOURCED_CALLER_HELPER" not in combined
-	assert "memory_helpers.sh unavailable" not in combined
+	assert "ENGINE_HELPER_SOURCED" not in result.stdout + result.stderr
+	assert output.read_text(encoding="utf-8").splitlines() == ["engine=codex", "selected_line="]
+
+
+def test_main_uses_repo_root_argument(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	received: list[Path] = []
+	monkeypatch.setattr(extractor, "run_extraction", lambda root, *_args: received.append(root))
+	resolve_calls: list[int] = []
+	default_root = tmp_path / "default_root"
+
+	def fake_resolve_repo_root() -> Path:
+		resolve_calls.append(1)
+		return default_root
+
+	monkeypatch.setattr(extractor, "resolve_repo_root", fake_resolve_repo_root)
+	base_argv = [
+		"memory_maintenance_extract_learnings.py",
+		"--source-output",
+		str(tmp_path / "source.json"),
+		"--learning-output",
+		str(tmp_path / "learnings.json"),
+	]
+	caller_root = tmp_path / "caller"
+	caller_root.mkdir()
+
+	# --repo-root given: the resolved path is used and resolve_repo_root is not called.
+	monkeypatch.setattr(sys, "argv", [*base_argv, "--repo-root", str(tmp_path / "caller" / ".." / "caller")])
+	assert extractor.main() == 0
+	assert received == [caller_root.resolve()]
+	assert resolve_calls == []
+
+	# No flag: today's resolve_repo_root() behaviour.
+	monkeypatch.setattr(sys, "argv", base_argv)
+	assert extractor.main() == 0
+	assert received[-1] == default_root
+	assert resolve_calls == [1]
+
+	# A file, not a folder: exit 10 with repo_root_invalid, no extraction.
+	not_a_dir = tmp_path / "file.txt"
+	not_a_dir.write_text("x", encoding="utf-8")
+	capsys.readouterr()
+	monkeypatch.setattr(sys, "argv", [*base_argv, "--repo-root", str(not_a_dir)])
+	assert extractor.main() == extractor.DISCOVERY_FAILURE_EXIT == 10
+	assert len(received) == 2
+	assert "memory_maintenance_extract_learnings: repo_root_invalid" in capsys.readouterr().err

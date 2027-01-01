@@ -57,10 +57,12 @@ def test_extraction_workflow_is_automatic_short_and_fail_open() -> None:
 	extraction_step = wf[step_start:step_end]
 
 	assert "continue-on-error: true" in extraction_step
-	assert "python3 scripts/memory_maintenance_extract_learnings.py" in extraction_step
+	assert 'python3 "${learnings_extractor_path}"' in extraction_step
+	assert '--repo-root "${GITHUB_WORKSPACE}"' in extraction_step
+	assert "python3 scripts/memory_maintenance_extract_learnings.py" not in extraction_step
 	assert "python3 - <<" not in extraction_step
 	disabled_notice_index = extraction_step.index("Repository learnings extraction disabled")
-	helper_index = extraction_step.index("python3 scripts/memory_maintenance_extract_learnings.py")
+	helper_index = extraction_step.index('python3 "${learnings_extractor_path}"')
 	assert disabled_notice_index < helper_index
 	assert "exit 0" in extraction_step[disabled_notice_index:helper_index]
 	assert f"{extractor.MODEL_EXTRACTION_FAILURE_EXIT})" in extraction_step
@@ -338,11 +340,13 @@ def test_success_preserves_discovery_request_normalization_and_telemetry(
 	assert not branch_dir.exists()
 
 	assert len(render_calls) == 1
+	extractor_checkout = Path(extractor.__file__).resolve().parent.parent
 	assert render_calls[0]["command"] == [
 		"bash",
-		"scripts/render_prompt.sh",
-		"prompts/mode-extract-learnings.txt",
+		str(extractor_checkout / "scripts" / "render_prompt.sh"),
+		str(extractor_checkout / "prompts" / "mode-extract-learnings.txt"),
 	]
+	assert Path(render_calls[0]["cwd"]) == extractor_checkout
 	assert json.loads(render_calls[0]["env"]["LEARNINGS_SOURCE_JSON"]) == source_payload["items"]
 	assert len(request_calls) == 1
 	request_call = request_calls[0]
@@ -384,6 +388,36 @@ def test_success_preserves_discovery_request_normalization_and_telemetry(
 	assert stderr.count("INFO: openrouter usage") == 1
 	assert "super-secret-api-key" not in stderr
 	assert "rendered prompt" not in stderr
+
+
+def test_render_uses_extractor_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12828: a caller checkout's prompts/ and scripts/ never reach the renderer.
+	caller_root = tmp_path / "caller"
+	(caller_root / "prompts").mkdir(parents=True)
+	(caller_root / "prompts" / "mode-extract-learnings.txt").write_text("DECOY PROMPT\n", encoding="utf-8")
+	render_calls: list[dict[str, Any]] = []
+
+	def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+		render_calls.append({"command": command, **kwargs})
+		return subprocess.CompletedProcess(command, 0, stdout="rendered prompt", stderr="")
+
+	monkeypatch.setattr(extractor.subprocess, "run", fake_run)
+
+	assert extractor.render_extraction_prompt(caller_root, [{"id": 1}]) == "rendered prompt"
+
+	extractor_checkout = Path(extractor.__file__).resolve().parent.parent
+	assert extractor_checkout != caller_root.resolve()
+	assert len(render_calls) == 1
+	command = render_calls[0]["command"]
+	assert command == [
+		"bash",
+		str(extractor_checkout / "scripts" / "render_prompt.sh"),
+		str(extractor_checkout / "prompts" / "mode-extract-learnings.txt"),
+	]
+	assert Path(render_calls[0]["cwd"]) == extractor_checkout
+	assert all(str(caller_root) not in part for part in command)
+	assert Path(command[1]).is_file()
+	assert Path(command[2]).is_file()
 
 
 def _configure_nonempty_extraction(
@@ -971,20 +1005,27 @@ def test_no_step_runs_caller_only_scripts() -> None:
 		refs = _caller_script_refs(run_text)
 		if refs:
 			offenders[name] = refs
-	# Only the learnings step runs caller scripts, behind its existence guard
-	# (Q1 answer B); its extractor cannot yet run from .codex-workflow-src.
-	assert set(offenders) == {_EXTRACT_STEP}, offenders
-	assert sorted(set(offenders[_EXTRACT_STEP])) == [
-		"scripts/memory_helpers.sh",
-		"scripts/memory_maintenance_extract_learnings.py",
-	]
+	# Issue #12828: no step sources or runs a script from the caller checkout.
+	assert offenders == {}, offenders
 	extract_run = steps[_EXTRACT_STEP]["run"]
-	guard_index = extract_run.index(
-		"if [ ! -f scripts/memory_helpers.sh ] || [ ! -f scripts/memory_maintenance_extract_learnings.py ]; then"
+	assert 'learnings_support_dir="${GITHUB_WORKSPACE}/.codex-workflow-src"' in extract_run
+	assert 'learnings_helpers_path="${learnings_support_dir}/scripts/memory_helpers.sh"' in extract_run
+	assert (
+		'learnings_extractor_path="${learnings_support_dir}/scripts/memory_maintenance_extract_learnings.py"'
+		in extract_run
 	)
-	warning_index = extract_run.index("Repository learnings support files")
-	assert guard_index < warning_index < extract_run.index("source scripts/memory_helpers.sh")
-	assert warning_index < extract_run.index("python3 scripts/memory_maintenance_extract_learnings.py")
+	assert 'source "${learnings_helpers_path}"' in extract_run
+	assert '--repo-root "${GITHUB_WORKSPACE}"' in extract_run
+	assert "Repository learnings support files" not in extract_run
+	for reason in ("support_checkout_missing", "script_unavailable", "support_commit_mismatch"):
+		assert f"reason={reason}" in extract_run
+	extract_env = steps[_EXTRACT_STEP]["env"]
+	assert extract_env["WORKFLOW_SRC_OUTCOME"] == "${{ steps.checkout_workflow_src.outcome }}"
+	assert extract_env["WORKFLOW_SRC_REF"] == "${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}"
+	assert steps[_EXTRACT_STEP]["continue-on-error"] is True
+	resolve_run = steps["Resolve AI engine"]["run"]
+	assert "[ -f scripts/memory_helpers.sh ]" not in resolve_run
+	assert "[ -f scripts/memory_maintenance_extract_learnings.py ]" not in resolve_run
 
 	compaction_run = steps[_COMPACTION_STEP]["run"]
 	assert '"${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_memory.py"' in compaction_run
@@ -997,6 +1038,173 @@ def test_no_step_runs_caller_only_scripts() -> None:
 	assert compaction_env["TG_BOT_SECRET"] == "${{ secrets.TG_BOT_SECRET }}"
 	for key in ("id", "if", "continue-on-error"):
 		assert key not in steps[_COMPACTION_STEP]
+
+
+# --- Learnings extraction from the trusted support checkout (#12828) --------
+
+_STUB_LEARNINGS_HELPERS = """memory_bootstrap()
+{
+	printf 'bootstrap|%s|%s\\n' "$(pwd)" "$*" >> "${STUB_HELPERS_LOG}"
+}
+memory_record_candidate()
+{
+	printf 'record|%s\\n' "$(pwd)" >> "${STUB_HELPERS_LOG}"
+	printf '{"operation_result":{"record":{"record_id":"rec-1"}}}'
+}
+memory_promote()
+{
+	printf 'promote|%s|%s\\n' "$(pwd)" "$*" >> "${STUB_HELPERS_LOG}"
+	printf '{"operation_result":{"promoted":["rec-1"]}}'
+}
+"""
+
+_STUB_LEARNINGS_EXTRACTOR = """import json, os, sys
+with open(os.environ["STUB_EXTRACTOR_LOG"], "w", encoding="utf-8") as handle:
+	json.dump({"argv": sys.argv[1:], "cwd": os.getcwd()}, handle)
+args = sys.argv[1:]
+source_output = args[args.index("--source-output") + 1]
+learning_output = args[args.index("--learning-output") + 1]
+with open(source_output, "w", encoding="utf-8") as handle:
+	json.dump({"source_refs": ["https://example.test/issues/1"], "items": [{"issue_number": 1}]}, handle)
+with open(learning_output, "w", encoding="utf-8") as handle:
+	json.dump([{"summary": "Trusted summary", "details": "Trusted details", "confidence": 0.9}], handle)
+"""
+
+_CALLER_DECOY_HELPERS = "echo SOURCED_CALLER_HELPER\n"
+_CALLER_DECOY_EXTRACTOR = "print('CALLER_EXTRACTOR_RAN')\n"
+
+
+def _build_learnings_workspace(tmp_path: Path, *, layout: str = "ok", caller_decoy: bool = False) -> tuple[Path, str]:
+	"""A caller checkout (no scripts/ unless decoys) and a git support checkout with stubs."""
+	workspace = tmp_path / "workspace"
+	workspace.mkdir()
+	(workspace / "README.md").write_text("consumer\n", encoding="utf-8")
+	if caller_decoy:
+		(workspace / "scripts").mkdir()
+		(workspace / "scripts" / "memory_helpers.sh").write_text(_CALLER_DECOY_HELPERS, encoding="utf-8")
+		(workspace / "scripts" / "memory_maintenance_extract_learnings.py").write_text(
+			_CALLER_DECOY_EXTRACTOR, encoding="utf-8"
+		)
+	if layout == "missing":
+		return workspace, ""
+	scripts_dir = workspace / ".codex-workflow-src" / "scripts"
+	scripts_dir.mkdir(parents=True)
+	for name, body, link_layout in (
+		("memory_helpers.sh", _STUB_LEARNINGS_HELPERS, "symlink_helpers"),
+		("memory_maintenance_extract_learnings.py", _STUB_LEARNINGS_EXTRACTOR, "symlink_extractor"),
+	):
+		if layout == link_layout:
+			real = tmp_path / f"real_{name}"
+			real.write_text(body, encoding="utf-8")
+			(scripts_dir / name).symlink_to(real)
+		else:
+			(scripts_dir / name).write_text(body, encoding="utf-8")
+	support = workspace / ".codex-workflow-src"
+	git_env = _isolated_git_env(tmp_path)
+	for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "support"]):
+		subprocess.run(["git", *args], cwd=support, env=git_env, check=True, capture_output=True)
+	head = subprocess.run(
+		["git", "rev-parse", "HEAD"], cwd=support, env=git_env, check=True, capture_output=True, text=True
+	).stdout.strip()
+	return workspace, head
+
+
+def _run_extract_step(
+	tmp_path: Path, workspace: Path, *, outcome: str, src_ref: str
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+	extractor_log = tmp_path / "extractor.json"
+	helpers_log = tmp_path / "helpers.log"
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir(exist_ok=True)
+	# GitHub substitutes these expressions before the shell runs (plan D5).
+	run_text = (
+		_steps_by_name()[_EXTRACT_STEP]["run"]
+		.replace("${{ github.run_id }}", _TEST_RUN_ID)
+		.replace("${{ github.run_attempt }}", "1")
+		.replace("${{ github.actor }}", "test-actor")
+	)
+	assert "${{" not in run_text
+	env = _isolated_git_env(tmp_path)
+	env.update(
+		{
+			"GITHUB_WORKSPACE": str(workspace),
+			"GITHUB_REPOSITORY": _TEST_REPOSITORY,
+			"RUNNER_TEMP": str(runner_temp),
+			"WORKFLOW_SRC_OUTCOME": outcome,
+			"WORKFLOW_SRC_REF": src_ref,
+			"MEMORY_LEARNINGS_EXTRACT_ENABLED": "true",
+			"AI_ENGINE_RESOLVED_MEMORY_LEARNINGS": "codex",
+			"OPENROUTER_API_KEY": "dummy-openrouter-key",
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"STUB_EXTRACTOR_LOG": str(extractor_log),
+			"STUB_HELPERS_LOG": str(helpers_log),
+		}
+	)
+	result = subprocess.run(
+		["bash", "-e", "-c", run_text],
+		cwd=workspace,
+		env=env,
+		capture_output=True,
+		text=True,
+		check=False,
+	)
+	return result, extractor_log, helpers_log
+
+
+@pytest.mark.parametrize("caller_decoy", [False, True], ids=["no_scripts", "caller_decoy"])
+def test_extract_step_runs_trusted_extractor_without_caller_scripts(tmp_path: Path, caller_decoy: bool) -> None:
+	workspace, head = _build_learnings_workspace(tmp_path, caller_decoy=caller_decoy)
+	if not caller_decoy:
+		assert not (workspace / "scripts").exists()
+
+	result, extractor_log, helpers_log = _run_extract_step(tmp_path, workspace, outcome="success", src_ref=head)
+
+	combined = result.stdout + result.stderr
+	assert result.returncode == 0, combined
+	call = json.loads(extractor_log.read_text(encoding="utf-8"))
+	argv = call["argv"]
+	assert argv[argv.index("--repo-root") + 1] == str(workspace)
+	assert Path(call["cwd"]).resolve() == workspace.resolve()
+	helper_lines = helpers_log.read_text(encoding="utf-8").splitlines()
+	assert [line.split("|", 1)[0] for line in helper_lines] == ["bootstrap", "record", "promote"]
+	for line in helper_lines:
+		assert Path(line.split("|")[1]).resolve() == workspace.resolve()
+	assert "promoted_count=1" in combined
+	assert "SOURCED_CALLER_HELPER" not in combined
+	assert "CALLER_EXTRACTOR_RAN" not in combined
+	assert "::warning::" not in combined
+
+
+@pytest.mark.parametrize(
+	("layout", "expected_reason"),
+	[
+		("outcome_failure", "support_checkout_missing"),
+		("missing", "support_checkout_missing"),
+		("symlink_extractor", "script_unavailable"),
+		("symlink_helpers", "script_unavailable"),
+		("commit_mismatch", "support_commit_mismatch"),
+	],
+)
+def test_extract_step_support_checkout_failures_skip_fail_open(
+	tmp_path: Path, layout: str, expected_reason: str
+) -> None:
+	build_layout = layout if layout in {"missing", "symlink_extractor", "symlink_helpers"} else "ok"
+	workspace, head = _build_learnings_workspace(tmp_path, layout=build_layout, caller_decoy=True)
+	outcome = "failure" if layout == "outcome_failure" else "success"
+	src_ref = "0" * 40 if layout == "commit_mismatch" else (head or "stable")
+
+	result, extractor_log, helpers_log = _run_extract_step(tmp_path, workspace, outcome=outcome, src_ref=src_ref)
+
+	combined = result.stdout + result.stderr
+	assert result.returncode == 0, combined
+	warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning::")]
+	assert len(warnings) == 1, combined
+	assert f"(reason={expected_reason})" in warnings[0]
+	assert _TEST_REPOSITORY in warnings[0]
+	assert not extractor_log.exists()
+	assert not helpers_log.exists()
+	assert "SOURCED_CALLER_HELPER" not in combined
+	assert "CALLER_EXTRACTOR_RAN" not in combined
 
 
 if __name__ == "__main__":
