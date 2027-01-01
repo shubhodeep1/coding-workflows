@@ -205,10 +205,14 @@ jobs:
             # a consumer's job token cannot read coding-workflows. Skipped when
             # GH_TOKEN already is the job token (no GH_PAT). The protection and
             # commit checks below apply unchanged to whichever read answered.
-            if [ "${support_main_rc}" -eq 75 ] && [ -n "${AI_COMMENT_JOB_TOKEN:-}" ] &&
-               [ "${AI_COMMENT_JOB_TOKEN}" != "${GH_TOKEN:-}" ]; then
+            # Without the retry helper (bootstrap unavailable) the plain
+            # `gh api` shim never returns 75, so any failed read gets the one
+            # job-token read there. The fallback read is capped at 2 attempts.
+            if { [ "${support_main_rc}" -eq 75 ] ||
+                 { [ -z "${GH_API_RETRY_HELPERS:-}" ] && [ "${support_main_rc}" -ne 0 ]; }; } &&
+               [ -n "${AI_COMMENT_JOB_TOKEN:-}" ] && [ "${AI_COMMENT_JOB_TOKEN}" != "${GH_TOKEN:-}" ]; then
               support_main_rc=0
-              support_main_json="$(GH_TOKEN="${AI_COMMENT_JOB_TOKEN}" gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+              support_main_json="$(GH_TOKEN="${AI_COMMENT_JOB_TOKEN}" GH_RETRY_MAX_ATTEMPTS=2 gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
               [ "${support_main_rc}" -ne 0 ] || echo "SUPPORT_REF source=main_job_token"
             fi
             if [ "${support_main_rc}" -ne 0 ]; then

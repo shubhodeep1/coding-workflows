@@ -70,6 +70,7 @@ def _run(
 	job_token: str = JOB,
 	caller: str = SOURCE_REPO,
 	ref_suffix: str = "refs/heads/main",
+	helpers: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], str, list[list[str]]]:
 	if kind == "audit":
 		run = _step_run("security-audit.yml", "security-audit")
@@ -88,10 +89,10 @@ def _run(
 		env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 		for key in ("AI_COMMENT_JOB_TOKEN", "GH_API_RETRY_HELPERS", "GITHUB_TOKEN"):
 			env.pop(key, None)
-		if kind == "audit":
-			helpers = workspace / "gh_helpers.sh"
-			helpers.write_text(f'gh_api_retry() {{ "{fake_api}" "$@"; }}\n', encoding="utf-8")
-			env["GH_API_RETRY_HELPERS"] = str(helpers)
+		if kind == "audit" and helpers:
+			helpers_path = workspace / "gh_helpers.sh"
+			helpers_path.write_text(f'gh_api_retry() {{ "{fake_api}" "$@"; }}\n', encoding="utf-8")
+			env["GH_API_RETRY_HELPERS"] = str(helpers_path)
 			# A stray plain `gh api` call would be visible as an "unexpected" read.
 			_write_exec(bin_dir / "gh", "#!/bin/sh\necho unexpected-gh >&2\nexit 1\n")
 		else:
@@ -242,3 +243,17 @@ def test_consumer_stable_rate_limited_makes_no_job_token_read() -> None:
 		assert output == ""
 		assert reads == [["pat", f"repos/{SOURCE_REPO}/git/ref/tags/stable"]]
 		assert "SUPPORT_REF" not in proc.stdout
+
+
+def test_audit_without_retry_helper_any_failed_read_gets_the_job_token_read() -> None:
+	# Bootstrap unavailable: the plain `gh api` shim never returns 75.
+	for rc in (1, 2):
+		proc, output, reads = _run("audit", {"pat": {"rc": rc}, "job": _protected()}, helpers=False)
+		assert proc.returncode == 0, proc.stderr
+		assert output == _expected_output("audit")
+		assert reads == [["pat", MAIN_API], ["job", MAIN_API]]
+		assert proc.stdout.count("SUPPORT_REF source=main_job_token") == 1
+	proc, output, reads = _run("audit", {"pat": {"rc": 1}, "job": {"rc": 1}}, helpers=False)
+	assert proc.returncode == 1 and output == ""
+	assert "main branch could not be read." in proc.stdout
+	assert _who(reads) == ["pat", "job"]
