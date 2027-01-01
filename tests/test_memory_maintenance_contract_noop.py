@@ -696,5 +696,308 @@ def test_invalid_flag_value_disables_single_branch_clone_with_warning(
 		shutil.rmtree(clone_dir, ignore_errors=True)
 
 
+
+# --- Compaction from the trusted support checkout (#12777) -----------------
+
+_COMPACTION_STEP = "Run memory compaction"
+_EXTRACT_STEP = "Extract repository learnings (fail-open)"
+_TEST_REPOSITORY = "owner/consumer"
+_TEST_SERVER_URL = "https://github.example.test"
+_TEST_RUN_ID = "424242"
+_TEST_RUN_URL = f"{_TEST_SERVER_URL}/{_TEST_REPOSITORY}/actions/runs/{_TEST_RUN_ID}"
+
+_STUB_AI_MEMORY = """import json, os, sys
+with open(os.environ["STUB_COMPACT_LOG"], "w", encoding="utf-8") as handle:
+	json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "tg_secret": "TG_BOT_SECRET" in os.environ}, handle)
+sys.exit(int(os.environ.get("STUB_COMPACT_RC", "0")))
+"""
+
+# Mimics tg_helpers.sh's cwd-relative gh_helpers.sh fallback.
+_STUB_TG_OK = """[ -f scripts/gh_helpers.sh ] && source scripts/gh_helpers.sh
+tg_send_msg()
+{
+	printf '%s|%s\\n' "$1" "$2" >> "${STUB_TG_LOG}"
+	return 0
+}
+"""
+
+_STUB_TG_FAILING = """tg_send_msg()
+{
+	printf '%s|%s\\n' "$1" "$2" >> "${STUB_TG_LOG}"
+	return 1
+}
+"""
+
+_STUB_TG_BROKEN_SOURCE = "return 7\n"
+
+
+def _steps_by_name() -> dict[str, dict[str, Any]]:
+	job = yaml.safe_load(_workflow_text())["jobs"]["memory_maintenance"]
+	return {step.get("name"): step for step in job["steps"]}
+
+
+def _isolated_git_env(home: Path) -> dict[str, str]:
+	return {
+		"PATH": "/usr/local/bin:/usr/bin:/bin",
+		"HOME": str(home),
+		"GIT_CONFIG_GLOBAL": "/dev/null",
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "test",
+		"GIT_AUTHOR_EMAIL": "test@example.test",
+		"GIT_COMMITTER_NAME": "test",
+		"GIT_COMMITTER_EMAIL": "test@example.test",
+	}
+
+
+def _build_compaction_workspace(
+	tmp_path: Path,
+	*,
+	layout: str = "ok",
+	tg_stub: str = _STUB_TG_OK,
+) -> tuple[Path, str]:
+	"""A caller checkout without scripts/ai_memory.py and a git support checkout.
+
+	Returns the workspace and the support checkout's HEAD ("" when absent).
+	"""
+	workspace = tmp_path / "workspace"
+	workspace.mkdir()
+	(workspace / "README.md").write_text("consumer\n", encoding="utf-8")
+	if layout == "missing":
+		return workspace, ""
+	support = workspace / ".codex-workflow-src"
+	scripts_dir = support / "scripts"
+	scripts_dir.mkdir(parents=True)
+	if layout == "symlink":
+		real = tmp_path / "real_ai_memory.py"
+		real.write_text(_STUB_AI_MEMORY, encoding="utf-8")
+		(scripts_dir / "ai_memory.py").symlink_to(real)
+	else:
+		(scripts_dir / "ai_memory.py").write_text(_STUB_AI_MEMORY, encoding="utf-8")
+	(scripts_dir / "tg_helpers.sh").write_text(tg_stub, encoding="utf-8")
+	git_env = _isolated_git_env(tmp_path)
+	for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "support"]):
+		subprocess.run(["git", *args], cwd=support, env=git_env, check=True, capture_output=True)
+	head = subprocess.run(
+		["git", "rev-parse", "HEAD"], cwd=support, env=git_env, check=True, capture_output=True, text=True
+	).stdout.strip()
+	return workspace, head
+
+
+def _run_compaction_step(
+	tmp_path: Path,
+	workspace: Path,
+	*,
+	outcome: str,
+	src_ref: str,
+	compact_rc: int = 0,
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+	compact_log = tmp_path / "compact.json"
+	tg_log = tmp_path / "tg.log"
+	env = _isolated_git_env(tmp_path)
+	env.update(
+		{
+			"GITHUB_WORKSPACE": str(workspace),
+			"GITHUB_REPOSITORY": _TEST_REPOSITORY,
+			"GITHUB_SERVER_URL": _TEST_SERVER_URL,
+			"GITHUB_RUN_ID": _TEST_RUN_ID,
+			"WORKFLOW_SRC_OUTCOME": outcome,
+			"WORKFLOW_SRC_REF": src_ref,
+			"BATCH_API_DISABLED": "false",
+			"BATCH_API_PROVIDER": "auto",
+			"BATCH_API_POLL_TIMEOUT_HOURS": "24",
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"STUB_COMPACT_LOG": str(compact_log),
+			"STUB_COMPACT_RC": str(compact_rc),
+			"STUB_TG_LOG": str(tg_log),
+			"TG_BOT_SECRET": "dummy-tg-secret",
+		}
+	)
+	result = subprocess.run(
+		["bash", "-e", "-c", _steps_by_name()[_COMPACTION_STEP]["run"]],
+		cwd=workspace,
+		env=env,
+		capture_output=True,
+		text=True,
+		check=False,
+	)
+	return result, compact_log, tg_log
+
+
+def _expected_archive_month() -> str:
+	# The step's own command, not a Python calculation (same date quirk).
+	return subprocess.run(
+		["bash", "-c", "date -d 'last month' '+%Y-%m' 2>/dev/null || date -v-1m '+%Y-%m'"],
+		check=True,
+		capture_output=True,
+		text=True,
+	).stdout.strip()
+
+
+def _tg_lines(tg_log: Path) -> list[str]:
+	if not tg_log.exists():
+		return []
+	return tg_log.read_text(encoding="utf-8").splitlines()
+
+
+def test_compaction_runs_trusted_ai_memory_from_support_checkout(tmp_path: Path) -> None:
+	workspace, head = _build_compaction_workspace(tmp_path)
+	assert not (workspace / "scripts" / "ai_memory.py").exists()
+
+	result, compact_log, tg_log = _run_compaction_step(tmp_path, workspace, outcome="success", src_ref=head)
+
+	assert result.returncode == 0, result.stdout + result.stderr
+	call = json.loads(compact_log.read_text(encoding="utf-8"))
+	assert call["argv"] == ["compact", "--month", _expected_archive_month(), "--prune", "true"]
+	assert Path(call["cwd"]).resolve() == workspace.resolve()
+	assert call["tg_secret"] is False
+	assert _tg_lines(tg_log) == []
+	assert "::error::" not in result.stdout + result.stderr
+	assert "codex_contract_noop" in result.stdout
+
+
+def test_compaction_accepts_unpinned_stable_support_ref(tmp_path: Path) -> None:
+	# A consumer on @stable has no 40-hex expected SHA, like the trim step.
+	workspace, _ = _build_compaction_workspace(tmp_path)
+	result, compact_log, _ = _run_compaction_step(tmp_path, workspace, outcome="success", src_ref="stable")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert compact_log.exists()
+
+
+@pytest.mark.parametrize("layout", ["missing", "symlink", "wrong_commit"])
+def test_compaction_support_checkout_failures_fail_step(tmp_path: Path, layout: str) -> None:
+	workspace, head = _build_compaction_workspace(tmp_path, layout="ok" if layout == "wrong_commit" else layout)
+	outcome = "failure" if layout == "missing" else "success"
+	src_ref = "0" * 40 if layout == "wrong_commit" else head
+
+	result, compact_log, tg_log = _run_compaction_step(tmp_path, workspace, outcome=outcome, src_ref=src_ref)
+
+	assert result.returncode != 0
+	error_lines = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+	assert len(error_lines) == 1, result.stdout
+	assert _TEST_REPOSITORY in error_lines[0]
+	assert _TEST_RUN_URL in error_lines[0]
+	assert not compact_log.exists()
+	alerts = _tg_lines(tg_log)
+	if layout == "missing":
+		assert "support checkout missing" in error_lines[0]
+		assert alerts == []
+	else:
+		assert len(alerts) == 1
+		assert _TEST_REPOSITORY in alerts[0]
+		assert _TEST_RUN_URL in alerts[0]
+		assert alerts[0].endswith("|ERROR")
+		expected_reason = "script_unavailable" if layout == "symlink" else "support_commit_mismatch"
+		assert f"reason={expected_reason}" in alerts[0]
+
+
+@pytest.mark.parametrize(
+	("tg_stub", "compact_rc", "expected_rc"),
+	[
+		(_STUB_TG_OK, 3, 3),
+		(_STUB_TG_FAILING, 3, 3),
+		(_STUB_TG_BROKEN_SOURCE, 3, 3),
+		(_STUB_TG_FAILING, 0, 0),
+	],
+	ids=["alert_sent", "send_fails", "source_fails", "success_with_failing_helper"],
+)
+def test_compaction_failure_alert_does_not_change_result(
+	tmp_path: Path, tg_stub: str, compact_rc: int, expected_rc: int
+) -> None:
+	workspace, head = _build_compaction_workspace(tmp_path, tg_stub=tg_stub)
+	(workspace / "scripts").mkdir()
+	(workspace / "scripts" / "gh_helpers.sh").write_text("echo CALLER_GH_HELPERS_SOURCED\n", encoding="utf-8")
+
+	result, compact_log, tg_log = _run_compaction_step(
+		tmp_path, workspace, outcome="success", src_ref=head, compact_rc=compact_rc
+	)
+
+	assert result.returncode == expected_rc, result.stdout + result.stderr
+	assert compact_log.exists()
+	assert "CALLER_GH_HELPERS_SOURCED" not in result.stdout + result.stderr
+	alerts = _tg_lines(tg_log)
+	if compact_rc == 0:
+		assert alerts == []
+		assert "::error::" not in result.stdout
+	else:
+		assert f"exit code {compact_rc}" in result.stdout
+		if tg_stub == _STUB_TG_BROKEN_SOURCE:
+			assert alerts == []
+		else:
+			assert len(alerts) == 1
+			assert "reason=compact_failed" in alerts[0]
+			assert _TEST_RUN_URL in alerts[0]
+
+
+# Records the SUPPORT_SCRIPTS_DIR that tg_helpers.sh's first gh_helpers.sh
+# lookup would use, so dropping the export from compaction_alert() fails.
+_STUB_TG_RECORDS_SUPPORT_DIR = """printf 'support_scripts_dir=%s\\n' "${SUPPORT_SCRIPTS_DIR:-}" >> "${STUB_TG_LOG}"
+tg_send_msg()
+{
+	printf '%s|%s\\n' "$1" "$2" >> "${STUB_TG_LOG}"
+	return 0
+}
+"""
+
+
+def test_compaction_alert_pins_support_scripts_dir_to_trusted_checkout(tmp_path: Path) -> None:
+	workspace, head = _build_compaction_workspace(tmp_path, tg_stub=_STUB_TG_RECORDS_SUPPORT_DIR)
+	result, _, tg_log = _run_compaction_step(tmp_path, workspace, outcome="success", src_ref=head, compact_rc=3)
+	assert result.returncode == 3, result.stdout + result.stderr
+	lines = _tg_lines(tg_log)
+	assert lines[0] == f"support_scripts_dir={workspace}/.codex-workflow-src/scripts"
+	assert len(lines) == 2 and "reason=compact_failed" in lines[1]
+
+
+def _caller_script_refs(run_text: str) -> list[str]:
+	refs: list[str] = []
+	for line in run_text.splitlines():
+		stripped = line.strip()
+		if stripped.startswith("#"):
+			continue
+		for match in re.finditer(r"(?:python3?|source|bash|sh|\.)\s+(\"?)(\./)?scripts/([\w./-]+)", stripped):
+			refs.append(f"scripts/{match.group(3)}")
+		for match in re.finditer(r"(?<![\w/.-])\./scripts/([\w./-]+)", stripped):
+			refs.append(f"scripts/{match.group(1)}")
+	return refs
+
+
+def test_no_step_runs_caller_only_scripts() -> None:
+	steps = _steps_by_name()
+	offenders: dict[str, list[str]] = {}
+	for name, step in steps.items():
+		run_text = step.get("run")
+		if not run_text:
+			continue
+		refs = _caller_script_refs(run_text)
+		if refs:
+			offenders[name] = refs
+	# Only the learnings step runs caller scripts, behind its existence guard
+	# (Q1 answer B); its extractor cannot yet run from .codex-workflow-src.
+	assert set(offenders) == {_EXTRACT_STEP}, offenders
+	assert sorted(set(offenders[_EXTRACT_STEP])) == [
+		"scripts/memory_helpers.sh",
+		"scripts/memory_maintenance_extract_learnings.py",
+	]
+	extract_run = steps[_EXTRACT_STEP]["run"]
+	guard_index = extract_run.index(
+		"if [ ! -f scripts/memory_helpers.sh ] || [ ! -f scripts/memory_maintenance_extract_learnings.py ]; then"
+	)
+	warning_index = extract_run.index("Repository learnings support files")
+	assert guard_index < warning_index < extract_run.index("source scripts/memory_helpers.sh")
+	assert warning_index < extract_run.index("python3 scripts/memory_maintenance_extract_learnings.py")
+
+	compaction_run = steps[_COMPACTION_STEP]["run"]
+	assert '"${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_memory.py"' in compaction_run
+	assert "python3 scripts/ai_memory.py" not in compaction_run
+	assert "--repo-root" not in compaction_run
+	assert "${{" not in compaction_run
+	compaction_env = steps[_COMPACTION_STEP]["env"]
+	assert compaction_env["WORKFLOW_SRC_OUTCOME"] == "${{ steps.checkout_workflow_src.outcome }}"
+	assert compaction_env["WORKFLOW_SRC_REF"] == "${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}"
+	assert compaction_env["TG_BOT_SECRET"] == "${{ secrets.TG_BOT_SECRET }}"
+	for key in ("id", "if", "continue-on-error"):
+		assert key not in steps[_COMPACTION_STEP]
+
+
 if __name__ == "__main__":
 	test_memory_maintenance_declares_codex_contract_noop()

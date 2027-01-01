@@ -72,6 +72,24 @@ def test_log7_foundry_path_persists_in_non_login_shells() -> None:
         assert "ENV PATH=/root/.foundry/bin:${PATH}" in dockerfile_text
 
 
+def test_app_image_base_is_node_22_bookworm() -> None:
+    # coding-workflows#12754 / fun-token-multi-chain#1249: on Node 20, npm skips
+    # the optional @nomicfoundation/edr-linux-x64-gnu binding (engines >= 22),
+    # and Hardhat fails with "Cannot find native binding".
+    with tempfile.TemporaryDirectory(prefix="render-validation-node-hardhat-") as td:
+        temp_root = Path(td)
+        manifest_path = temp_root / "validate.yml"
+        output_root = temp_root / "out"
+        _write_yaml(manifest_path, _manifest_payload())
+
+        result = _run_renderer(manifest_path, output_root)
+        assert result.returncode == 0, result.stderr
+
+        dockerfile_text = (output_root / "Dockerfile.app").read_text(encoding="utf-8")
+        assert dockerfile_text.splitlines()[0] == "FROM node:22-bookworm", dockerfile_text
+        assert "node:20" not in dockerfile_text, dockerfile_text
+
+
 def test_app_image_ignores_consumer_root_dockerignore() -> None:
     # fun-token-multi-chain#579: a consumer root .dockerignore of `**` plus
     # `!services/session-server/...` stripped package.json from /workspace.

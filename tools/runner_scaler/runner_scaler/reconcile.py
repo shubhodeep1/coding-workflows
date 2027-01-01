@@ -137,6 +137,9 @@ MAX_COMPLETIONS = 1000
 SCAN_GRACE_SECONDS = 60
 # Consecutive failed DigitalOcean droplet lists before a do_api_error page.
 DO_LIST_FAILURES_BEFORE_ALERT = 3
+# One refused runner delete is usually a short GitHub outage; the next pass
+# (~15 s) retries it, so only a droplet refused this often in a row alerts.
+DESTROY_HELD_FAILURES_BEFORE_ALERT = 3
 # Overdue queued jobs re-read per repository per pass before a queued_without_supply page.
 STALE_CHECKS_PER_PASS = 5
 # DigitalOcean's refusal (HTTP 422) while a region has no capacity for a size.
@@ -667,6 +670,8 @@ class Scaler:
 		# Idle droplets whose GitHub runner is already deleted (name -> reason):
 		# they can take no job, so a failed droplet delete is simply retried.
 		self.retired: dict[str, str] = {}
+		# Idle droplet -> refused runner deletes in a row (_retire_idle).
+		self.destroy_held_failures: dict[str, int] = {}
 		self.log = log
 		self.new_suffix = new_suffix
 		self.ci_repo = config.ci_repo
@@ -1056,6 +1061,8 @@ class Scaler:
 		# A retired droplet that left the listing another way needs no retry.
 		for gone in [item for item in self.retired if item not in listed_names]:
 			self.retired.pop(gone, None)
+		for gone in [item for item in self.destroy_held_failures if item not in listed_names]:
+			self.destroy_held_failures.pop(gone, None)
 		for droplet in droplets:
 			name = str(droplet.get("name") or "")
 			repo = self._droplet_repo(droplet)
@@ -1158,6 +1165,8 @@ class Scaler:
 				idle[pool] += 1
 			else:
 				self.idle_since.pop(name, None)
+				# Busy (or not online): like a 422, restart the refused-delete count.
+				self.destroy_held_failures.pop(name, None)
 		# Droplets this process created that the tag listing does not show yet
 		# (DigitalOcean's list can lag a create): booting supply, and their JIT
 		# runners are not orphans.
@@ -1366,10 +1375,15 @@ class Scaler:
 				self.log("destroy_held", reason=reason, droplet=name, status=exc.status)
 				alive_names.add(name)
 				if exc.status == 422:
+					self.destroy_held_failures.pop(name, None)
 					self.idle_since.pop(name, None)
 					return True
-				self.alerter.alert("destroy_held", f"runner delete refused (HTTP {exc.status}); idle droplets are kept until it succeeds.")
+				failures = self.destroy_held_failures.get(name, 0) + 1
+				self.destroy_held_failures[name] = failures
+				if failures >= DESTROY_HELD_FAILURES_BEFORE_ALERT:
+					self.alerter.alert("destroy_held", f"runner delete refused {failures} times in a row (last HTTP {exc.status}); idle droplets are kept until it succeeds.")
 				return False
+		self.destroy_held_failures.pop(name, None)
 		self.retired[name] = reason
 		self._destroy(droplet, reason, summary, alive_names)
 		return True

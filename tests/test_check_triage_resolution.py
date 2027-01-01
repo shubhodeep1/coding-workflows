@@ -1485,3 +1485,170 @@ def test_final_ci_dispatch_run_on_an_open_pr_stays_unverified_and_posts_the_trac
 	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "open_head_run_missing", result
 	assert result["pr_state"] == "open" and result["traceback_posted"] == [FAILED_JOB_ID]
 	assert [write["path"] for write in result["writes"]] == [f"repos/{REPO}/issues/{ISSUE}/comments"]
+
+
+# --- implement head check (issue #12757) ----------------------------------------
+
+IMPLEMENT_WF = ROOT / ".github" / "workflows" / "implement.yml"
+MOVED_HEAD_SHA = "9" * 40
+
+
+def _head_pr(head_sha=MOVED_HEAD_SHA, head_repo=REPO, state="open", merged=False):
+	return {
+		"number": PR, "state": state, "merged": merged,
+		"head": {"sha": head_sha, "ref": "ai/issue-6937", "repo": {"full_name": head_repo}},
+		"base": {"ref": "main", "repo": {"full_name": REPO}},
+	}
+
+
+NEW_HEAD_RUNS_ROUTE = rf"repos/{REPO}/actions/runs\?head_sha={MOVED_HEAD_SHA}&per_page=100"
+NEW_HEAD_CHECKS_ROUTE = rf"repos/{REPO}/commits/{MOVED_HEAD_SHA}/check-runs\?check_name=CI&filter=latest&per_page=100"
+
+
+def _new_head_runs(*states, name="CI"):
+	runs = [
+		{"id": 38000000000 + index, "name": name, "head_sha": MOVED_HEAD_SHA, "status": status, "conclusion": conclusion}
+		for index, (status, conclusion) in enumerate(states)
+	]
+	return {"total_count": len(runs), "workflow_runs": runs}
+
+
+def _head_check(tmp_path, monkeypatch, issue=None, pr=None, pr_route=True, new_head_routes=None):
+	routes = {rf"repos/{REPO}/pulls/{PR}": _head_pr() if pr is None else pr} if pr_route else {}
+	routes.update({NEW_HEAD_RUNS_ROUTE: _new_head_runs(("completed", "success"))} if new_head_routes is None else new_head_routes)
+	fake = FakeGh(routes)
+	monkeypatch.setattr(mod, "_gh_api", fake)
+	issue_path = tmp_path / "issue.json"
+	issue_path.write_text(json.dumps(_issue() if issue is None else issue), encoding="utf-8")
+	args = argparse.Namespace(issue_json=str(issue_path), repo=REPO, issue_number=ISSUE)
+	return mod.implement_head_check(args), fake
+
+
+def test_implement_head_check_moved_head_returns_skip(tmp_path, monkeypatch):
+	result, fake = _head_check(tmp_path, monkeypatch)
+	assert result["outcome"] == "skip" and result["reason"] == "head_advanced", result
+	assert result["pr"] == PR and result["old_head"] == PR_HEAD_SHA and result["new_head"] == MOVED_HEAD_SHA
+	assert fake.calls == [
+		[f"repos/{REPO}/pulls/{PR}"], [f"repos/{REPO}/actions/runs?head_sha={MOVED_HEAD_SHA}&per_page=100"],
+	] and fake.writes == []
+	comment = result["comment"]
+	assert PR_HEAD_SHA in comment and MOVED_HEAD_SHA in comment and "ai:blocked" in comment
+	assert comment.rstrip().split("\n")[-1] == (
+		f"<!-- ai:check-triage-head-advanced:v1 issue={ISSUE} pr={PR} old={PR_HEAD_SHA} new={MOVED_HEAD_SHA} -->"
+	)
+
+
+@pytest.mark.parametrize(("issue", "pr", "reason", "calls"), [
+	(None, _head_pr(head_sha=PR_HEAD_SHA), "head_unchanged", 1),
+	(None, _head_pr(state="closed"), "pr_not_open", 1),
+	(None, _head_pr(state="closed", merged=True), "pr_not_open", 1),
+	(None, _head_pr(head_repo="someone/fork"), "pr_cross_repository", 1),
+	(None, _head_pr(head_sha="not-a-sha"), "pr_head_unreadable", 1),
+	(None, ["not", "a", "pr"], "pr_unreadable", 1),
+	(None, mod.GhApiError("rc=1"), "pr_unreadable", 1),
+	(_issue(body=_body().replace(f"- **Head SHA:** `{PR_HEAD_SHA}`\n", "")), None, "triage_head_unavailable", 0),
+	(_issue(body=_body(extra=f"- **Head SHA:** `{MOVED_HEAD_SHA}`")), None, "malformed_header_fields", 0),
+	(_issue(body="no marker at all"), None, "malformed_pr_marker", 0),
+	({**_issue(), "number": ISSUE + 1}, None, "issue_identity_mismatch", 0),
+	({**_issue(), "repository_url": "https://api.github.com/repos/other/repo"}, None, "issue_identity_mismatch", 0),
+])
+def test_implement_head_check_proceeds_on_unchanged_closed_fork_unreadable_or_failed_read(tmp_path, monkeypatch, issue, pr, reason, calls):
+	result, fake = _head_check(tmp_path, monkeypatch, issue=issue, pr=pr)
+	assert result["outcome"] == "proceed" and result["reason"] == reason, result
+	assert result["comment"] == "" and result["new_head"] is None
+	assert len(fake.calls) == calls and fake.writes == []
+
+
+@pytest.mark.parametrize(("issue", "new_head_routes", "outcome", "reason"), [
+	# Triage of the new head dedups against this issue while it is not yet
+	# ai:blocked (duplicate_open_issue), so a failure there must proceed.
+	(None, {NEW_HEAD_RUNS_ROUTE: _new_head_runs(("completed", "failure"))}, "proceed", "new_head_check_failure"),
+	(None, {NEW_HEAD_RUNS_ROUTE: _new_head_runs(("in_progress", None), ("completed", "failure"))}, "proceed", "new_head_check_failure"),
+	(None, {NEW_HEAD_RUNS_ROUTE: _new_head_runs(("completed", "success"), name="Other")}, "proceed", "new_head_check_missing"),
+	(None, {NEW_HEAD_RUNS_ROUTE: mod.GhApiError("rc=1")}, "proceed", "new_head_check_unreadable"),
+	(None, {}, "proceed", "new_head_check_unreadable"),
+	(None, {NEW_HEAD_RUNS_ROUTE: _new_head_runs(("queued", None))}, "skip", "head_advanced"),
+	# A listing cut short of total_count can hide a failed run on page 2.
+	(None, {NEW_HEAD_RUNS_ROUTE: {**_new_head_runs(("completed", "success")), "total_count": 101}}, "proceed", "new_head_check_unreadable"),
+	# A missing or unknown status is malformed, not pending.
+	(None, {NEW_HEAD_RUNS_ROUTE: _new_head_runs((None, None))}, "proceed", "new_head_check_unreadable"),
+	(_issue(body=_body(check_run_id=FAILED_JOB_ID)), {NEW_HEAD_CHECKS_ROUTE: {"total_count": 1, "check_runs": [
+		{"head_sha": MOVED_HEAD_SHA, "status": "completed", "conclusion": "success"}]}}, "skip", "head_advanced"),
+	(_issue(body=_body(check_run_id=FAILED_JOB_ID)), {NEW_HEAD_CHECKS_ROUTE: {"total_count": 1, "check_runs": [
+		{"head_sha": MOVED_HEAD_SHA, "status": "completed", "conclusion": "failure"}]}}, "proceed", "new_head_check_failure"),
+	(_issue(body=_body(check_run_id=FAILED_JOB_ID)), {NEW_HEAD_CHECKS_ROUTE: {"total_count": 3, "check_runs": [
+		{"head_sha": MOVED_HEAD_SHA, "status": "completed", "conclusion": "success"}]}}, "proceed", "new_head_check_unreadable"),
+])
+def test_implement_head_check_reads_the_triaged_check_on_the_new_head(tmp_path, monkeypatch, issue, new_head_routes, outcome, reason):
+	result, fake = _head_check(tmp_path, monkeypatch, issue=issue, new_head_routes=new_head_routes)
+	assert result["outcome"] == outcome and result["reason"] == reason, result
+	assert len(fake.calls) == 2 and fake.writes == []
+	if outcome == "proceed":
+		assert result["comment"] == "" and result["new_head"] is None
+	else:
+		assert result["new_head"] == MOVED_HEAD_SHA and result["comment"]
+
+
+def test_implement_head_check_unreadable_issue_json_proceeds(tmp_path, monkeypatch):
+	fake = FakeGh({})
+	monkeypatch.setattr(mod, "_gh_api", fake)
+	args = argparse.Namespace(issue_json=str(tmp_path / "missing.json"), repo=REPO, issue_number=ISSUE)
+	result = mod.implement_head_check(args)
+	assert result["outcome"] == "proceed" and result["reason"] == "issue_json_unreadable" and fake.calls == []
+
+
+@pytest.mark.parametrize("issue", [
+	_issue(labels=()),
+	_issue(labels=("ai:implementing",)),
+	_issue(association="NONE", login="outsider"),
+	_issue(user_type="Bot", association="NONE", login="other[bot]"),
+])
+def test_implement_head_check_without_label_makes_no_api_call(tmp_path, monkeypatch, issue):
+	result, fake = _head_check(tmp_path, monkeypatch, issue=issue)
+	assert result["outcome"] == "proceed" and result["reason"] == "not_triage", result
+	assert fake.calls == []
+
+
+def test_implement_head_check_cli_prints_json_and_exits_zero(tmp_path, monkeypatch, capsys):
+	fake = FakeGh({rf"repos/{REPO}/pulls/{PR}": _head_pr(), NEW_HEAD_RUNS_ROUTE: _new_head_runs(("completed", "success"))})
+	monkeypatch.setattr(mod, "_gh_api", fake)
+	issue_path = tmp_path / "issue.json"
+	issue_path.write_text(json.dumps(_issue()), encoding="utf-8")
+	rc = mod.main(["implement-head-check", "--issue-json", str(issue_path), "--repo", REPO, "--issue-number", str(ISSUE)])
+	out = json.loads(capsys.readouterr().out)
+	assert rc == 0 and out["outcome"] == "skip" and out["reason"] == "head_advanced"
+	rc = mod.main(["implement-head-check", "--issue-json", str(issue_path), "--repo", "bad repo", "--issue-number", str(ISSUE)])
+	out = json.loads(capsys.readouterr().out)
+	assert rc == 2 and out["reason"] == "invalid_arguments" and out["outcome"] == "proceed"
+
+
+def test_implement_head_check_step_runs_before_gh_pr_create():
+	yaml = pytest.importorskip("yaml")
+	text = IMPLEMENT_WF.read_text(encoding="utf-8")
+	workflow = yaml.safe_load(text)
+	steps = next(
+		job["steps"] for job in workflow["jobs"].values()
+		if any(step.get("id") == "create_pr" for step in job.get("steps", []))
+	)
+	names = [step.get("name") for step in steps]
+	check_index = names.index("Check triaged PR head before opening PR")
+	create_index = names.index("Create Pull Request")
+	assert check_index == create_index - 1
+	check, create = steps[check_index], steps[create_index]
+	assert check["id"] == "triage_head_check" and check["continue-on-error"] is True
+	assert "gh pr create" not in check["run"] and "gh pr create" in create["run"]
+	script = check["run"]
+	assert 'python3 -I -B "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/check_triage_resolution.py" implement-head-check' in script
+	assert "CHECK_TRIAGE op=implement_head_check outcome=%s reason=%s pr=%s" in script
+	assert 'index("ai:check-triage")' in script
+	# The hand-off label lands before the skip flag and the comment; a failed
+	# label falls back to opening the PR.
+	label = script.index("--add-label 'ai:blocked'")
+	assert label < script.index("IMPLEMENT_TRIAGE_HEAD_ADVANCED_SKIP=true") < script.index("/comments")
+	assert "reason=handoff_label_failed" in script
+	assert script.rstrip().endswith("exit 0")
+	assert check["if"] in create["if"]
+	assert "env.IMPLEMENT_TRIAGE_HEAD_ADVANCED_SKIP != 'true'" in create["if"]
+	stage = '_triage_head_src=".codex-workflow-src/scripts/check_triage_resolution.py"'
+	assert stage in text
+	assert text.index(stage) < text.index('echo "IMPLEMENT_STAGED_SUPPORT_RUN_DIR=${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}" >> "$GITHUB_ENV"')
