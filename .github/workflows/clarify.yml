@@ -1933,8 +1933,16 @@ jobs:
           9. Credentials and setup never block: carry them forward as an
              UPPER_SNAKE_CASE secret or variable placeholder, without a default;
              skip or fail closed while it is unset. Do not ask for its value.
+             This covers an API key, DNS record or infra resource too: the code reads
+             it from a named env or repository variable whose default (unset) leaves
+             the feature off and logs that it is off, tests use mocks or fixtures, and
+             the plan lists it in its `SETUP REQUIRED:` block. Emit `BLOCKED:` for such
+             an item only when its value must be written into the code or plan itself,
+             or when the task's deliverable is itself a production mutation (incident
+             response such as signer-key rotation).
              Choose undecided branch names from repository conventions and refer
              to future commits symbolically rather than blocking on their SHA.
+             Besides those two credential cases, emit `BLOCKED:` in one more case:
              Only when the task depends on the content of an auth-walled or
              private URL absent from the issue and repository, emit exactly
              `BLOCKED: <short reason>` instead of Q/Choices.

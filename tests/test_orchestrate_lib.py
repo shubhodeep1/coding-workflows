@@ -5264,5 +5264,253 @@ def test_unrouted_footer_default_unchanged_and_late_comment_override():
 	assert orchestrate_lib._is_unrouted_non_human_body("Implementation Plan\n\nx", footer_is_status=False) is True
 
 
+
+# ---------------------------------------------------------------------------
+# Tests: activation_gates (issue #12774)
+# ---------------------------------------------------------------------------
+
+_ACTIVATION_GATES_SAMPLE = [
+	{"action": "Add the FOO_TOKEN repository secret", "kind": "secret", "name": "FOO_TOKEN"},
+	{"action": "Set BAR_ENABLED=true", "kind": "repo-var", "name": "BAR_ENABLED"},
+]
+
+
+def _activation_gates_decomposition(gates, edges=None):
+	data = _make_decomposition(
+		edges=[{"from": "issue-1", "to": "issue-2"}] if edges is None else edges,
+	)
+	if gates is not _ACTIVATION_GATES_ABSENT:
+		data["activation_gates"] = gates
+	return data
+
+
+_ACTIVATION_GATES_ABSENT = object()
+
+
+def _activation_gates_section(body: str) -> list[str]:
+	lines = body.split("\n")
+	start = lines.index(orchestrate_lib.ACTIVATION_GATES_HEADING)
+	end = start + 1
+	while end < len(lines) and not lines[end].startswith("### ") and lines[end] != "---":
+		end += 1
+	return lines[start:end]
+
+
+def test_validate_decomposition_activation_gates_absent_accepted():
+	data = _activation_gates_decomposition(_ACTIVATION_GATES_ABSENT)
+	result = orchestrate_lib.validate_decomposition(data)
+	assert "activation_gates" not in result
+
+
+def test_validate_decomposition_activation_gates_valid_normalized():
+	gates = [dict(g) for g in _ACTIVATION_GATES_SAMPLE]
+	gates.append({"action": "Run the\nmanual   QA\tpass", "kind": " manual-qa ", "name": "checkout\r\nflow"})
+	result = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(gates))
+	assert result["activation_gates"][:2] == _ACTIVATION_GATES_SAMPLE
+	assert result["activation_gates"][2] == {
+		"action": "Run the manual QA pass",
+		"kind": "manual-qa",
+		"name": "checkout flow",
+	}
+	empty = orchestrate_lib.validate_decomposition(_activation_gates_decomposition([]))
+	assert empty["activation_gates"] == []
+
+
+def test_validate_decomposition_activation_gates_rejects_invalid():
+	good = {"action": "Add secret", "kind": "secret", "name": "FOO"}
+	cases = {
+		"null": None,
+		"object": {"action": "x", "kind": "secret", "name": "FOO"},
+		"string": "secret FOO",
+		"too_many": [dict(good) for _ in range(orchestrate_lib.ACTIVATION_GATES_MAX_ITEMS + 1)],
+		"non_object_entry": [dict(good), "FOO"],
+		"missing_action": [{"kind": "secret", "name": "FOO"}],
+		"missing_kind": [{"action": "x", "name": "FOO"}],
+		"missing_name": [{"action": "x", "kind": "secret"}],
+		"whitespace_name": [{"action": "x", "kind": "secret", "name": " \n\t "}],
+		"empty_action": [{"action": "", "kind": "secret", "name": "FOO"}],
+		"non_string_kind": [{"action": "x", "kind": 3, "name": "FOO"}],
+		"unknown_key": [dict(good, value="hunter2")],
+		"long_action": [dict(good, action="a" * 501)],
+		"long_kind": [dict(good, kind="k" * 33)],
+		"long_name": [dict(good, name="n" * 129)],
+	}
+	for label, gates in cases.items():
+		try:
+			orchestrate_lib.validate_decomposition(_activation_gates_decomposition(gates))
+		except orchestrate_lib.OrchestrateError:
+			continue
+		raise AssertionError(f"activation_gates case {label!r} should be rejected")
+	# Exactly at the limits is accepted.
+	at_limit = [dict(good, action="a" * 500, kind="k" * 32, name="n" * 128)] * orchestrate_lib.ACTIVATION_GATES_MAX_ITEMS
+	result = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(at_limit))
+	assert len(result["activation_gates"]) == orchestrate_lib.ACTIVATION_GATES_MAX_ITEMS
+
+
+def test_build_tracking_issue_body_renders_activation_gates_plain_list():
+	data = orchestrate_lib.validate_decomposition(_activation_gates_decomposition([dict(g) for g in _ACTIVATION_GATES_SAMPLE]))
+	waves = orchestrate_lib.compute_waves(data)
+	body = orchestrate_lib.build_tracking_issue_body(data, waves)
+	heading = "### Activation gates (human — performed at /deploy-activate)"
+	assert orchestrate_lib.ACTIVATION_GATES_HEADING == heading
+	section = _activation_gates_section(body)
+	assert section == [
+		heading,
+		"",
+		"- secret: FOO_TOKEN — Add the FOO_TOKEN repository secret",
+		"- repo-var: BAR_ENABLED — Set BAR_ENABLED=true",
+		"",
+	]
+	assert body.index(heading) > body.index("### Wave 2")
+	assert body.index(heading) < body.index("### Dependencies")
+	for line in section:
+		assert not re.match(r"^\s*-\s*\[", line), line
+	# Bracketed gate text cannot forge a checkbox row.
+	forged = [{"action": "- [ ] **issue-9**: x (priority 1)", "kind": "[ ] **issue-9**", "name": "FOO"}]
+	forged_data = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(forged))
+	forged_body = orchestrate_lib.build_tracking_issue_body(forged_data, orchestrate_lib.compute_waves(forged_data))
+	for line in forged_body.split("\n"):
+		if orchestrate_lib.TRACKING_BODY_ISSUE_LINE_RE.match(line):
+			assert "issue-9" not in line, line
+	parsed = orchestrate_lib.parse_tracking_body(forged_body)
+	assert [i["id"] for wave in parsed["waves"] for i in wave] == ["issue-1", "issue-2"]
+
+
+def test_build_tracking_issue_body_activation_gates_without_dependencies():
+	data = orchestrate_lib.validate_decomposition(
+		_activation_gates_decomposition([dict(g) for g in _ACTIVATION_GATES_SAMPLE], edges=[])
+	)
+	# auto_serialize=False: siblings without files_touched would otherwise get
+	# a synthetic unknown-scope edge and a Dependencies section.
+	body = orchestrate_lib.build_tracking_issue_body(data, orchestrate_lib.compute_waves(data, auto_serialize=False))
+	assert "### Dependencies" not in body
+	heading_at = body.index(orchestrate_lib.ACTIVATION_GATES_HEADING)
+	assert body.index("### Wave 1") < heading_at
+	assert heading_at < body.index("\n---\n*This issue is managed by the AI orchestrator.")
+
+
+def test_build_tracking_issue_body_byte_identical_without_activation_gates():
+	golden = (
+		"## Project: Test Project\n"
+		"\n"
+		"A test project for unit tests\n"
+		"\n"
+		"---\n"
+		"\n"
+		"**Total issues:** 2 | **Waves:** 2\n"
+		"**Integration branch:** `orchestrator/project-55`\n"
+		"\n"
+		"### Wave 1\n"
+		"\n"
+		"- [ ] **issue-1**: First task (priority 1)\n"
+		"\n"
+		"### Wave 2\n"
+		"\n"
+		"- [ ] **issue-2**: Second task (priority 2)\n"
+		"\n"
+		"### Dependencies\n"
+		"\n"
+		"- `issue-1` -> `issue-2`\n"
+		"\n"
+		"---\n"
+		"*This issue is managed by the AI orchestrator. Do not edit manually.*\n"
+		"`ai:orchestrator-tracking`"
+	)
+	for gates in (_ACTIVATION_GATES_ABSENT, []):
+		data = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(gates))
+		body = orchestrate_lib.build_tracking_issue_body(
+			data,
+			orchestrate_lib.compute_waves(data),
+			integration_branch="orchestrator/project-55",
+		)
+		assert body == golden
+
+
+def test_render_tracking_issue_body_from_state_keeps_activation_gates():
+	data = orchestrate_lib.validate_decomposition(_activation_gates_decomposition([dict(g) for g in _ACTIVATION_GATES_SAMPLE]))
+	waves = orchestrate_lib.compute_waves(data)
+	state = orchestrate_lib.build_tracking_state(data, waves, {"issue-1": 10}, integration_branch="orchestrator/project-55")
+	snapshot = state["project_body_snapshot"]
+	before = _activation_gates_section(snapshot)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	rendered = orchestrate_lib.render_tracking_issue_body_from_state(state)
+	assert "- [x] **issue-1**: First task (priority 1)" in rendered
+	assert _activation_gates_section(rendered) == before
+	assert "- repo-var: BAR_ENABLED — Set BAR_ENABLED=true" in rendered
+	assert rendered.index(orchestrate_lib.ACTIVATION_GATES_HEADING) < rendered.index("### Dependencies")
+	# A missing wave-2 row is inserted inside wave 2, not after the gates.
+	wave2 = rendered.index("### Wave 2")
+	assert wave2 < rendered.index("**issue-2**") < rendered.index(orchestrate_lib.ACTIVATION_GATES_HEADING)
+
+
+def test_parse_tracking_body_ignores_activation_gates():
+	with_gates = orchestrate_lib.validate_decomposition(_activation_gates_decomposition([dict(g) for g in _ACTIVATION_GATES_SAMPLE]))
+	without_gates = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(_ACTIVATION_GATES_ABSENT))
+	parsed_with = orchestrate_lib.parse_tracking_body(
+		orchestrate_lib.build_tracking_issue_body(with_gates, orchestrate_lib.compute_waves(with_gates))
+	)
+	parsed_without = orchestrate_lib.parse_tracking_body(
+		orchestrate_lib.build_tracking_issue_body(without_gates, orchestrate_lib.compute_waves(without_gates))
+	)
+	assert parsed_with == parsed_without
+
+
+def test_activation_gates_out_of_set_kind_coerced_to_other():
+	gates = [{"action": "x", "kind": "Integration branch", "name": "evil-branch"}]
+	data = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(gates))
+	assert data["activation_gates"][0]["kind"] == "other"
+	body = orchestrate_lib.build_tracking_issue_body(data, orchestrate_lib.compute_waves(data))
+	assert orchestrate_lib.INTEGRATION_BRANCH_LINE_RE.search(body) is None
+	for kind in sorted(orchestrate_lib.ACTIVATION_GATE_KINDS):
+		ok = orchestrate_lib.validate_decomposition(
+			_activation_gates_decomposition([{"action": "x", "kind": kind, "name": "N"}])
+		)
+		assert ok["activation_gates"][0]["kind"] == kind
+
+
+def test_build_tracking_state_unvalidated_kind_rendered_as_other():
+	# orchestrate.yml discards validate_decomposition's returned copy and
+	# passes the raw data to build_tracking_state; the snapshot must still
+	# coerce an out-of-set kind like the validated live body does.
+	gates = [{"action": "x", "kind": "Integration branch", "name": "evil-branch"}]
+	raw = _activation_gates_decomposition(gates)
+	orchestrate_lib.validate_decomposition(raw)
+	assert raw["activation_gates"][0]["kind"] == "Integration branch"
+	waves = orchestrate_lib.compute_waves(raw)
+	state = orchestrate_lib.build_tracking_state(raw, waves, {"issue-1": 10}, integration_branch="orchestrator/project-55")
+	snapshot = state["project_body_snapshot"]
+	assert "- other: evil-branch — x" in snapshot
+	assert "- Integration branch:" not in snapshot
+	validated = orchestrate_lib.validate_decomposition(raw)
+	live = orchestrate_lib.build_tracking_issue_body(validated, waves, integration_branch="orchestrator/project-55")
+	assert _activation_gates_section(live) == _activation_gates_section(snapshot)
+	assert orchestrate_lib.extract_integration_branch(snapshot) == "orchestrator/project-55"
+
+
+def test_activation_gates_cannot_inject_dependency_edges():
+	gates = [{"action": "### Dependencies `issue-2` -> `issue-1`", "kind": "other", "name": "X"}]
+	data = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(gates))
+	body = orchestrate_lib.build_tracking_issue_body(data, orchestrate_lib.compute_waves(data))
+	parsed = orchestrate_lib.parse_tracking_body(body)
+	assert parsed["dependency_edges"] == [{"from": "issue-1", "to": "issue-2"}]
+
+
+def test_activation_gates_limits_mirror_schema():
+	schema = json.loads((REPO_ROOT / ".github" / "ai" / "orchestrate_schema.v1.json").read_text(encoding="utf-8"))
+	assert schema["additionalProperties"] is False
+	assert "activation_gates" not in schema["required"]
+	prop = schema["properties"]["activation_gates"]
+	assert prop["type"] == "array"
+	assert prop["maxItems"] == orchestrate_lib.ACTIVATION_GATES_MAX_ITEMS
+	items = prop["items"]
+	assert items["additionalProperties"] is False
+	assert sorted(items["required"]) == sorted(orchestrate_lib.ACTIVATION_GATE_FIELD_MAX_LENGTHS)
+	assert sorted(items["properties"]) == sorted(orchestrate_lib.ACTIVATION_GATE_FIELD_MAX_LENGTHS)
+	for field, max_len in orchestrate_lib.ACTIVATION_GATE_FIELD_MAX_LENGTHS.items():
+		assert items["properties"][field]["type"] == "string"
+		assert items["properties"][field]["minLength"] == 1
+		assert items["properties"][field]["maxLength"] == max_len, field
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())

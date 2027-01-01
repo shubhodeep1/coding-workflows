@@ -39,6 +39,7 @@ ALLOWLIST_EXCEPTIONS = {
 	"tg_group_pool.yml": "Telegram group pool analysis checks out the caller's default branch read-only for one scheduled analysis run (workflow_call from a repo-owned wrapper); it is not an orchestrator issue-phase path and reads no tracking-issue metadata.",
 	"cs_investigate.yml": "CS ticket investigation checks out the caller's default branch read-only for one CS ticket (workflow_call from a repo-owned wrapper); it is not an orchestrator issue-phase path and reads no tracking-issue metadata.",
 	"unblock_judge.yml": "Unblock judge checks out the default branch read-only for the model; it acts through the API on one blocked item, not on an issue-phase integration ref.",
+	"lint_plan_activation_gates.yml": "Consumer PR plan lint (workflow_call from the ai-lint-plan-activation-gates.yml wrapper, issue #12840) checks out the caller PR read-only and the pinned coding-workflows support source; it reads no tracking-issue metadata and runs no orchestrator issue phase.",
 	"mark-stable.yml": "Release promotion workflow operates on repo refs, not tracking-issue metadata.",
 	"memory_maintenance.yml": "Maintenance workflow has no issue-comment or tracking-issue context.",
 	"orchestrate.yml": "Project bootstrap workflow has no integration-branch metadata at checkout time.",

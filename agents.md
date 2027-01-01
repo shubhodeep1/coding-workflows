@@ -5925,7 +5925,7 @@ Per-cycle caches in `scripts/orchestrate_poll_process.sh` (#9927, GH_PAT budget 
 PROFILE.default=full
 PROFILE.name=core manifest=workflow-templates/profiles/core.txt wrappers=ai-clarify.yml,ai-plan.yml,ai-implement.yml,ai-review.yml,ai-issue-pr-status.yml,ai-cancel-on-pr-close.yml,ai-orchestrate-clarify-respond.yml,ai-workflow-integrity.yml
 PROFILE.name=standard manifest=workflow-templates/profiles/standard.txt wrappers=ai-clarify.yml,ai-plan.yml,ai-implement.yml,ai-review.yml,ai-issue-pr-status.yml,ai-cancel-on-pr-close.yml,ai-orchestrate.yml,ai-orchestrate-poll.yml,ai-orchestrate-clarify-respond.yml,ai-validate.yml,ai-sync-labels.yml,review_rb_judge_dispatch.yml,unblock_judge_dispatch.yml,ai-workflow-integrity.yml
-PROFILE.name=full manifest=workflow-templates/profiles/full.txt wrappers=ai-cancel-on-pr-close.yml,ai-check-failure-triage.yml,ai-clarify.yml,ai-implement.yml,ai-issue-pr-status.yml,ai-memory-maintenance.yml,ai-orchestrate-clarify-respond.yml,ai-orchestrate-poll.yml,ai-orchestrate.yml,ai-plan.yml,ai-review.yml,ai-security-audit.yml,ai-sync-labels.yml,ai-update-workflows.yml,ai-validate.yml,ai-workflow-failure-heal.yml,ai-workflow-integrity.yml,review_rb_judge_dispatch.yml,unblock_judge_dispatch.yml
+PROFILE.name=full manifest=workflow-templates/profiles/full.txt wrappers=ai-cancel-on-pr-close.yml,ai-check-failure-triage.yml,ai-clarify.yml,ai-implement.yml,ai-issue-pr-status.yml,ai-lint-plan-activation-gates.yml,ai-memory-maintenance.yml,ai-orchestrate-clarify-respond.yml,ai-orchestrate-poll.yml,ai-orchestrate.yml,ai-plan.yml,ai-review.yml,ai-security-audit.yml,ai-sync-labels.yml,ai-update-workflows.yml,ai-validate.yml,ai-workflow-failure-heal.yml,ai-workflow-integrity.yml,review_rb_judge_dispatch.yml,unblock_judge_dispatch.yml
 
 ## Immutable consumer wrapper pins
 
@@ -9164,6 +9164,7 @@ The release gate's own cleanups close these PRs first: "Cleanup test artifacts",
   - **Resume without a person:** a fix merged into the head branch makes a new head, which is reviewed as usual. When the auto-merge step or the judge refuses a merge for this hold, `_pr_must_fix_hold_marker_post` posts one PR comment per head and issue ending in `<!-- ai:must-fix-hold:v1 head=<sha> issue=<n> -->` (`issue=0` for `unreadable`). `scripts/review_security_hold_sweep.py` reads those markers from its existing GraphQL pages. It reads the candidate issues' states in one aliased GraphQL call per 100 issues, and only on ticks that have candidates. For a closed (or deleted) issue it dispatches one review; for `issue=0` it dispatches once the marker is 30 minutes old, at most 3 times and 30 minutes apart. Each dispatch is recorded as `<!-- ai:must-fix-hold-dispatch:v1 head= issue= attempt= -->`, with at most 3 per head (then `reason=retry_cap` and an `::error::`). This part runs with `SINGLE_ISSUE_SECURITY_PASS_ENABLED` off: the switch checks moved from the `sweep_security_holds` step `if:` (and the consumer `provider-outage-resume` job `if:`) into the script.
   - **Follow-up routing on a comment round:** `review_unreachable_followup_route_patch` in `scripts/review_apply_fixes.sh` puts the route lines in front of an existing open follow-up's body with one PATCH, when a round with blocking findings comments on it and the body has no route marker on a line outside code fences (the hold reader's rule) and no `Target branch:` or `Integration branch:` line (the poller's branch-line patterns). If the PATCH fails it warns, and the poller's `unreachable_followup_route` stays the backstop.
   - **Kill switch wiring:** the `Process each tracking issue` step of `.github/workflows/orchestrate_poll.yml` and the `deterministic-skip-merge` job of `.github/workflows/review_autofix.yml` map `REVIEW_UNREACHABLE_FOLLOWUP_ENABLED: ${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}`, so the repository variable set to `false` turns off the poller's final-merge hold and the deterministic-skip hold too.
+- **A failed Copilot review does not block callers without a base ref (#12790).** The `*`-mode rule above ("any such check-run blocks") has one exception: when `_pr_checks_completed` is called without BASE_REF (two arguments, as the poller's ready-to-merge loop does), a completed `copilot-pull-request-reviewer` check-run (exact name) is not counted, and `_pr_checks_blocking_detail` leaves it out of `PR_CHECKS_LAST_BLOCKING_NAMES`, `_RUN_IDS` and `_JOB_IDS` the same way. A running Copilot review still blocks. The resolver's fail-closed `legacy` `*` path for a slash-containing base ref that cannot be URL-encoded, and an explicit `ORCH_FINAL_MERGE_REQUIRED_CHECKS=*`, still count every check-run. The optional-failure scan used by the review run's auto-merge on a base without required checks leaves the same check name out.
 
 ## Integration-sync verifier + bootstrap contract
 
@@ -9657,6 +9658,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/internal-workflow-failure-heal.yml
 .github/workflows/issue_dedup_gate.yml
 .github/workflows/issue_pr_status.yml
+.github/workflows/lint_plan_activation_gates.yml
 .github/workflows/mark-stable.yml
 .github/workflows/memory_maintenance.yml
 .github/workflows/nightly-validation-selftest.yml
@@ -9707,6 +9709,7 @@ workflow-templates/ai-check-failure-triage.yml
 workflow-templates/ai-clarify.yml
 workflow-templates/ai-implement.yml
 workflow-templates/ai-issue-pr-status.yml
+workflow-templates/ai-lint-plan-activation-gates.yml
 workflow-templates/ai-memory-maintenance.yml
 workflow-templates/ai-orchestrate-clarify-respond.yml
 workflow-templates/ai-orchestrate-poll.yml
