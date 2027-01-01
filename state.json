@@ -34,37 +34,17 @@
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "CI [pr:12821] [delta]"
-    },
-    {
-      "github_issue": 12792,
-      "head_branch": "ai/issue-12792",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53113499039",
-      "issue_status": "done",
-      "local_id": "absent-ci-handoff",
-      "phase": "ai:done",
-      "run_id": 53113499039,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T08:31:24Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1991,
-        "total": 1995
-      },
-      "tracking_issue": 12791,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T09:50:58Z",
+  "tick_at": "2027-01-01T10:16:49Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 2,
     "tokens": {
-      "input": 8,
-      "output": 3792,
-      "total": 3800
+      "input": 4,
+      "output": 1801,
+      "total": 1805
     },
     "tracking_issues": 3
   },
@@ -91,14 +71,14 @@
       "wave_complete": false
     },
     {
-      "current_wave": 1,
-      "integration_ahead_by": "2",
+      "current_wave": 2,
+      "integration_ahead_by": "3",
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 2,
+        "in_progress": 1,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -106,10 +86,10 @@
       },
       "number": 12786,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-22-2.md",
       "total_waves": 2,
-      "wave_complete": true
+      "wave_complete": false
     },
     {
       "current_wave": 1,
