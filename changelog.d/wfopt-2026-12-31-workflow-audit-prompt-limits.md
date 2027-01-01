@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The deep workflow audit now checks workflow files against the real size limit.** `prompts/mode-workflow-audit.txt` used to tell the auditor that the workflow file limit was 1 MB and to flag only files over 800 KB, so it could clear a workflow that GitHub will not run. The prompt now says GitHub does not start runs for a workflow file over 512,000 bytes and has the auditor flag any `.github/workflows/*.yml` at or above 480,000 bytes, the repository's split threshold. It also points to `tests/test_workflow_file_size_limit.py`, which already enforces the 480,000-byte file guard and the 18,000-character guard on `run:` bodies that contain expressions. The historical expression-limit examples no longer cite line numbers that had gone stale. There is nothing to configure.
+
+Refs #12690

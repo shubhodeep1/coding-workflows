@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **Pull requests waiting for the merge lease, or parked on a hold label, no longer fill the work-in-progress cap forever.** The cap counted every open pipeline pull request as "in review or CI", including green `ai:merge-lease-wait` waiters and pull requests labelled `ai:destructive-blocked` or `ai:scope-blocked`, so audits saw 15 to 35 in flight against a cap of 5. These labels are now in the default `PIPELINE_WIP_IDLE_PR_LABELS` list, next to `ai:review-blocked`, `ai:blocked` and `ai:needs-human`. As before, a labelled pull request stops counting only after `PIPELINE_WIP_IDLE_PR_HOURS` (24 by default) without an update. The hold comment now names the labels and the window it leaves out.
+
+What this means for operators: nothing to set. To restore the previous default, set `PIPELINE_WIP_IDLE_PR_LABELS=ai:review-blocked,ai:blocked,ai:needs-human`; `PIPELINE_WIP_IDLE_PR_HOURS=0` turns idle exclusion off.

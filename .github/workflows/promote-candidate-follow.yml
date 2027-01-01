@@ -1,0 +1,92 @@
+name: Promote candidate follower
+
+# Keeps the `promote-candidate` branch equal to the `main` tip between promote
+# cycles (Phase 2 of docs/plans/pin-promote-cycle-to-candidate-plan.md). The
+# internal-*.yml wrappers call their reusable workflows at
+# `@promote-candidate`. While the `promote-cycle-frozen` tag exists the branch
+# stays on the cycle's candidate; otherwise scripts/promote_candidate_follow.sh
+# fast-forwards it (force=false) and creates it when it is missing. The script
+# never creates branch protection: the owner adds the promote-candidate ruleset
+# (no deletion, no force-push, updates only from the pipeline account), and an
+# unprotected branch gets one CRITICAL Telegram alert per UTC day.
+# During a freeze it also applies the poller's infra-crash escape (issue
+# #10753): the poller runs the frozen candidate's code, so only this job, which
+# runs from main, can release a pin whose cycle reached
+# PROMOTE_CYCLE_INFRA_CRASH_LIMIT while main is ahead of the candidate.
+# A freeze older than PROMOTE_CYCLE_FREEZE_MAX_SECS is kept while its owning
+# cycle still progresses (issue #11242), up to PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: promote-candidate-follow-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    # Only the source repository, and only from main: a dispatch from another
+    # branch would otherwise run unreviewed code with GH_PAT.
+    if: github.repository == 'shubhodeep1/coding-workflows' && github.ref == 'refs/heads/main'
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Issue #10753: the crash-limit check's scan progress (crash runs, checked
+      # attempts, PR -> issue map) for the current freeze, carried from one
+      # hourly run to the next. Only runs on main write this cache, and the
+      # script ignores an entry from another freeze (tag object, candidate,
+      # frozen_at, tracking issue).
+      - name: Restore the crash-scan progress
+        # Optional: a missing or unreadable cache only means empty progress.
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/promote-follow-crash
+          key: promote-follow-crash-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: promote-follow-crash-
+
+      - name: Follow main with the promote-candidate branch
+        id: follow
+        env:
+          # Branch writes must come from the pipeline account the ruleset allows.
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}
+          PROMOTE_CYCLE_FREEZE_MAX_SECS: ${{ vars.PROMOTE_CYCLE_FREEZE_MAX_SECS || '172800' }}
+          PROMOTE_CYCLE_INFRA_CRASH_LIMIT: ${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}
+          # The poller's trust rule for the cycle and escape markers.
+          COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
+          PROMOTE_FOLLOW_CRASH_PROGRESS_FILE: ${{ runner.temp }}/promote-follow-crash/progress.json
+          # Issue #11242: freeze liveness past PROMOTE_CYCLE_FREEZE_MAX_SECS, and the
+          # record of extension alerts already sent (same cached directory).
+          PROMOTE_CYCLE_FREEZE_IDLE_SECS: ${{ vars.PROMOTE_CYCLE_FREEZE_IDLE_SECS || '21600' }}
+          PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS: ${{ vars.PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS || '345600' }}
+          PROMOTE_FOLLOW_FREEZE_ALERT_FILE: ${{ runner.temp }}/promote-follow-crash/freeze_alerts.json
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
+        run: bash scripts/promote_candidate_follow.sh
+
+      # Saved only when this run wrote progress (a fresh freeze was scanned) or
+      # a freeze-extension alert record (issue #11242).
+      - name: Save the crash-scan progress
+        if: always() && steps.follow.outputs.crash_progress == 'saved'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/promote-follow-crash
+          key: promote-follow-crash-${{ github.run_id }}-${{ github.run_attempt }}

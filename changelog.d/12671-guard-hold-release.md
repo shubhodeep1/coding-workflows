@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **The plan autopilot now releases a decision question it held only because of a money keyword that the keyword guard no longer treats as money (issue #12671).** The autopilot now records which held questions came only from the keyword guard, in a new `guard_hold_ids` field of the status-issue state. When a later run finds that the current guard no longer matches such a question, and its text is unchanged, the hold is dropped and the question can be auto-decided. Each release is logged as `PLAN_AUTOPILOT_GUARD_HOLD outcome=released`. Questions the model tagged `human_only`, and questions a member answered, stay held as before.
+
+What this means for operators: holds recorded before this change carry no origin, so they are not released (fail closed). They wait for a member's answer or a changed question, as today. This includes #11851 Q9.
