@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The workflow log collector now tells an empty AI-memory store apart from a keyword mismatch.** Run rows' `ai_memory` summaries carry `retrieve_records_considered_sum` and `retrieve_miss_no_eligible`.
+
+`scripts/collect_workflow_logs.py` now keeps the integer `records_considered` field from `AI_MEMORY_TELEMETRY` retrieve lines, with the same strict type and range check as the other integer fields. The `ai_memory` summary adds `retrieve_records_considered_sum`, the sum of `records_considered` over retrieve lines, and `retrieve_miss_no_eligible`, the count of retrieve lines with `miss_reason=no_eligible_records`. Lines with `enabled=false` are not counted as no-eligible. Older emitters and cached rows without the fields count 0, and cached values are checked again before reuse. No existing key changes (Refs wfopt-2026-12-22-2 M1).
