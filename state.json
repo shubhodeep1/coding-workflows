@@ -56,6 +56,20 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12840,
+      "head_branch": "ai/issue-12840",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53154568299",
+      "issue_status": "done",
+      "local_id": "phase-1d-consumer-wrapper-docs",
+      "phase": "ai:done",
+      "run_id": 53154568299,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T14:52:05Z",
+      "tracking_issue": 12770,
+      "wave": 2,
+      "workflow": "CI [pr:12844] [delta]"
+    },
+    {
       "github_issue": 12842,
       "head_branch": "ai/issue-12842",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53152354630",
@@ -74,13 +88,27 @@
       "tracking_issue": 12791,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12842,
+      "head_branch": "ai/issue-12842",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53154628121",
+      "issue_status": "done",
+      "local_id": "collector-pat-reserve",
+      "phase": "ai:done",
+      "run_id": 53154628121,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T14:52:38Z",
+      "tracking_issue": 12791,
+      "wave": 2,
+      "workflow": "CI [pr:12845] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T14:56:00Z",
+  "tick_at": "2027-01-01T15:17:01Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 6,
     "tokens": {
       "input": 12,
       "output": 5412,
