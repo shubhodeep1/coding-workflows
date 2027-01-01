@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12751_8268656148_approved",
   "issue_number": 12751,
   "metadata": {
+    "branch": "ai/issue-12751",
+    "changed_files": [
+      ".github/workflows/workflow_integrity.yml",
+      "agents.d/12751-consumer-fetch-retry.md",
+      "changelog.d/12751-consumer-fetch-retry.md",
+      "tests/test_workflow_integrity.py"
+    ],
+    "issue_number": 12751,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12751",
+    "pr_number": 12753,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12753",
+    "run_attempt": "1",
+    "run_id": "53059795894",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53059795894"
   },
   "run_attempt": 1,
   "run_id": "53059795894",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2027-01-01T00:09:16Z",
+  "status": "completed",
+  "timestamp": "2027-01-01T00:18:16Z",
   "workflow": "implement"
 }
