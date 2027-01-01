@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: `README.md` is listed in the linked issue's `files_touched` for this behavior change.\n  expected_change_site: `README.md`, in the Security Audit or Unblock judge workflow documentation.\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR has no `README.md` hunk, and the README's Security Audit and Unblock judge sections do not describe the support-main job-token fallback. The behavior is documented instead in `agents.d/12836-support-main-read-job-token.md`, `changelog.d/12836-support-main-read-job-token.md` and the `agents.md` log-token line. anthropic_claude-sonnet-5_5 notes that the issue's Plan section (steps 1-5) never asks for a README change. Both reviewers rated it SEVERITY: NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: The issue's `files_touched` lists `README.md` and `agents.md`.\n  Expected change site: `README.md` (security audit or unblock judge section).\n  Evidence of absence: The PR has no `README.md` hunk. The behavior is documented in `agents.d/12836-support-main-read-job-token.md`, `changelog.d/12836-support-main-read-job-token.md` and the `agents.md` log-token line. The issue's Plan section (steps 1-5) never asks for a README change, and the README is user-facing while this is an internal support-read fix.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: `README.md` is listed in the linked issue's `files_touched` for this behavior change.\n  Expected change site: `README.md`, in the Security Audit or Unblock judge workflow documentation.\n  Evidence of absence: The PR diff contains no `README.md` change documenting the support-main job-token fallback. The README's Security Audit and Unblock judge sections do not describe this behavior.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f43e137eca670a4f08d3a511c752612af629df6598c5271b82c58d687c0ddc05",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12841,
+    "run_id": "53146939326",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53146939326",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101140615_319d02b943",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12841,
+    "run_id": "53146939326"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T14:06:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
