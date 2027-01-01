@@ -5,13 +5,29 @@
   "entry_id": "processed_command_12826_8277941926_approved",
   "issue_number": 12826,
   "metadata": {
+    "branch": "ai/issue-12826",
+    "changed_files": [
+      ".github/workflows/memory_maintenance.yml",
+      "README.md",
+      "agents.d/12777-memory-compaction-trusted-checkout.md",
+      "agents.d/12826-learnings-extract-trusted-checkout.md",
+      "changelog.d/12826-learnings-extract-trusted-checkout.md",
+      "scripts/memory_maintenance_extract_learnings.py",
+      "tests/test_memory_learnings_claude_engine.py",
+      "tests/test_memory_maintenance_contract_noop.py"
+    ],
+    "issue_number": 12826,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12826",
+    "pr_number": 12830,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12830",
+    "run_attempt": "1",
+    "run_id": "53119272682",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53119272682"
   },
   "run_attempt": 1,
   "run_id": "53119272682",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2027-01-01T09:31:31Z",
+  "status": "completed",
+  "timestamp": "2027-01-01T10:15:29Z",
   "workflow": "implement"
 }
