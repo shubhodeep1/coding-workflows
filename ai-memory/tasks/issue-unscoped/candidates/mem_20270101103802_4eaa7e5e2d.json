@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/prepush_test_gate_run.sh:411-421 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The follow-class preparation block runs `sync --dry-run --follow-class-only ... >/dev/null 2>&1` and logs `gate_log \"outcome=note reason=claude_follow_prepared\"` whenever the helper exits 0. It does this even when `sync_follow_class_only` copied nothing because the follow rule was inactive (`not_sync_repository` in consumer repos, or `switch_off`). The redirect also throws away the helper's real `CLAUDE_LIVE_SYNC ... reason=` line, on both the success branch and the `claude_follow_prepare_failed` branch.\n  WHY: Nothing breaks and skipping the step is correct, but `PREPUSH_TEST_GATE` logs say \"prepared\" for a step that did nothing, so operators cannot tell a skipped preparation from a real one when investigating parity failures. All four reviewers agree; every reviewer reported it as NIT, mapped here to low. opus-5_5 and glm-5_3-flash filed it under ERROR PATHS & EDGE CASES; sonnet-5_5 and gpt-6-luna filed it under CORRECTNESS & LOGIC.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/prepush_test_gate_run.sh:412-418 | severity=NIT | confidence=4\n  PROBLEM: The gate logs \"prepared\" whenever the helper exits 0, including when it copied nothing. `sync_follow_class_only` in scripts/sync_claude_live_copies.py returns 0 immediately when `follow_after_merge_active()` is false (`reason=not_sync_repository` / `reason=switch_off`), and `>/dev/null 2>&1` throws away the helper's real reason line.\n  WHY: Nothing breaks, but in consumer repos or with the switch off the `PREPUSH_TEST_GATE` log says preparation ran when it did not. The review gate wrapper now always stages the helper (review_autofix_step_prepush_test_gate.sh lines 617-620), so this misleading line appears on every consumer review-gate run.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/prepush_test_gate_run.sh:around lines 411-421 | severity=NIT | confidence=4\n  PROBLEM: The helper exits 0 when the follow rule is inactive (`not_sync_repository` / `switch_off`) and copies nothing, yet the wrapper still logs `claude_follow_prepared`. The helper's own reason is thrown away by the redirect to `/dev/null`.\n  WHY: The gate does not break and skipping is correct, but an operator reading the gate log in a consumer repo sees \"prepared\" for a step that did nothing.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/prepush_test_gate_run.sh:413-415 | severity=NIT | confidence=4\n  PROBLEM: The gate logs `reason=claude_follow_prepared` whenever the helper exits successfully, including when follow-after-merge is inactive for this repository.\n  WHY: In a consumer repository, `sync_follow_class_only` returns success without copying files (`scripts/sync_claude_live_copies.py:861-865`), so the gate reports the tree as prepared even though it is unchanged. This misleads operators about the parity-test setup.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/prepush_test_gate_run.sh:412-421 | severity=NIT | confidence=4\n  PROBLEM: The wrapper discards the helper's stdout and stderr (`>/dev/null 2>&1`, line 414) and decides only on exit status. When the follow rule is inactive, `sync_follow_class_only` exits 0 with `reason=not_sync_repository` (scripts/sync_claude_live_copies.py:861-865), yet the gate logs `gate_log \"outcome=note reason=claude_follow_prepared\"` (line 415). The same discard hides the reason on the failure branch (line 417 logs only `claude_follow_prepare_failed`).\n  WHY: Nothing fails, but operators reading `PREPUSH_TEST_GATE` logs in consumer repos see \"prepared\" for a step that did nothing. A real parity failure caused by an unexpected drift class also cannot be traced back to why the preparation did not prevent it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6b0373aca1ee4810f9602b8e9078920412925519882a00a9e5554d4e12631a46",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12819,
+    "run_id": "53124424734",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53124424734",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101103802_4eaa7e5e2d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12819,
+    "run_id": "53124424734"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T10:38:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
