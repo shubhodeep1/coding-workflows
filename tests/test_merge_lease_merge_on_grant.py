@@ -16,19 +16,24 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_merge_lease import (  # noqa: E402
+	MAXH,
 	OLD,
 	TRAIN,
 	WAIT,
+	LeaseRevocation,
 	_gates_ok,
 	_Harness,
 	_head_gate,
+	_iso,
 	_judge_status,
+	_multi_record,
 	_p2_jsonl,
 	_p2_tick,
 	_pull,
@@ -302,12 +307,211 @@ class RevokedIdleRequeue(unittest.TestCase):
 		self.assertNotIn(WAIT, h.state["labels"]["4"])
 
 
+GREEN_ENV = LeaseRevocation._GREEN_ENV
+
+
+def _set_ci(st: dict, pr: int, ci: str, sha: str | None = None) -> None:
+	"""Seed the head's final CI run and its `lint` check: running, green or red."""
+	sha = sha or _sha(pr)
+	if ci == "running":
+		run = {"id": 13 + pr, "name": "CI", "display_title": f"CI [pr:{pr}]", "status": "in_progress",
+			"event": "workflow_dispatch", "created_at": _iso(600), "updated_at": _iso(60)}
+		check = {"id": pr, "name": "lint", "status": "in_progress", "conclusion": None,
+			"details_url": f"https://github.com/owner/repo/actions/runs/{13 + pr}/job/{pr}"}
+	else:
+		conclusion = "success" if ci == "green" else "failure"
+		run = {"id": 13 + pr, "name": "CI", "display_title": f"CI [pr:{pr}]", "status": "completed",
+			"conclusion": conclusion, "event": "workflow_dispatch", "created_at": _iso(600), "updated_at": _iso(60)}
+		check = {"id": pr, "name": "lint", "status": "completed", "conclusion": conclusion,
+			"details_url": f"https://github.com/owner/repo/actions/runs/{13 + pr}/job/{pr}"}
+	st.setdefault("runs", {})[sha] = [run]
+	st.setdefault("check_runs", {})[sha] = [check]
+
+
+class MergeOnHold(unittest.TestCase):
+	"""Issue #12846: a holder granted while its final CI ran is merged by a
+	later tick once its head is approved and green (PR #12822)."""
+
+	def _holder(self, pr: int = 4, ci: str = "green", **extra: object) -> dict:
+		st = {"pulls": [_pull(pr)], "labels": {str(pr): []}, "files": {str(pr): [f"f{pr}.py"]},
+			"compare": FRESH, "graphql": GRAPHQL}
+		_seed_lease(st, _record(pr, paths=f"f{pr}.py"))
+		_gates_ok(st, pr)
+		_set_ci(st, pr, ci)
+		st.update(extra)
+		return st
+
+	def _multi(self, cis: dict[int, str], **extra: object) -> dict:
+		now = int(time.time())
+		rows = [(n, _sha(n), now + 3600, now - 60, now - 60, [f"f{n}.py"]) for n in cis]
+		st = {"pulls": [_pull(n) for n in cis], "labels": {str(n): [] for n in cis},
+			"files": {str(n): [f"f{n}.py"] for n in cis}, "compare": FRESH, "graphql": GRAPHQL}
+		_seed_lease(st, _multi_record(rows))
+		for n, ci in cis.items():
+			_gates_ok(st, n)
+			_set_ci(st, n, ci)
+		st.update(extra)
+		return st
+
+	def _assert_merged_on_hold(self, h: _Harness, out: str, pr: int, held_suffix: str = "") -> None:
+		merged = h.state.get("merged", [])
+		self.assertEqual(len(merged), 1, (out, h.calls))
+		for flag in ("--squash", "--auto", "--match-head-commit", _sha(pr), str(pr)):
+			self.assertIn(flag, merged[0])
+		self.assertEqual(_review_dispatches(h), [], out)
+		lines = _lease_lines(out)
+		held = [i for i, ln in enumerate(lines)
+			if ln.startswith(f"MERGE_LEASE pr={pr} base=main mode=tick outcome=held reason=") and ln.endswith(held_suffix)]
+		merged_on = [i for i, ln in enumerate(lines)
+			if ln == f"MERGE_LEASE pr={pr} base=main mode=tick outcome=merged_on_hold reason=head_approved_green method=squash head={_sha(pr)}"]
+		self.assertEqual(len(held), 1, lines)
+		self.assertEqual(len(merged_on), 1, lines)
+		self.assertLess(held[0], merged_on[0], "the held line keeps its place before merged_on_hold")
+		self.assertIn("ai:ready-to-merge", h.state["labels"].get("50", []))
+		self.assertIn(f"pr={pr}", h.record(), "the merged holder keeps its slot until the tick sees it closed")
+
+	def _pending_then_green(self, env: dict[str, str], held_suffix: str) -> tuple[_Harness, str]:
+		# Tick 1: granted while the final CI runs (the #12822 case): held, no merge.
+		h1, out1 = _p2_tick(self._holder(ci="running"), env={**GREEN_ENV, **env})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=", out1)
+		self.assertNotIn("merged", h1.state, out1)
+		self.assertNotIn("merge_on_hold", out1, "a holder with CI running costs no merge attempt")
+		# Tick 2: the final CI passed.
+		st2 = h1.state
+		_set_ci(st2, 4, "green")
+		h2, out2 = _p2_tick(st2, env={**GREEN_ENV, **env})
+		self._assert_merged_on_hold(h2, out2, 4, held_suffix)
+		return h2, out2
+
+	def test_pending_then_green_holder_merges_on_the_next_tick(self) -> None:
+		self._pending_then_green({}, "")
+
+	def test_pending_then_green_holder_merges_on_the_next_multi_tick(self) -> None:
+		_, out = self._pending_then_green({MAXH: "2"}, " holders=1")
+		self.assertIn(f"MERGE_LEASE_HOLDER_REDISPATCH pr=4 base=main head={_sha(4)} outcome=skipped reason=merged_on_hold blocker=-\n", out)
+
+	def test_two_holders_only_the_green_one_merges(self) -> None:
+		h, out = _p2_tick(self._multi({4: "green", 6: "running"}), env={MAXH: "2", **GREEN_ENV})
+		merged = h.state.get("merged", [])
+		self.assertEqual(len(merged), 1, out)
+		self.assertIn(_sha(4), merged[0])
+		self.assertNotIn(_sha(6), " ".join(merged[0]))
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=merged_on_hold reason=head_approved_green", out)
+		self.assertNotIn("pr=6 base=main mode=tick outcome=merge", out)
+		self.assertIn("MERGE_LEASE pr=6 base=main mode=tick outcome=held reason=", out)
+		self.assertIn("MERGE_LEASE_HOLDER_REDISPATCH pr=4 base=main", out)
+		self.assertRegex(out, r"MERGE_LEASE_HOLDER_REDISPATCH pr=4 base=main head=\w+ outcome=skipped reason=merged_on_hold ")
+		self.assertNotRegex(out, r"MERGE_LEASE_HOLDER_REDISPATCH pr=6 [^\n]*reason=merged_on_hold")
+
+	def test_holder_with_ci_running_makes_no_merge_call(self) -> None:
+		for env in ({}, {MAXH: "2"}):
+			h, out = _p2_tick(self._holder(ci="running"), env={**GREEN_ENV, **env})
+			self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=", out, env)
+			self.assertNotIn("merged", h.state, env)
+			self.assertNotIn("merge_on_hold", out, env)
+			self.assertEqual(sum("pulls/4/merge" in c or "pr merge" in c for c in h.calls), 0, env)
+
+	def test_red_holder_never_merges(self) -> None:
+		for env in ({}, {MAXH: "2"}):
+			h, out = _p2_tick(self._holder(ci="red"), env={**GREEN_ENV, **env})
+			self.assertNotIn("merged", h.state, env)
+			self.assertNotIn("merged_on_hold", out, env)
+
+	def test_block_label_listed_or_live_stops_the_merge(self) -> None:
+		for env in ({}, {MAXH: "2"}):
+			# Listed and live.
+			st = self._holder()
+			st["labels"]["4"] = ["ai:needs-human"]
+			h, out = _p2_tick(st, env={**GREEN_ENV, **env})
+			self.assertNotIn("merged", h.state, env)
+			self.assertNotIn("merged_on_hold", out, env)
+			# Live only: added after the listing.
+			st = self._holder()
+			st["labels"]["4"] = ["ai:needs-human"]
+			h, out = _p2_tick(st, labels={"4": []}, env={**GREEN_ENV, **env})
+			self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=merge_on_hold_skipped reason=blocked_by_ai:needs-human\n", out, env)
+			self.assertNotIn("merged", h.state, env)
+
+	def test_stale_base_refuses_and_keeps_the_redispatch(self) -> None:
+		for env in ({}, {MAXH: "2"}):
+			st = self._holder()
+			del st["compare"]
+			h, out = _p2_tick(st, env={**GREEN_ENV, **env})
+			self.assertRegex(out, r"MERGE_LEASE pr=4 base=main mode=tick outcome=merge_on_hold_skipped reason=base_\w+\n")
+			self.assertNotIn("merged", h.state, env)
+			self.assertNotIn("reason=merged_on_hold", out, env)
+
+	def test_moved_head_never_merges(self) -> None:
+		# The listing (and its green reads) name a head the PR no longer has.
+		moved = "e" * 40
+		for env in ({}, {MAXH: "2"}):
+			st = self._holder()
+			_head_gate(st, moved)
+			_set_ci(st, 4, "green", sha=moved)
+			h, out = _p2_tick(st, env={**GREEN_ENV, **env}, listing=[_pull(4, sha=moved)])
+			self.assertNotIn("merged", h.state, (env, out))
+			self.assertNotIn("merged_on_hold", out, env)
+
+	def test_kill_switches_make_no_merge_call(self) -> None:
+		for sw in ({"ENABLE_AUTO_MERGE": "false"}, {"MERGE_LEASE_READY_GRANT_ENABLED": "false"}):
+			for env in ({}, {MAXH: "2"}):
+				h, out = _p2_tick(self._holder(), env={**GREEN_ENV, **sw, **env})
+				self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=merge_on_hold_skipped reason=disabled\n", out, (sw, env))
+				self.assertNotIn("merged", h.state, (sw, env))
+
+	def test_merge_controller_owning_the_pr_makes_no_merge_call(self) -> None:
+		prelude = "_mc_owns_enabled() { return 0; }\n_mc_owns() { return 0; }\n"
+		for env in ({}, {MAXH: "2"}):
+			st = self._holder()
+			h = _Harness(st)
+			res = h.train_fn(prelude + '_mt_merge_lease_tick "${PRS_JSONL}" ""',
+				{"PRS_JSONL": _p2_jsonl(st["pulls"], st["labels"]), **GREEN_ENV, **env})
+			out = res.stdout + res.stderr
+			self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=merge_on_hold_skipped reason=merge_controller_owns\n", out, env)
+			self.assertNotIn("merged", h.state, env)
+
+	def test_second_tick_after_the_merge_releases_the_closed_holder(self) -> None:
+		for env in ({}, {MAXH: "2"}):
+			h1, out1 = _p2_tick(self._holder(), env={**GREEN_ENV, **env})
+			self.assertIn("outcome=merged_on_hold", out1, env)
+			st2 = h1.state
+			st2.pop("merged", None)
+			st2["closed"] = [4]
+			st2["closed_merged"] = [4]
+			# The closed PR has left the open listing (another PR keeps it
+			# non-empty, as in test_released_metric_reports_whether_the_holder_merged).
+			st2["pulls"] = [_pull(5)]
+			h2, out2 = _p2_tick(st2, env={**GREEN_ENV, **env})
+			self.assertRegex(out2, r"MERGE_LEASE pr=4 base=main mode=tick outcome=released reason=holder_closed held_s=(\d+|-) merged=true\n")
+			self.assertNotIn("merged", h2.state, env)
+			self.assertNotIn("merge_on_hold", out2, env)
+			self.assertEqual(_review_dispatches(h2), [], env)
+
+
 class Wiring(unittest.TestCase):
 	def test_both_grant_sites_try_the_merge_before_the_dispatch(self) -> None:
 		text = TRAIN.read_text()
 		self.assertEqual(text.count("_mt_merge_lease_grant_merge \"$(jq -c --argjson n"), 2)
 		self.assertEqual(text.count("_mt_merge_lease_requeue_released \""), 2)
 		self.assertNotIn("MERGE_LEASE_MERGE_ON_GRANT_ENABLED", text, "no new env var (issue #11331 section 18.E)")
+
+	def test_both_tick_paths_try_the_merge_on_hold(self) -> None:
+		# Issue #12846.
+		text = TRAIN.read_text()
+		single = text[text.index("\n_mt_merge_lease_tick()\n"):text.index("\n_mt_merge_lease_holder_redispatch_on()\n")]
+		multi = text[text.index("\n_mt_merge_lease_tick_multi()\n"):]
+		multi = multi[:multi.index("\n}\n")]
+		for body in (single, multi):
+			self.assertIn("outcome=merged_on_hold reason=head_approved_green", body)
+			self.assertIn("outcome=merge_on_hold_skipped reason=merge_controller_owns", body)
+			self.assertIn("outcome=merge_on_hold_skipped reason=${_MT_MERGE_ON_GRANT_REASON:-unknown}", body)
+		held = multi.index("outcome=held reason=${tm_held_why} holders=${tm_count}")
+		merge = multi.index('_mt_merge_lease_grant_merge "${tm_mh_row}" "${tm_base}"')
+		redispatch = multi.index("_mt_merge_lease_holder_redispatch \"${tm_base}\"")
+		self.assertLess(held, merge)
+		self.assertLess(merge, redispatch)
+		self.assertIn('"${tm_rd_released}" "${tm_mh_merged}" || return 0', multi)
+		self.assertNotIn("MERGE_LEASE_MERGE_ON_HOLD", text, "no new env var (issue #12846)")
 
 
 if __name__ == "__main__":
