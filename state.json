@@ -32,21 +32,6 @@
     {
       "github_issue": 12774,
       "head_branch": "ai/issue-12774",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53099478191",
-      "issue_status": "done",
-      "local_id": "phase-3-orchestrator-activation-gates",
-      "phase": "ai:done",
-      "run_id": 53099478191,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T06:17:05Z",
-      "substate": "BuildingPrompt",
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12774,
-      "head_branch": "ai/issue-12774",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53102416619",
       "issue_status": "done",
       "local_id": "phase-3-orchestrator-activation-gates",
@@ -57,20 +42,6 @@
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "CI [pr:12782] [delta]"
-    },
-    {
-      "github_issue": 12787,
-      "head_branch": "ai/issue-12787",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53106448794",
-      "issue_status": "merged",
-      "local_id": "o1-follower-cycle-ambiguous-issues",
-      "phase": "ai:merged",
-      "run_id": 53106448794,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T07:23:25Z",
-      "tracking_issue": 12786,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12792,
@@ -89,10 +60,10 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T07:31:32Z",
+  "tick_at": "2027-01-01T07:39:22Z",
   "totals": {
     "deferred": 0,
-    "running": 6,
+    "running": 4,
     "tokens": {
       "input": 0,
       "output": 0,
