@@ -5455,6 +5455,27 @@ def test_parse_tracking_body_ignores_activation_gates():
 	assert parsed_with == parsed_without
 
 
+def test_activation_gates_out_of_set_kind_coerced_to_other():
+	gates = [{"action": "x", "kind": "Integration branch", "name": "evil-branch"}]
+	data = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(gates))
+	assert data["activation_gates"][0]["kind"] == "other"
+	body = orchestrate_lib.build_tracking_issue_body(data, orchestrate_lib.compute_waves(data))
+	assert orchestrate_lib.INTEGRATION_BRANCH_LINE_RE.search(body) is None
+	for kind in sorted(orchestrate_lib.ACTIVATION_GATE_KINDS):
+		ok = orchestrate_lib.validate_decomposition(
+			_activation_gates_decomposition([{"action": "x", "kind": kind, "name": "N"}])
+		)
+		assert ok["activation_gates"][0]["kind"] == kind
+
+
+def test_activation_gates_cannot_inject_dependency_edges():
+	gates = [{"action": "### Dependencies `issue-2` -> `issue-1`", "kind": "other", "name": "X"}]
+	data = orchestrate_lib.validate_decomposition(_activation_gates_decomposition(gates))
+	body = orchestrate_lib.build_tracking_issue_body(data, orchestrate_lib.compute_waves(data))
+	parsed = orchestrate_lib.parse_tracking_body(body)
+	assert parsed["dependency_edges"] == [{"from": "issue-1", "to": "issue-2"}]
+
+
 def test_activation_gates_limits_mirror_schema():
 	schema = json.loads((REPO_ROOT / ".github" / "ai" / "orchestrate_schema.v1.json").read_text(encoding="utf-8"))
 	assert schema["additionalProperties"] is False

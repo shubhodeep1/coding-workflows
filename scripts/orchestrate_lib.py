@@ -80,6 +80,14 @@ TRACKING_BODY_CHECKED_STATUSES: set[str] = {"merged", "closed", "skipped"}
 ACTIVATION_GATES_MAX_ITEMS = 50
 ACTIVATION_GATE_FIELD_MAX_LENGTHS: dict[str, int] = {"action": 500, "kind": 32, "name": 128}
 ACTIVATION_GATES_HEADING = "### Activation gates (human \u2014 performed at /deploy-activate)"
+# Documented ``kind`` values. An out-of-set kind is coerced to "other" (not
+# rejected: validation runs after the decomposer retry loop), so model text
+# such as "Integration branch" cannot start a gate line that
+# INTEGRATION_BRANCH_LINE_RE would read as the integration-branch line.
+ACTIVATION_GATE_KINDS: frozenset[str] = frozenset({
+	"secret", "repo-var", "env-var", "external-account", "do-mutation",
+	"cf-mutation", "dns", "manual-qa", "stable-release", "other",
+})
 
 
 def tracking_body_sync_hash(body: str) -> str:
@@ -215,8 +223,8 @@ def _normalize_activation_gates(raw: Any) -> list[dict[str, str]]:
 
 	Raises OrchestrateError for a non-list, too many entries, a non-object
 	entry, unknown keys, or a missing / non-string / empty / over-long
-	``action``, ``kind`` or ``name``. ``kind`` is not checked against the
-	allowed list (display-only field; the prompt and schema name the values).
+	``action``, ``kind`` or ``name``. A ``kind`` outside
+	ACTIVATION_GATE_KINDS is replaced with ``other`` rather than rejected.
 	"""
 	if not isinstance(raw, list):
 		raise OrchestrateError("activation_gates must be an array if present")
@@ -248,6 +256,8 @@ def _normalize_activation_gates(raw: Any) -> list[dict[str, str]]:
 					f"activation_gates[{gidx}].{field} exceeds {max_len} chars"
 				)
 			entry[field] = collapsed
+		if entry["kind"] not in ACTIVATION_GATE_KINDS:
+			entry["kind"] = "other"
 		normalized.append(entry)
 	return normalized
 
@@ -258,10 +268,12 @@ def _render_activation_gate_text(value: Any) -> str:
 	Escaping ``[``/``]`` keeps model-written gate text from forming a
 	``- [ ]`` checkbox row that lint-plan-archival's CHECKBOX_RE,
 	TRACKING_BODY_ISSUE_LINE_RE or parse_tracking_body would read as a
-	real sub-issue row. GitHub renders ``\\[`` as ``[``.
+	real sub-issue row. GitHub renders ``\\[`` as ``[``. Escaping ``#``
+	keeps gate text from containing the ``### Dependencies`` substring that
+	parse_tracking_body splits on.
 	"""
 	text = _collapse_activation_gate_text(str(value if value is not None else ""))
-	return text.replace("[", "\\[").replace("]", "\\]")
+	return text.replace("[", "\\[").replace("]", "\\]").replace("#", "\\#")
 
 
 def _detect_cycles(issue_ids: set[str], edges: list[dict[str, str]]) -> None:
