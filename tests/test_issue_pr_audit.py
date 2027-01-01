@@ -994,6 +994,10 @@ def test_redacted_repo_ignores_producer_body_markers() -> None:
 	assert "noop" not in ipa.waste_signals(closed, None, [], _settings(redacted_repo=True))
 	# Label-based attribution is unchanged for redacted items.
 	assert ipa.clean_category(_item(labels=["ai:orchestrator-managed"]), None, _settings(redacted_repo=True)) == "orchestrator_issue_clean"
+	# AUD-003 (#12807): the orchestrator provenance body text is a body marker too.
+	provenance = _item(body="intro\n<!-- ai-orchestrator-provenance: project=1 -->\n")
+	assert ipa.creating_automation(provenance, None) == "orchestrator"
+	assert ipa.creating_automation(provenance, None, body_markers=False) == ""
 
 
 def test_redacted_repo_ignores_audit_fix_marker() -> None:
@@ -3571,3 +3575,127 @@ def test_autopilot_telegram_cause_is_the_note() -> None:
 	_, digest, _, _ = _ap_run(transport)
 	text = "\n".join(ipa.render_telegram(digest, None, "2026-11-27", "https://example.invalid/report", now=NOW))
 	assert "plan autopilot has not audited for 2d 1h" in text and "tracking issue #12" in text
+
+
+# --- AUD-003 (#12807): redacted entries' automation category, times and peer ----
+
+
+SECRET_REPO = "owner/secret"
+
+
+def _secret_item(number: int, **fields) -> dict:
+	return ipa.normalize_item(SECRET_REPO, _issue(number, repo=SECRET_REPO, **fields))
+
+
+def _classify_redacted(window: list[dict], login: str = "pipeline-bot") -> tuple[dict, str]:
+	display = ipa.repo_display(SECRET_REPO, True)
+	raw = {"run_id": 1, "listing_start": ipa.fmt_time(NOW), "pipeline_login": login, "details": {}, "repos": [
+		{"name": SECRET_REPO, "display": display, "redacted": True, "status": "ok", "cursor": _iso(24), "window": window, "open": []},
+	]}
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	return digest, ipa.render_model_input(digest)
+
+
+def _entry_block(text: str, display: str) -> str:
+	return text.split(f"### {display}\n", 1)[1].split("\n### ", 1)[0]
+
+
+def test_redacted_automation_category_mapping() -> None:
+	assert ipa.redacted_automation_category("") == "person"
+	assert ipa.redacted_automation_category("ai-implement") == "ai-implement"
+	assert ipa.redacted_automation_category("orchestrator") == "orchestrator"
+	assert ipa.redacted_automation_category("workflow-heal") == "workflow-heal"
+	assert ipa.redacted_automation_category("workflow-heal:secret_source") == "workflow-heal"
+	assert ipa.redacted_automation_category("auto:secret-slug") == "auto"
+	assert ipa.redacted_automation_category("secret-app[bot]") == "bot"
+	assert ipa.redacted_automation_category("unblock-judge") == "unknown"
+	assert ipa.redacted_automation_category(None) == "unknown"  # type: ignore[arg-type]
+	assert set(ipa.REDACTED_AUTOMATION_CATEGORIES) == {"ai-implement", "orchestrator", "workflow-heal", "auto", "bot", "person", "unknown"}
+
+
+def test_redacted_entry_renders_category_and_times_only() -> None:
+	item = _secret_item(9, pr=True, title="Secret title", author="secret-user", labels=["secret-label"], head={"ref": "ai/issue-9"},
+		state="closed", created_at=_iso(5), closed_at=_iso(1))
+	digest, text = _classify_redacted([item])
+	display = f"{ipa.repo_display(SECRET_REPO, True)}#9"
+	block = _entry_block(text, display)
+	assert "- creating automation: ai-implement" in block
+	assert f"- created {_iso(5)}; closed {_iso(1)}" in block
+	for secret in ("Secret title", "secret-user", "secret-label", "ai/issue-9", SECRET_REPO):
+		assert secret not in text
+
+
+def test_redacted_auto_head_renders_auto_category_only() -> None:
+	auto_pr = _secret_item(12, pr=True, head={"ref": "auto/secret-slug-12"}, created_at=_iso(5))
+	bot_issue = _secret_item(13, author="secret-app[bot]", association="NONE", created_at=_iso(5))
+	marker_issue = _secret_item(14, author="pipeline-bot", association="NONE", created_at=_iso(5),
+		body="<!-- check-failure-triage:fp=" + "a" * 64 + " -->\nbody")
+	_, text = _classify_redacted([auto_pr, bot_issue, marker_issue])
+	label = ipa.repo_display(SECRET_REPO, True)
+	assert "- creating automation: auto" in _entry_block(text, f"{label}#12")
+	assert "- creating automation: bot" in _entry_block(text, f"{label}#13")
+	# Body markers never attribute a redacted item (D7, #12099).
+	assert "- creating automation: person" in _entry_block(text, f"{label}#14")
+	assert "secret-slug" not in text and "secret-app" not in text and "check-triage" not in text
+	assert "- closed -" not in text and "; closed -" in _entry_block(text, f"{label}#12")
+
+
+def test_redacted_duplicate_title_names_peer_label() -> None:
+	first = _secret_item(21, title="Secret duplicate", created_at=_iso(6))
+	second = _secret_item(22, title="Secret duplicate", created_at=_iso(5))
+	digest, text = _classify_redacted([first, second])
+	label = ipa.repo_display(SECRET_REPO, True)
+	entries = {entry["number"]: entry for entry in digest["items"]}
+	assert "duplicate_title" in entries[22]["signals"] and entries[22]["duplicate_peer"] == 21
+	assert f"- duplicate_title peer: {label}#21" in _entry_block(text, f"{label}#22")
+	assert f"- duplicate_title peer: {label}#22" in _entry_block(text, f"{label}#21")
+	assert "Secret duplicate" not in text and SECRET_REPO not in text
+
+
+def test_waste_signals_duplicate_match_records_listed_same_repo_peer_only() -> None:
+	settings = _settings()
+	item = _item(number=2, title="Same title", created_at=_iso(5))
+	listed = _item(number=1, title="Same title", created_at=_iso(6))
+	match: dict = {}
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, listed], settings, duplicate_match=match)
+	assert match == {"number": 1}
+	state_peer = {"created_at": _iso(6), "number": 1, "title_hash": ipa.title_hash(ipa.normalize_title("Same title"))}
+	match = {}
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, state_peer], settings, duplicate_match=match)
+	assert match == {}
+	other_repo = ipa.normalize_item("owner/other", _issue(1, repo="owner/other", title="Same title", created_at=_iso(6)))
+	match = {}
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, other_repo], settings, duplicate_match=match)
+	assert match == {}
+
+
+def test_redacted_render_fails_closed_on_unexpected_values() -> None:
+	entry = {"display": "private:abc#1", "repo": SECRET_REPO, "redacted": True, "is_pr": False, "state": "open",
+		"automation_category": "auto:secret-slug", "created_display": "secret text", "closed_display": None,
+		"signals": ["duplicate_title"], "duplicate_peer": True}
+	lines: list[str] = []
+	ipa._render_entry(entry, lines)
+	text = "\n".join(lines)
+	assert "- creating automation: unknown" in text and "- created ?; closed -" in text
+	assert "secret" not in text and "duplicate_title peer" not in text
+
+
+def test_unredacted_entry_render_unchanged() -> None:
+	entry = {
+		"display": f"https://github.com/{HOST}/pull/5", "repo": HOST, "redacted": False, "is_pr": True, "state": "closed", "state_reason": None,
+		"author": "alice", "author_association": "OWNER", "automation": "ai-implement", "automation_category": "ai-implement",
+		"created_at": _iso(5), "closed_at": _iso(1), "merged_at": None, "created_display": _iso(5), "closed_display": _iso(1),
+		"labels": ["ai:implement"], "head_ref": "ai/issue-5", "stats": {}, "signals": ["duplicate_title"], "duplicate_peer": 4,
+		"title": "Title five", "body": "", "comments": [],
+	}
+	lines: list[str] = []
+	ipa._render_entry(entry, lines)
+	assert lines == [
+		f"### https://github.com/{HOST}/pull/5",
+		"- kind: pull request; state: closed",
+		"- author: alice (OWNER); creating automation: ai-implement",
+		f"- created {_iso(5)}; closed {_iso(1)}; merged -",
+		ipa.wrap_untrusted("labels: ai:implement; head ref: ai/issue-5", "labels-and-head-ref"),
+		"- tier-1 signals: duplicate_title",
+		ipa.wrap_untrusted("Title five", "title"),
+	]
