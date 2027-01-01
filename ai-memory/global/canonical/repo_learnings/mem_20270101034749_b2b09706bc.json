@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Most of the merged implementation PRs include a changelog.d fragment. The ones that change workflow or script behavior also include an agents.d fragment. Plans should list both fragment paths in the expected file set, and the fragment name should match the issue number or heal/wfopt slug.",
+  "fingerprint": "87c19b03554895022ca3fc97d5348ad85631aa0af565434918a9fd9527f272c6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53083889259",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53083889259",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12743",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12744",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12747",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12750",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12745",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12746",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12748",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12753"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101034749_b2b09706bc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Repo convention: PRs add a changelog.d/<issue-or-slug>.md fragment, and add an agents.d/<slug>.md fragment for behavior or log-prefix documentation. They do not edit agents.md directly.",
+  "timestamps": {
+    "created_at": "2027-01-01T03:47:49Z",
+    "promoted_at": "2027-01-01T03:48:32Z",
+    "superseded_at": null
+  }
+}
