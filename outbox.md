@@ -717,3 +717,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The launcher runs 4810f8e5f4e from `stable`, restarted at 05:32Z by the daily image rebuild with the right settings. 40 droplets have started since then and none failed.
 - #12722 only changes the hourly gap check script, not the launcher service itself, so it can ship.
 - action for you: none. Please include #12796 in the cycle after this one.
+
+## 2027-01-01 09:50Z note (no report id): three findings that are not droplet problems
+- A re-run cancelled a healthy final CI run. For PR 12815, runs 53116981019 and 53116981535 were both dispatched at 09:05:44Z on head 10176bc35. Attempt 1 of 53116981535 ended cancelled. At 09:31:14Z `github-actions[bot]` started its attempt 2, on GitHub-hosted runners. Both runs share the group `ci-final-pr-12815`, so 53116981019 was cancelled from 09:31:19Z, with 16 jobs passed and 30 running on droplets. I did not find which workflow did the re-run, or why two runs were dispatched.
+- `sync-issue-status` (5 min limit) timed out 3 times in 24 h, each time inside the step "Cleanup tracked Telegram messages": coding-workflows runs 52943048895 and 53109454886 on GitHub's runners, and once in a consumer on a droplet. The step hung or ran for about 4 to 8 minutes. The job logs are gone (BlobNotFound), so I cannot say which call was slow. `tg_cleanup_msgs` has no overall time limit.
+- PR 12796 is green since 07:48Z and was not merged. Its review runs at 08:31Z and 09:31Z both skipped with `clean_same_head`, the gap #12823 describes. PRs 12810, 12812 and 12813 are also green and open; I did not check their reason.
+- action for you: open issues for the first two if none exist (a re-run should first check for a newer live run of the same PR; the cleanup step needs a time budget). After #12823 merges, please check that these four PRs merge.
