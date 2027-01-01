@@ -1941,7 +1941,14 @@ def _runtime_credential_sources_12773() -> list[tuple[str, str, str]]:
 def test_runtime_credential_rule_is_aligned_in_all_five_prompt_locations() -> None:
 	for name, kind, raw in _runtime_credential_sources_12773():
 		text = " ".join(raw.split())
+		# Assert inside the credential rule itself, not anywhere in the prompt.
+		anchor = "Run-time credentials:" if kind == "plan" else "Credentials and setup never block"
+		rule_start = raw.index(anchor)
+		rule_end = raw.find("\n          10." if name.startswith(".github") else "\n- ", rule_start)
+		rule = " ".join(raw[rule_start:rule_end if rule_end != -1 else len(raw)].split())
+		assert "do not emit BLOCKED for it;" not in rule, name
 		for phrase in RUNTIME_CREDENTIAL_ALIGNMENT_PHRASES:
+			assert phrase in rule, (name, "outside the credential rule", phrase)
 			assert phrase in text, (name, phrase)
 		assert "`SETUP REQUIRED:`" in text, name
 		if kind == "plan":

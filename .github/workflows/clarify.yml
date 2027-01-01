@@ -1921,6 +1921,7 @@ jobs:
              response such as signer-key rotation).
              Choose undecided branch names from repository conventions and refer
              to future commits symbolically rather than blocking on their SHA.
+             Besides those two credential cases, emit `BLOCKED:` in one more case:
              Only when the task depends on the content of an auth-walled or
              private URL absent from the issue and repository, emit exactly
              `BLOCKED: <short reason>` instead of Q/Choices.
