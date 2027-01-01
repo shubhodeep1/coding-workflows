@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Everything AUD-007 asks for is already on main. `TRACKER_PARKING_LABELS` (`scripts/issue_pr_audit.py:172-182`) lists `ai:operator-step`, `ai:retro`, `ai:security-audit`, `ai:auto-heal-source` and `ai:plan-autopilot`, plus four more. `ISSUE_PR_AUDIT_TRACKER_LABELS` overrides the list (`:168-171`, `:409-415`). `ai:plan-decision` is still blockable (`:169-171`). `blocked_latch` returns `\"\"` for a tracker issue before the `stalled_pipeline` branch (`:1760-1761`, `:1788`). This came from #10454 and #12369, and GitHub shows both closed as completed. The one place the code differs from AUD-007 is that a tracker issue with a hard label such as `ai:needs-human` is still not reported. That was a deliberate choice in the approved #10454 plan: `docs/completed/issue-pr-audit-act-and-operator-steps-plan.md` line 130 says such an item \"is never reported as blocked\", line 253 puts the tracker check before the `HARD_BLOCK_LABELS` check, and line 385 requires that \"`ai:security-audit` plus `ai:needs-human` yields none\". The test at `tests/test_issue_pr_audit.py:1183` locks this in. AUD-007 says itself that it is an untrusted recommendation to re-check, so reversing an approved design on its word (options B and C) would go against that plan. The planner should produce an empty plan with no file changes and no steps that act on GitHub. An operator who wants hard labels to win can still do it: `ISSUE_PR_AUDIT_TRACKER_LABELS` can narrow the list, or set to `none` it turns the exclusion off and restores the old latch (the test at `:1188-1192` shows this).",
+  "fingerprint": "e5cf221a2d5992e278a93cbd5a61ed508ae32217766859df23fa8ce911928e01",
+  "lineage": {
+    "issue_number": 12805,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53101355026",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53101355026",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12805"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20270101064133_d93936f9eb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12805,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53101355026"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12805",
+  "timestamps": {
+    "created_at": "2027-01-01T06:41:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
