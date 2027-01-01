@@ -251,13 +251,16 @@ def test_auto_merge_is_enabled_only_by_the_verify_job() -> None:
 	assert sync_section.count("gh pr merge") == 3
 	assert sync_section.count("--disable-auto") == 1
 	assert sync_section.count('--match-head-commit "${MERGE_HEAD_SHA}"') == 2
-	assert text.count("gh pr merge") - sync_section.count("gh pr merge") == 1
+	# The verify job's auto-merge call plus its #12881 direct-merge fallback.
+	assert text.count("gh pr merge") - sync_section.count("gh pr merge") == 2
 	run = _verify_step("verify_publish")["run"]
+	assert run.count("gh pr merge") == 2
 	success = run.index("-f state=success")
 	merge = run.index('gh pr merge "${PR_NUMBER}"')
 	assert success < merge
 	assert run.index('if [ "${VERIFIED:-}" = "true" ]; then') < merge
 	assert '--auto --squash --match-head-commit "${PUSHED_SHA}"' in run
+	assert run.index("--auto --squash") < run.index('--repo "${GITHUB_REPOSITORY}" --squash --match-head-commit "${PUSHED_SHA}"')
 	assert "gh pr merge" not in commit_run[:sync_start] + commit_run[sync_end:]
 	assert 'AUTO_MERGE="pending_verify"' in commit_push["run"]
 	steps = [step.get("id") for step in _verify_job()["steps"]]
@@ -925,3 +928,254 @@ def test_head_gate_step_constants_match_the_review_helper() -> None:
 	assert f'--arg i "{consts["REVIEW_HEAD_GATE_UPDATER_INTEGRITY_CONTEXT"]}"' in run
 	assert '--arg v "${VERIFY_STATUS_CONTEXT}"' in run
 	assert _verify_job()["env"]["VERIFY_STATUS_CONTEXT"] == consts["REVIEW_HEAD_GATE_UPDATER_VERIFY_CONTEXT"]
+
+
+# ── Direct merge when auto-merge loses the checks race (#12881) ─────────
+
+
+UNSTABLE_REFUSAL = "GraphQL: Pull request Pull request is in unstable status (enablePullRequestAutoMerge)\n"
+CLEAN_REFUSAL = "GraphQL: Pull request Pull request is in clean status (enablePullRequestAutoMerge)\n"
+DIRECT_MERGE_CALL = ["pr", "merge", "77", "--repo", REPO, "--squash", "--match-head-commit", PUSHED_SHA]
+FAKE_DIRECT_GH = '''#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+token = os.environ.get("GH_TOKEN", "")
+log = os.environ["FAKE_GH_LOG"]
+with open(log, "a") as out:
+    out.write(json.dumps({"args": args, "token": token}) + "\\n")
+def emit(data):
+    if "--jq" in args:
+        flt = args[args.index("--jq") + 1]
+        res = subprocess.run(["jq", "-r", flt], input=json.dumps(data), capture_output=True, text=True, check=True)
+        sys.stdout.write(res.stdout)
+    else:
+        print(json.dumps(data))
+if args[:3] == ["api", "-X", "POST"]:
+    sys.exit(0)
+if args[:2] == ["pr", "merge"]:
+    if "--auto" in args:
+        sys.stderr.write(os.environ.get("FAKE_AUTO_STDERR", ""))
+        sys.exit(int(os.environ.get("FAKE_AUTO_RC", "0")))
+    sys.exit(int(os.environ.get("FAKE_DIRECT_RC", "0")))
+if len(args) >= 3 and args[:2] == ["api", "--paginate"] and "/check-runs" in args[2]:
+    seq = json.loads(os.environ["FAKE_CHECKS_SEQ"])
+    counter = log + ".n"
+    n = int(open(counter).read()) if os.path.exists(counter) else 0
+    open(counter, "w").write(str(n + 1))
+    item = seq[min(n, len(seq) - 1)]
+    if item is None:
+        sys.exit(1)
+    emit({"total_count": len(item), "check_runs": item})
+    sys.exit(0)
+if len(args) >= 2 and args[0] == "api" and args[1] == "repos/octo/consumer/pulls/77":
+    emit(json.loads(os.environ["FAKE_PR_JSON"]))
+    sys.exit(0)
+sys.exit(1)
+'''
+
+
+def _check_run(name: str, status: str = "completed", conclusion: str | None = "success") -> dict:
+	return {"name": name, "status": status, "conclusion": conclusion}
+
+
+SETTLED = [_check_run("Workflow Ref Pinning Gate"), _check_run("lint", conclusion="skipped"), _check_run("docs", conclusion="neutral")]
+PENDING = [_check_run("Workflow Ref Pinning Gate"), _check_run("lint", "in_progress", None)]
+
+
+def _run_direct_merge(tmp_path: Path, auto_rc: int = 1, auto_stderr: str = UNSTABLE_REFUSAL,
+	checks: list | None = None, direct_rc: int = 0, pr: dict | None = None, verified: str = "true",
+	wrapper_tests: str = "") -> tuple[subprocess.CompletedProcess, list[dict], dict]:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required to emulate gh --jq")
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir(parents=True)
+	gh = bin_dir / "gh"
+	gh.write_text(FAKE_DIRECT_GH, encoding="utf-8")
+	gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+	log = tmp_path / "gh.log"
+	output = tmp_path / "out"
+	output.write_text("", encoding="utf-8")
+	step = _verify_step("verify_publish")
+	env = {
+		**{k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GH_", "FAKE_", "UPDATER_DIRECT_MERGE_"))},
+		"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+		"GITHUB_OUTPUT": str(output),
+		"GITHUB_REPOSITORY": REPO,
+		"GITHUB_RUN_ID": "1",
+		"PR_NUMBER": "77",
+		"PUSHED_SHA": PUSHED_SHA,
+		"VERIFIED": verified,
+		"WRAPPER_TESTS_OUTCOME": wrapper_tests,
+		"VERIFY_STATUS_CONTEXT": STATUS_CONTEXT,
+		"STATUS_TOKEN": "job-token",
+		"MERGE_TOKEN": "pat-token",
+		"UPDATER_DIRECT_MERGE_POLL_ATTEMPTS": "3",
+		"UPDATER_DIRECT_MERGE_POLL_SECONDS": "0",
+		"FAKE_GH_LOG": str(log),
+		"FAKE_AUTO_RC": str(auto_rc),
+		"FAKE_AUTO_STDERR": auto_stderr,
+		"FAKE_DIRECT_RC": str(direct_rc),
+		"FAKE_CHECKS_SEQ": json.dumps([SETTLED] if checks is None else checks),
+		"FAKE_PR_JSON": json.dumps(pr if pr is not None else {"merged": False, "head": {"sha": PUSHED_SHA}}),
+	}
+	result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+	calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+	outputs = dict(line.partition("=")[::2] for line in output.read_text(encoding="utf-8").splitlines() if "=" in line)
+	return result, calls, outputs
+
+
+def _merge_calls(calls: list[dict]) -> list[dict]:
+	return [call for call in calls if call["args"][:2] == ["pr", "merge"]]
+
+
+def _check_reads(calls: list[dict]) -> list[dict]:
+	return [call for call in calls if call["args"][:2] == ["api", "--paginate"]]
+
+
+def _direct_line(result: subprocess.CompletedProcess) -> list[str]:
+	return [line for line in result.stdout.splitlines() if "stage=direct_merge" in line]
+
+
+def test_direct_merge_structure() -> None:
+	assert _verify_job()["timeout-minutes"] == 21
+	step = _verify_step("verify_publish")
+	assert step["env"]["UPDATER_DIRECT_MERGE_POLL_ATTEMPTS"] == "15"
+	assert step["env"]["UPDATER_DIRECT_MERGE_POLL_SECONDS"] == "20"
+	run = step["run"]
+	assert "${{" not in run
+	assert '"${UPDATER_DIRECT_MERGE_POLL_ATTEMPTS:-15}"' in run
+	assert '"${UPDATER_DIRECT_MERGE_POLL_SECONDS:-20}"' in run
+	for line in run.splitlines():
+		if "gh pr merge" in line:
+			assert "--admin" not in line
+			assert '--match-head-commit "${PUSHED_SHA}"' in line
+	hold = run.index('AUTO_MERGE="held_wrapper_tests"')
+	refusal = run.index("is in (clean|unstable) status")
+	direct = run.index('--repo "${GITHUB_REPOSITORY}" --squash --match-head-commit "${PUSHED_SHA}"')
+	assert run.index('if [ "${VERIFIED:-}" = "true" ]; then') < hold < refusal < direct
+	assert direct < run.index('echo "::warning::UPDATER_PR_VERIFY release manifest verification outcome is')
+	assert "commits/${PUSHED_SHA}/check-runs?per_page=100" in run
+	gate = _verify_step("verify_head_gate")
+	assert gate["env"]["PUBLISH_AUTO_MERGE"] == "${{ steps.verify_publish.outputs.auto_merge }}"
+
+
+def test_accepted_auto_merge_makes_no_extra_calls(tmp_path: Path) -> None:
+	result, calls, outputs = _run_direct_merge(tmp_path, auto_rc=0, auto_stderr="")
+	assert result.returncode == 0, result.stderr
+	assert len(_merge_calls(calls)) == 1
+	assert not _check_reads(calls)
+	assert not any(call["args"][:2] == ["api", "repos/octo/consumer/pulls/77"] for call in calls)
+	assert outputs["auto_merge"] == "enabled"
+	assert not _direct_line(result)
+
+
+def test_unstable_refusal_waits_for_checks_then_merges_at_the_head(tmp_path: Path) -> None:
+	result, calls, outputs = _run_direct_merge(tmp_path, checks=[PENDING, SETTLED])
+	assert result.returncode == 0, result.stderr
+	merges = _merge_calls(calls)
+	assert len(merges) == 2
+	assert "--auto" in merges[0]["args"]
+	assert merges[1]["args"] == DIRECT_MERGE_CALL
+	assert merges[1]["token"] == "pat-token"
+	reads = _check_reads(calls)
+	assert len(reads) == 2
+	assert all(read["token"] == "pat-token" for read in reads)
+	assert reads[0]["args"][2] == f"repos/{REPO}/commits/{PUSHED_SHA}/check-runs?per_page=100"
+	assert outputs["auto_merge"] == "merged"
+	assert _direct_line(result) == [f"UPDATER_PR_VERIFY stage=direct_merge outcome=merged reason=ok attempts=2 pr=77 head={PUSHED_SHA}"]
+	assert f"UPDATER_PR_VERIFY outcome=passed reason=ok pr=77 head={PUSHED_SHA} auto_merge=merged" in result.stdout
+	# GitHub's refusal text still reaches the log.
+	assert "is in unstable status" in result.stderr
+
+
+def test_clean_refusal_merges_directly(tmp_path: Path) -> None:
+	result, calls, outputs = _run_direct_merge(tmp_path, auto_stderr=CLEAN_REFUSAL)
+	assert result.returncode == 0, result.stderr
+	assert _merge_calls(calls)[-1]["args"] == DIRECT_MERGE_CALL
+	assert outputs["auto_merge"] == "merged"
+	assert "attempts=1" in _direct_line(result)[0]
+
+
+def test_failed_optional_check_blocks_the_direct_merge(tmp_path: Path) -> None:
+	checks = [[_check_run("Workflow Ref Pinning Gate"), _check_run("lint", conclusion="failure"), _check_run("slow", "queued", None)]]
+	result, calls, outputs = _run_direct_merge(tmp_path, checks=checks)
+	assert result.returncode == 0, result.stderr
+	assert len(_merge_calls(calls)) == 1
+	assert len(_check_reads(calls)) == 1
+	assert outputs["auto_merge"] == "failed"
+	assert "outcome=failed reason=check_failed attempts=1" in _direct_line(result)[0]
+
+
+def test_checks_that_never_settle_are_not_merged(tmp_path: Path) -> None:
+	result, calls, outputs = _run_direct_merge(tmp_path, checks=[PENDING])
+	assert result.returncode == 0, result.stderr
+	assert len(_merge_calls(calls)) == 1
+	assert len(_check_reads(calls)) == 3
+	assert outputs["auto_merge"] == "failed"
+	assert "outcome=failed reason=checks_pending attempts=3" in _direct_line(result)[0]
+	assert "a human must merge it" in result.stdout
+
+
+def test_pending_review_check_run_is_ignored(tmp_path: Path) -> None:
+	checks = [SETTLED + [_check_run("review / codex-agent", "in_progress", None), _check_run("review / gate", conclusion="failure")]]
+	result, calls, outputs = _run_direct_merge(tmp_path, checks=checks)
+	assert result.returncode == 0, result.stderr
+	assert _merge_calls(calls)[-1]["args"] == DIRECT_MERGE_CALL
+	assert outputs["auto_merge"] == "merged"
+
+
+def test_other_refusal_keeps_failed_without_direct_merge(tmp_path: Path) -> None:
+	result, calls, outputs = _run_direct_merge(tmp_path, auto_stderr="GraphQL: Auto merge is not allowed for this repository\n")
+	assert result.returncode == 0, result.stderr
+	assert len(_merge_calls(calls)) == 1
+	assert not _check_reads(calls)
+	assert outputs["auto_merge"] == "failed"
+	assert not _direct_line(result)
+
+
+@pytest.mark.parametrize("verified,wrapper_tests,expected", [
+	("true", "new_failure", "held_wrapper_tests"),
+	("false", "", "skipped_unverified"),
+	("skipped", "", "skipped_unverified"),
+])
+def test_held_or_unverified_release_never_merges(tmp_path: Path, verified: str, wrapper_tests: str, expected: str) -> None:
+	result, calls, outputs = _run_direct_merge(tmp_path, verified=verified, wrapper_tests=wrapper_tests)
+	assert result.returncode == 0, result.stderr
+	assert not _merge_calls(calls)
+	assert not _check_reads(calls)
+	assert outputs["auto_merge"] == expected
+
+
+def test_refused_direct_merge_stays_failed(tmp_path: Path) -> None:
+	result, calls, outputs = _run_direct_merge(tmp_path, direct_rc=1)
+	assert result.returncode == 0, result.stderr
+	assert len(_merge_calls(calls)) == 2
+	assert sum(call["args"][:2] == ["api", f"repos/{REPO}/pulls/77"] for call in calls) == 1
+	assert outputs["auto_merge"] == "failed"
+	assert "outcome=failed reason=merge_refused attempts=1" in _direct_line(result)[0]
+
+
+def test_refused_direct_merge_counts_when_merged_at_this_head(tmp_path: Path) -> None:
+	result, calls, outputs = _run_direct_merge(tmp_path, direct_rc=1, pr={"merged": True, "head": {"sha": PUSHED_SHA}})
+	assert result.returncode == 0, result.stderr
+	assert outputs["auto_merge"] == "merged"
+	assert "outcome=merged reason=already_merged" in _direct_line(result)[0]
+	# Merged at another head is not this verified PR tree.
+	result, calls, outputs = _run_direct_merge(tmp_path / "moved", direct_rc=1, pr={"merged": True, "head": {"sha": "b" * 40}})
+	assert outputs["auto_merge"] == "failed"
+	assert "reason=merge_refused" in _direct_line(result)[0]
+
+
+def test_last_check_read_failure_is_reported(tmp_path: Path) -> None:
+	result, calls, outputs = _run_direct_merge(tmp_path, checks=[PENDING, None, None])
+	assert result.returncode == 0, result.stderr
+	assert len(_merge_calls(calls)) == 1
+	assert outputs["auto_merge"] == "failed"
+	assert "outcome=failed reason=checks_read_failed attempts=3" in _direct_line(result)[0]
+
+
+def test_head_gate_skips_after_a_direct_merge(tmp_path: Path) -> None:
+	result, calls = _run_head_gate(tmp_path, PUBLISH_AUTO_MERGE="merged")
+	assert result.returncode == 0, result.stderr
+	assert calls == []
+	assert f"REVIEW_HEAD_GATE mode=updater_exempt source=verify_job pr=77 head={PUSHED_SHA} outcome=skipped reason=already_merged" in result.stdout
