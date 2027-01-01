@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12799-audit-fix-report-age.md:1-2 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The PR adds a new `op=file_issue` outcome `expired` (scripts/issue_pr_audit_act.py:127) and a trailing `expired=` key on the `op=file_issues` summary (scripts/issue_pr_audit_act.py:128) to the contractual `ISSUE_PR_AUDIT_ACT` log line. The agents.d fragment does not add them to the \"Stable log prefixes (contractual)\" section, so the registry entry at agents.md:7614 still ends at `<filed|exists|tracked|capped|failed>` / `... failed=<n>`.\n  WHY: Nothing fails at runtime. Log-analysis tooling and operators treat the stable log prefix registry as the contract, and the registry now leaves out a shipped outcome and key. The repo's convention for this prefix (the #12595 gain line at agents.md:7896) was not followed. The reviewer rated this NIT, mapped here to low. The suggested fix is a second block in the same fragment under `<!-- agents: section=\"Stable log prefixes (contractual)\" -->`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12799-audit-fix-report-age.md:1-2 (fragment targets `## Workflow architecture` only); cf. agents.md:7614 and agents.md:7896 | severity=NIT | confidence=4\n  PROBLEM: The PR adds a new `op=file_issue` outcome `expired` (scripts/issue_pr_audit_act.py:127) and a new trailing `expired=` key on the `op=file_issues` summary (scripts/issue_pr_audit_act.py:128) to the contractual `ISSUE_PR_AUDIT_ACT` log line. The agents.d fragment does not touch the \"Stable log prefixes (contractual)\" section, so the registry entry at agents.md:7614 still ends at `<filed|exists|tracked|capped|failed>` / `... failed=<n>`. The #12595 convention (agents.md:7896) was not followed.\n  WHY: Nothing fails at runtime. The log-analysis tooling and operators read the registry as the contract, so it now says nothing about a shipped outcome and key. The fix is a small second block in the same fragment under `<!-- agents: section=\"Stable log prefixes (contractual)\" -->`, worded like the #12595 line.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3b5679aebb556f4e71651188750a882f718f1797cd8f8f2e7ac1a371c20316b8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12813,
+    "run_id": "53105173245",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53105173245",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101073219_e73baf0719",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12813,
+    "run_id": "53105173245"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T07:32:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
