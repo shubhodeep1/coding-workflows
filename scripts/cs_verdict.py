@@ -587,7 +587,12 @@ def oversized_note_lines(manifest: Any, export_dir: str) -> list[str]:
 		listed = min(len(omitted), MAX_OVERSIZED_LISTED)
 		if omitted_count > listed:
 			lines.append(f"- (+{omitted_count - listed} more)")
-	return _cap_note_lines(lines, f"(section cut by the workflow to fit 32 KiB; {export_dir}/manifest.json has the full list.)")
+	# The export folder reaches the agent only when a file was exported
+	# (cs_investigate.sh), so name the manifest only then.
+	tail = "(section cut by the workflow to fit 32 KiB.)"
+	if scoped:
+		tail = f"(section cut by the workflow to fit 32 KiB; {export_dir}/manifest.json has the full chunk mapping.)"
+	return _cap_note_lines(lines, tail)
 
 
 def oversized_failed_lines() -> list[str]:

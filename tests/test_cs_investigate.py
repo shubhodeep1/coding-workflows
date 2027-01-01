@@ -1193,6 +1193,11 @@ def test_oversized_note_escapes_and_caps_paths(tmp_path: Path) -> None:
 	assert len(("\n".join(lines) + "\n").encode()) <= cs_verdict.MAX_OVERSIZED_NOTE_BYTES
 	assert lines[-1].startswith("(section cut by the workflow") and "/x/manifest.json" in lines[-1]
 	assert any("(name cut by the workflow)" in line for line in lines)
+	# Nothing exported: the export folder is not readable, so the cut line names no manifest.
+	wide = [{"path": "é" * 500 + str(i), "size": 3_000_000, "reason": "binary"} for i in range(50)]
+	lines = cs_verdict.oversized_note_lines(_manifest([], wide), "/x")
+	assert len(("\n".join(lines) + "\n").encode()) <= cs_verdict.MAX_OVERSIZED_NOTE_BYTES
+	assert lines[-1] == "(section cut by the workflow to fit 32 KiB.)"
 
 	# The CLI writes nothing for an invalid manifest and refuses an unsafe export dir.
 	manifest = tmp_path / "manifest.json"
