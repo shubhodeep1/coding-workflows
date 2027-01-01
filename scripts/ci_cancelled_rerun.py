@@ -4238,8 +4238,17 @@ def _ci_backstop_passed_run_of_pr(run: dict, runs: list) -> bool:
 	run would only put an unfinished run back on the head, and
 	`_pr_final_ci_decision` (pr_checks_lib.sh) answers in_flight before success,
 	so the merge would wait for it (PR #12815). Other conclusions do not count.
+
+	Only a success that finished no earlier than the cancelled run was created
+	counts (the two overlapped). An older success is what the issue #12275
+	forced `unposted`/`infra` dispatch deliberately runs over; blocking that
+	run's attempt 2 on it would leave ci/final unposted. A missing or
+	unparsable `updated_at` or `created_at` does not count (sends the re-run).
 	"""
 	own_title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
+	own_created = _iso_epoch(run.get("created_at"))
+	if own_created is None:
+		return False
 	for other in runs:
 		if not isinstance(other, dict) or other.get("id") == run["id"] or other.get("status") != "completed" \
 				or other.get("conclusion") != "success" or other.get("head_sha") != run["head_sha"] \
@@ -4247,6 +4256,9 @@ def _ci_backstop_passed_run_of_pr(run: dict, runs: list) -> bool:
 			continue
 		other_title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(other["display_title"])
 		if other_title is None or (own_title is not None and other_title.group(1) != own_title.group(1)):
+			continue
+		other_finished = _iso_epoch(other.get("updated_at"))
+		if other_finished is None or other_finished < own_created:
 			continue
 		return True
 	return False
