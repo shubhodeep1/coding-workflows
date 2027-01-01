@@ -4,17 +4,78 @@
     {
       "github_issue": 12773,
       "head_branch": "ai/issue-12773",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53109752909",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53112533921",
       "issue_status": "done",
       "local_id": "phase-2-blocked-narrowing-evidence",
       "phase": "ai:done",
-      "run_id": 53109752909,
+      "run_id": 53112533921,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T07:55:48Z",
-      "substate": "Succeeded",
+      "started_at": "2027-01-01T08:22:25Z",
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12773,
+      "head_branch": "ai/issue-12773",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53112534050",
+      "issue_status": "done",
+      "local_id": "phase-2-blocked-narrowing-evidence",
+      "phase": "ai:done",
+      "run_id": 53112534050,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T08:22:25Z",
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12773,
+      "head_branch": "ai/issue-12773",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53112544403",
+      "issue_status": "done",
+      "local_id": "phase-2-blocked-narrowing-evidence",
+      "phase": "ai:done",
+      "run_id": 53112544403,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T08:22:31Z",
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "CI [pr:12785] [delta]"
+    },
+    {
+      "github_issue": 12794,
+      "head_branch": "ai/issue-12794",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53108884241",
+      "issue_status": "review-blocked",
+      "local_id": "orphan-rb-12794",
+      "phase": "ai:review-blocked",
+      "run_id": 53108884241,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T07:47:06Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 18,
+        "output": 5773,
+        "total": 5791
+      },
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12794,
+      "head_branch": "ai/issue-12794",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53112690608",
+      "issue_status": "review-blocked",
+      "local_id": "orphan-rb-12794",
+      "phase": "ai:review-blocked",
+      "run_id": 53112690608,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T08:23:56Z",
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "Running Copilot Code Review"
     },
     {
       "github_issue": 12792,
@@ -33,14 +94,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T08:19:44Z",
+  "tick_at": "2027-01-01T08:33:41Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 6,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 18,
+      "output": 5773,
+      "total": 5791
     },
     "tracking_issues": 3
   },
@@ -56,7 +117,7 @@
         "merged": 4,
         "not_created": 0,
         "ready_to_merge": 1,
-        "review_blocked": 0,
+        "review_blocked": 1,
         "skipped": 0
       },
       "number": 12770,
