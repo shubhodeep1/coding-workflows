@@ -36,7 +36,9 @@ VARIABLE = "PIPELINE_RUNS_ON"
 # workflow_failure_heal_non_retryable_backfill.yml (#10476) hosts the consumer
 # ai-review.yml backfill job, which was pinned to ubuntu-26.04 (#9442) before
 # and still is: the called workflow's runs-on carries the pin now.
-UNROUTED_REUSABLE = {"ci.yml", "workflow_failure_heal.yml", "check_failure_triage.yml", "workflow_failure_heal_non_retryable_backfill.yml"}
+# lint_plan_activation_gates.yml (#12840) is a seconds-long consumer plan lint
+# pinned to ubuntu-26.04; droplet routing gains it nothing.
+UNROUTED_REUSABLE = {"ci.yml", "workflow_failure_heal.yml", "check_failure_triage.yml", "workflow_failure_heal_non_retryable_backfill.yml", "lint_plan_activation_gates.yml"}
 # Consumer wrapper template jobs routed by the caller's variable, with their
 # previous pin as the fallback: the hourly review sweeps, which queued behind
 # GitHub-hosted capacity while the warm droplet pool starts a job at once.
