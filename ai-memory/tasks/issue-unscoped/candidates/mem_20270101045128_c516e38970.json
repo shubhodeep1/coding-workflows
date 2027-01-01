@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/check_triage_resolution.py:1436-1441 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The workflow-run branch of `_new_head_check_state` reads only one page of up to 100 runs (`actions/runs?head_sha=<new>&per_page=100`) and never compares `total_count` with the runs it got back. The check-run branch does make that comparison and returns `unreadable` when the list is short. So a matching failed run on page 2 can be missed while a matching successful or pending run on page 1 is seen.\n  WHY: The helper then returns `skip`/`head_advanced`, the issue is labelled `ai:blocked` and no PR is opened even though the triaged check failed on the new head. The earlier new-head triage may have been dropped as a duplicate while the issue was not yet `ai:blocked`, which leaves the failure with no issue driving a fix. Severity is disputed: openai_gpt-6-luna=MAJOR (confidence 4), z-ai_glm-5_3-flash=NIT (confidence 4), anthropic_claude-sonnet-5_5=NIT (confidence 2, calls it a hardening item because a head needs more than 100 runs to trigger it). The highest was used. anthropic_claude-opus-5_5 raised the same issue only as a hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- scripts/check_triage_resolution.py:_new_head_check_state, workflow-run branch (payload = _gh_api([f\"repos/{repo}/actions/runs?head_sha={new_head}&per_page=100\"]) and the name filter after it) | HARDENING_SUGGESTION | HARDENING_RISK_SCORE: 1\n  PROBLEM: This branch reads a single page of 100 runs and never compares it with total_count, unlike the check-run branch, which returns \"unreadable\" on a short list. If a failed run with the triaged workflow name is on page 2 and a passing or pending one is on page 1, the function returns success or pending, the step skips and the issue goes to ai:blocked. If every matching run is on page 2, the result is \"missing\" and the step proceeds, which is safe.\n  WHY: The new-head failure is then left to triage, which dedups it against this issue unless the issue is already ai:blocked. That is the window this check is meant to close. Suggested fix: read total = payload.get(\"total_count\") and return \"unreadable\" when listed is a list and total is not an int or total > len(listed). About 3 lines.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/check_triage_resolution.py:`_new_head_check_state`, workflow-run branch (`payload = _gh_api([f\"repos/{repo}/actions/runs?head_sha={new_head}&per_page=100\"])`, about lines 1436-1441) | severity=NIT | confidence=2\n  PROBLEM: The check-run branch treats a list cut short of `total_count` as `unreadable`, but the workflow-run branch does not compare `total_count` with the runs it received. If a head has more than 100 workflow runs, a same-name failed run on page 2 is never seen.\n  WHY: The step would skip when it should proceed. The trigger is unusual, and the failure is left with only an `ai:blocked` issue, which triage of the new head can still supersede. The reviewer calls it a hardening item, not a blocker. Suggested fix: return `\"unreadable\"` when `total_count` is not an int or is greater than `len(listed)`. About 3 lines. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/check_triage_resolution.py:1439-1441 | severity=MAJOR | confidence=4\n  PROBLEM: The workflow-run branch reads one page of up to 100 runs, filters it by workflow name and does not check `total_count` or whether the result is truncated. If a matching successful or running run is on that page and a matching failed run is beyond it, the helper treats the new head as successful or pending and returns `skip`.\n  WHY: The workflow labels the issue `ai:blocked` and skips PR creation even though the triaged check failed on the new head. The earlier triage attempt can have been rejected as a duplicate while the issue was not yet `ai:blocked`, which leaves that failure without an issue.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/check_triage_resolution.py:`_new_head_check_state`, workflow-run branch, lines 1439-1441 | severity=NIT | confidence=4\n  PROBLEM: The workflow-run branch reads a single page (`actions/runs?head_sha=<new>&per_page=100`) and never compares `payload.get(\"total_count\")` with the number of listed runs. The sibling check-run branch (lines 1434-1436) does treat a truncated list (`total > len(runs)`) as `unreadable`. With more than 100 runs, a matching run on page 2 is never seen, so the branch can return `success`/`pending` and the step skips opening the PR even though the triaged check failed on the new head. That is the case the comment at lines 1519-1525 was written to prevent.\n  WHY: `implement_head_check` returns `skip`/`head_advanced`, the issue is labelled `ai:blocked`, no PR is opened, and recovery depends on a later triage of the new head superseding the blocked issue. Suggested fix: mirror lines 1434-1436. About 3 lines. HARDENING_RISK_SCORE: 2.\n- scripts/check_triage_resolution.py:`_new_head_check_state`, loop at lines 1449-1454 | HARDENING_SUGGESTION | HARDENING_RISK_SCORE: 1\n  PROBLEM: A run record whose `status` key is missing or holds any unrecognized value is counted as `pending` (`run.get(\"status\") != \"completed\"`). So malformed data produces a `skip`, even though the docstring (line 1423) promises malformed reads return `unreadable`.\n  WHY: Every other malformed shape in the function fails safe to `proceed`. Suggested fix: treat only `in_progress`, `queued` and `waiting` as pending and return `unreadable` for any other non-completed status. About 4 lines.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d1fb9966e5d9bf9b19ea0047b45699da34249dd34fa35441f3fbe6ce076f7c89",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12768,
+    "run_id": "53088656641",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53088656641",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101045128_c516e38970",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12768,
+    "run_id": "53088656641"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T04:51:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
