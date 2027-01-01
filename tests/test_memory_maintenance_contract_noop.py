@@ -1055,6 +1055,7 @@ def test_no_step_runs_caller_only_scripts() -> None:
 	extract_env = steps[_EXTRACT_STEP]["env"]
 	assert extract_env["WORKFLOW_SRC_OUTCOME"] == "${{ steps.checkout_workflow_src.outcome }}"
 	assert extract_env["WORKFLOW_SRC_REF"] == "${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}"
+	assert extract_env["SUPPORT_AI_MEMORY_DIR"] == "${{ github.workspace }}/.codex-workflow-src/ai-memory"
 	resolve_run = steps["Resolve AI engine"]["run"]
 	assert "[ -f scripts/memory_helpers.sh ]" not in resolve_run
 	assert '[ "${WORKFLOW_SRC_OUTCOME:-}" = "success" ]' in resolve_run
