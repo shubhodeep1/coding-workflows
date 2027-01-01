@@ -5473,6 +5473,8 @@ jobs:
         if: steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.shard_count == '0'
         env:
           CI_MAIN_DELTA_HEAD_SHA: ${{ github.sha }}
+          # Issue #12798: run-tests prepares follow-class live copies first.
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
         run: bash scripts/ci_main_delta.sh run-tests
 
   tests-main-delta-shards:
@@ -5540,6 +5542,8 @@ jobs:
           CI_MAIN_DELTA_SHARD_INDEX: ${{ matrix.main-delta-shard }}
           CI_MAIN_DELTA_SHARD_COUNT: ${{ needs.tests-main-delta.outputs.shard_count }}
           CI_MAIN_DELTA_SHARD_TESTS_JSON: ${{ needs.tests-main-delta.outputs.shard_tests }}
+          # Issue #12798: run-shard prepares follow-class live copies first.
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
         run: bash scripts/ci_main_delta.sh run-shard
 
   budget-watch:

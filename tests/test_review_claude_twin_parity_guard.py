@@ -1064,10 +1064,12 @@ def test_follow_normalize_keeps_a_newer_live_copy_from_a_later_sync(tmp_path: Pa
 	assert not _git(root, "diff", "--name-only", f"{base}...HEAD", "--", FOLLOW_LIVE)
 
 
-def _normalize(root: Path, base: str, *extra: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def _normalize(
+	root: Path, base: str, *extra: str, env: dict[str, str] | None = None, phase: str = "implement", repository: str = "owner/repo",
+) -> subprocess.CompletedProcess[str]:
 	run_env = {**_env(root.parent), "CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY": "owner/repo", **(env or {})}
 	return subprocess.run(
-		["python3", str(SYNC_SCRIPT), "--root", str(root), "follow-normalize", "--phase", "implement", "--base", base, "--repository", "owner/repo", *extra],
+		["python3", str(SYNC_SCRIPT), "--root", str(root), "follow-normalize", "--phase", phase, "--base", base, "--repository", repository, *extra],
 		cwd=root, capture_output=True, text=True, env=run_env, check=False, timeout=60,
 	)
 
@@ -1106,7 +1108,8 @@ def test_follow_normalize_rolls_back_on_a_write_error(tmp_path: Path) -> None:
 	_write(root, f".claude/{other_rel}", "z2 live\n")
 	(root / "workflow-templates/.claude/docs").chmod(0o555)
 	try:
-		result = _normalize(root, base)
+		# Review phase: the implement phase keeps a live-only edit (no write).
+		result = _normalize(root, base, phase="review")
 	finally:
 		(root / "workflow-templates/.claude/docs").chmod(0o755)
 	if os.geteuid() == 0:
@@ -1129,3 +1132,51 @@ def test_follow_normalize_keeps_a_pair_that_differed_at_the_merge_base(tmp_path:
 	assert result.returncode == 0, result.stderr
 	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f-live-edit\n"
 	assert f"CLAUDE_LIVE_FOLLOW phase=implement action=kept_pair_differed_at_base path={FOLLOW_LIVE}" in result.stderr
+
+
+def test_follow_normalize_implement_keeps_a_live_only_edit_for_the_review_round(tmp_path: Path) -> None:
+	"""The implement commit's scope guards match paths literally: the live-only edit stays; review moves it."""
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_LIVE, "f2 live only\n")
+	result = _normalize(root, base)
+	assert result.returncode == 0, result.stderr
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f2 live only\n"
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f1\n"
+	assert f"CLAUDE_LIVE_FOLLOW phase=implement action=kept_live_only path={FOLLOW_LIVE}" in result.stderr
+	assert "outcome=clean moved=0 restored=0 kept=1" in result.stderr
+	# Once committed on the PR branch, the review round moves it to the template.
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "AI implementation for issue #1")
+	result = _normalize(root, base, "--reviewed-head", _git(root, "rev-parse", "HEAD"), phase="review")
+	assert result.returncode == 0, result.stderr
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f2 live only\n"
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f1\n"
+	assert f"CLAUDE_LIVE_FOLLOW phase=review action=moved path={FOLLOW_LIVE}" in result.stderr
+
+
+@pytest.mark.parametrize("phase", ["implement", "review"])
+def test_follow_normalize_changes_nothing_in_a_consumer_repository(tmp_path: Path, phase: str) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_TEMPLATE, "f2 both\n")
+	_write(root, FOLLOW_LIVE, "f2 both\n")
+	result = _normalize(root, base, phase=phase, repository="consumer/repo")
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == ""
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f2 both\n"
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f2 both\n"
+	assert f"CLAUDE_LIVE_FOLLOW phase={phase} outcome=skipped moved=0 restored=0 kept=0 reason=not_sync_repository" in result.stderr
+
+
+def test_follow_paths_out_lists_a_live_copy_that_already_lagged_at_the_base(tmp_path: Path) -> None:
+	"""An inherited pending sync (template ahead at the merge base, untouched by the PR) is listed too."""
+	root, base, reviewed = _follow_repo(tmp_path)
+	other_rel = "docs/pending.md"
+	_git(root, "checkout", "-q", "main")
+	_write(root, f"workflow-templates/.claude/{other_rel}", "p2\n")
+	_write(root, f".claude/{other_rel}", "p1\n")
+	base = _commit_pr(root, "template ahead, sync pending")
+	_git(root, "checkout", "-q", "-b", "ai/issue-z")
+	paths_out = tmp_path / "follow_paths.txt"
+	result = _normalize(root, base, "--paths-out", str(paths_out), phase="review")
+	assert result.returncode == 0, result.stderr
+	assert paths_out.read_text(encoding="utf-8") == f".claude/{other_rel}\n"

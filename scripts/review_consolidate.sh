@@ -481,6 +481,20 @@ REVIEW_AGENTS_MD_MATERIALITY_CHECK_ENABLED="${REVIEW_AGENTS_MD_MATERIALITY_CHECK
 
 RUNTIME_DIR="${RUNTIME_DIR:?RUNTIME_DIR is required}"
 PROMPT_TEMPLATE="${SUPPORT_PROMPTS_DIR:-prompts}/review-consolidator.txt"
+# Issue #12798: 0 when the `.claude` follow-after-merge rule is active for this
+# repository (same test as review_apply_fixes.sh and sync_claude_live_copies.py).
+consolidator_claude_follow_active()
+{
+	local follow_flag hold_flag follow_repo
+	follow_flag="$(printf '%s' "${CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+	hold_flag="$(printf '%s' "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+	case "${follow_flag}:${hold_flag}" in
+		false:*|0:*|no:*|off:*|*:false|*:0|*:no|*:off) return 1 ;;
+	esac
+	follow_repo="${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}"
+	[ -n "${GITHUB_REPOSITORY:-}" ] || return 1
+	[ "${follow_repo}" = "*" ] || [ "${follow_repo,,}" = "${GITHUB_REPOSITORY,,}" ]
+}
 REVIEWER_BUNDLE_FILE="${RUNTIME_DIR}/reviewer_bundle.txt"
 PR_CHANGED_FILES_FILE="${PR_CHANGED_FILES_FILE:-${RUNTIME_DIR}/pr_changed_files.txt}"
 LAST_RUN_DIFF_STAT_FILE="${LAST_RUN_DIFF_STAT_FILE:-${RUNTIME_DIR}/last_run_diff_stat.txt}"
@@ -542,7 +556,14 @@ fi
 	echo
 	echo "=== CONSOLIDATOR PROMPT ==="
 	echo
-	cat "${PROMPT_TEMPLATE}"
+	# Issue #12798: the follow-after-merge sentence applies only while the rule
+	# is active (CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED and the pre-merge hold on,
+	# and the hold covering this repository); otherwise it is left out.
+	if consolidator_claude_follow_active; then
+		cat "${PROMPT_TEMPLATE}"
+	else
+		grep -v -F 'template inside a PR is expected (it follows after the merge)' "${PROMPT_TEMPLATE}" || true
+	fi
 	echo
 	echo "=== PR METADATA: CHANGED FILES ==="
 	if [ -s "${PR_CHANGED_FILES_FILE}" ]; then

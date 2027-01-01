@@ -859,7 +859,9 @@ def sync_follow_class_only(root: Path) -> int:
 	follow switch off (or outside the hold's repository) nothing is copied.
 	"""
 	if not follow_after_merge_active(os.environ.get("GITHUB_REPOSITORY", "")):
-		log("dry_run_follow_only copied=0 kept_other=0 reason=switch_off")
+		# Same reason split as follow_normalize: only the follow switch itself is `switch_off`.
+		inactive_reason = "switch_off" if _follow_flag_off(os.environ.get(FOLLOW_SWITCH, "")) else "not_sync_repository"
+		log(f"dry_run_follow_only copied=0 kept_other=0 reason={inactive_reason}")
 		return 0
 	divergent = load_divergent(root)
 	drift = mismatched(root)
@@ -1687,6 +1689,14 @@ def follow_normalize(
 				live_written.append(relative)
 				per_path.append(("restored_deletion", relative))
 				summary["restored"] += 1
+			elif template_base == live_base and phase == "implement":
+				# The implement commit's scope guards match staged paths
+				# literally, so a move would stage a template path the issue's
+				# grant or files_touched may not list. Keep the live-only edit
+				# where it is (the commit runs as before this rule); the first
+				# review round's normalize moves it (it diffs the merge base).
+				per_path.append(("kept_live_only", relative))
+				summary["kept"] += 1
 			elif template_base == live_base:
 				writes[template_file] = live_now
 				writes[live_file] = live_base
@@ -1737,7 +1747,17 @@ def follow_normalize(
 					and template_now != _follow_commit_state(root, merge_base, TEMPLATE_PREFIX + relative)
 				):
 					lagging.append(LIVE_PREFIX + relative)
-			_follow_write_list(paths_out, lagging)
+			# A follow-class live copy that already lagged at the merge base
+			# (a pending sync inherited from the base, unchanged by this PR)
+			# lags here too. A scan error only leaves these out of the list.
+			try:
+				inherited_lag = [relative for relative in mismatched(root) if relative not in relatives]
+			except (OSError, ValueError):
+				inherited_lag = []
+			for relative in inherited_lag:
+				if _premerge_safe_path(relative) and live_path_class(relative, divergent) == "follow":
+					lagging.append(LIVE_PREFIX + relative)
+			_follow_write_list(paths_out, sorted(set(lagging)))
 	except BaseException as exc:
 		for target, state in snapshots.items():
 			try:
@@ -2482,9 +2502,13 @@ def premerge_hold(
 			log(f"premerge_hold drift_error type={type(exc).__name__}")
 			result["reason"] = "drift_unavailable"
 			return result
+		# Issue #12798: follow-class drift no longer holds; the live copy
+		# follows after the merge. It stays in the provenance walk below as a
+		# non-own path: the post-merge `_classify_paths` spends the shared
+		# commit budget on it too, so leaving it out could exempt a guarded
+		# path here that the post-merge sync then holds.
+		follow_paths: set[str] = set()
 		if follow_active:
-			# Issue #12798: follow-class drift no longer holds; the live copy
-			# follows after the merge. It also leaves the provenance walk.
 			try:
 				divergent_at_head = load_divergent(Path(worktree))
 			except (OSError, ValueError):
@@ -2507,7 +2531,7 @@ def premerge_hold(
 			# (base-side commits included); a path whose commits would push the
 			# running set over the cap is held on its own and adds nothing to
 			# the set, so an inherited path over the cap never holds this PR.
-			walked = sorted(pr_caused | inherited)
+			walked = sorted(pr_caused | inherited | follow_paths)
 			counts = _premerge_provenance_commits(git_dir, head, walked)
 			if counts is None:
 				result["reason"] = "commits_unavailable"

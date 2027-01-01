@@ -1545,3 +1545,14 @@ def test_follow_class_only_requires_dry_run(tmp_path: Path) -> None:
 	root = _follow_scratch(tmp_path)
 	with pytest.raises(SystemExit):
 		sync_mod.main(["--root", str(root), "sync", "--follow-class-only", "--before", "HEAD", "--after", "HEAD"])
+
+
+def test_follow_only_dry_run_names_a_repository_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+	"""A hold-repository mismatch is `not_sync_repository`, not `switch_off` (the follow switch is on)."""
+	monkeypatch.setenv("GITHUB_REPOSITORY", "o/consumer")
+	monkeypatch.setenv("CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY", "o/r")
+	monkeypatch.delenv("CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED", raising=False)
+	root = _follow_scratch(tmp_path)
+	assert sync_mod.main(["--root", str(root), "sync", "--dry-run", "--follow-class-only", "--before", "HEAD", "--after", "HEAD"]) == 0
+	assert sorted(sync_mod.mismatched(root)) == ["commands/cmd.md", "hooks/guard.py"]
+	assert "reason=not_sync_repository" in capsys.readouterr().err
