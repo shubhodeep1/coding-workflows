@@ -32,16 +32,30 @@
     {
       "github_issue": 12774,
       "head_branch": "ai/issue-12774",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53102416619",
-      "issue_status": "done",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53108327013",
+      "issue_status": "merged",
       "local_id": "phase-3-orchestrator-activation-gates",
-      "phase": "ai:done",
-      "run_id": 53102416619,
+      "phase": "ai:merged",
+      "run_id": 53108327013,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T06:44:56Z",
+      "started_at": "2027-01-01T07:41:31Z",
       "tracking_issue": 12770,
       "wave": 1,
-      "workflow": "CI [pr:12782] [delta]"
+      "workflow": "Internal: Issue-PR Status Sync"
+    },
+    {
+      "github_issue": 12774,
+      "head_branch": "ai/issue-12774",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53108327088",
+      "issue_status": "merged",
+      "local_id": "phase-3-orchestrator-activation-gates",
+      "phase": "ai:merged",
+      "run_id": 53108327088,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T07:41:31Z",
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12792,
@@ -60,10 +74,10 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T07:39:22Z",
+  "tick_at": "2027-01-01T07:49:08Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 5,
     "tokens": {
       "input": 0,
       "output": 0,
@@ -74,13 +88,13 @@
   "tracking_issues": [
     {
       "current_wave": 1,
-      "integration_ahead_by": "3",
+      "integration_ahead_by": "4",
       "issue_counts": {
         "closed": 0,
-        "done": 4,
+        "done": 3,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 2,
+        "merged": 3,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
