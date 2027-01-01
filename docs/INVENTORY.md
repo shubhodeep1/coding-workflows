@@ -84,6 +84,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `.github/workflows/internal-workflow-failure-heal.yml` — GitHub Actions workflow: Internal: AI Workflow Failure Heal.
 - `.github/workflows/issue_dedup_gate.yml` — GitHub Actions workflow: AI Issue Dedup Gate (Reusable); judges up to 20 issue candidates read-only on the ISSUE_DEDUP_GATE role and returns one decision per candidate (docs/plans/issue-dedup-gate-plan.md, not propagated).
 - `.github/workflows/issue_pr_status.yml` — GitHub Actions workflow: AI Issue PR Status Sync.
+- `.github/workflows/lint_plan_activation_gates.yml` — GitHub Actions workflow: AI Lint Plan Activation Gates (Reusable); consumer-only pull request lint of the `## Activation Gates (human)` section in added or modified `docs/plans/*.md`.
 - `.github/workflows/mark-stable.yml` — GitHub Actions workflow: Mark Stable Release.
 - `.github/workflows/memory_maintenance.yml` — GitHub Actions workflow: AI Memory Maintenance (Reusable).
 - `.github/workflows/nightly-validation-selftest.yml` — GitHub Actions workflow: Nightly Validation Self-Test.
@@ -297,6 +298,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/label_helpers.sh` — label_helpers.sh — idempotent AI label creation helpers.
 - `scripts/ledger_emit_substate.sh` — Shell helper for ledger emit substate.
 - `scripts/lint_gh_calls_in_loops.py` — Warning-only lint (CLAUDE.md §15) that flags GitHub API calls a PR adds inside shell for/while/until loops; run by the pr-body-lint job in pr-checks.yml.
+- `scripts/lint_plan_activation_gates.py` — Failing lint for the `## Activation Gates (human)` section of added or modified `docs/plans/*.md` files; warns on human-action wording in the phase sections.
 - `scripts/lint_plan_archival_completeness.py` — Lint a PR that adds files under docs/completed/ for plan-archival completeness.
 - `scripts/lint_plan_decisions.py` — Advisory lint for the `## Decisions` convention in `docs/plans/*.md`.
 - `scripts/lint_pr_body_auto_close.py` — Lint PR title/body text (and optionally commit messages) for GitHub auto- close keywords that target ai:orchestrator-tracking issues.

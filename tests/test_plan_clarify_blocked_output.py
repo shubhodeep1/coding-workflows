@@ -1911,3 +1911,68 @@ def test_parse_step_waiting_next_to_blocked_none_waits() -> None:
 	assert out["blocked"] == "true"
 	assert out["blocked_reason"].startswith("WAITING: ")
 	assert "owner/repo#7" in out["blocked_reason"]
+
+
+# Issue #12773 (Phase 2 of the confine-human-steps plan): a run-time credential,
+# API key, DNS record or infra resource is carried to `SETUP REQUIRED:` in all
+# five prompt copies, and `BLOCKED:` stays only for values written into the
+# code or plan, or for a deliverable that is itself a production mutation.
+RUNTIME_CREDENTIAL_ALIGNMENT_PHRASES = (
+	"This covers an API key, DNS record or infra resource too: the code reads it from a named env or repository variable whose default (unset) leaves the feature off and logs that it is off, tests use mocks or fixtures, and the plan lists it in its `SETUP REQUIRED:` block.",
+	"Emit `BLOCKED:` for such an item only when its value must be written into the code or plan itself, or when the task's deliverable is itself a production mutation (incident response such as signer-key rotation).",
+)
+TEMPLATE_PLAN_PROMPT_12773 = REPO_ROOT / "prompts" / "_templates" / "mode-plan.txt"
+TEMPLATE_CLARIFY_PROMPT_12773 = REPO_ROOT / "prompts" / "_templates" / "mode-clarify.txt"
+
+
+def _clarify_inline_prompt_text() -> str:
+	text = _read(CLARIFY_WF)
+	start_marker = "cat > \"${PROMPT_TEMPLATE_FILE}\" <<'PROMPT'\n"
+	start = text.index(start_marker) + len(start_marker)
+	end = text.index("\n          PROMPT\n", start)
+	return text[start:end]
+
+
+def _runtime_credential_sources_12773() -> list[tuple[str, str, str]]:
+	return [
+		("prompts/mode-clarify.txt", "clarify", _read(PROMPT_CLARIFY)),
+		("prompts/_templates/mode-clarify.txt", "clarify", _read(TEMPLATE_CLARIFY_PROMPT_12773)),
+		("prompts/mode-plan.txt", "plan", _read(PROMPT_PLAN)),
+		("prompts/_templates/mode-plan.txt", "plan", _read(TEMPLATE_PLAN_PROMPT_12773)),
+		(".github/workflows/clarify.yml inline prompt", "clarify", _clarify_inline_prompt_text()),
+	]
+
+
+def test_runtime_credential_rule_is_aligned_in_all_five_prompt_locations() -> None:
+	for name, kind, raw in _runtime_credential_sources_12773():
+		text = " ".join(raw.split())
+		# Assert inside the credential rule itself, not anywhere in the prompt.
+		anchor = "Run-time credentials:" if kind == "plan" else "Credentials and setup never block"
+		rule_start = raw.index(anchor)
+		rule_end = raw.find("\n          10." if name.startswith(".github") else "\n- ", rule_start)
+		assert rule_end != -1, (name, "credential rule end marker missing")
+		rule = " ".join(raw[rule_start:rule_end].split())
+		assert "do not emit BLOCKED for it;" not in rule, name
+		for phrase in RUNTIME_CREDENTIAL_ALIGNMENT_PHRASES:
+			assert phrase in rule, (name, "outside the credential rule", phrase)
+			assert phrase in text, (name, phrase)
+		assert "`SETUP REQUIRED:`" in text, name
+		if kind == "plan":
+			assert "Run-time credentials:" in text, name
+		else:
+			assert "Credentials and setup never block" in text, name
+
+
+def test_plan_implement_ready_requires_no_human_action_evidence() -> None:
+	for path in (PROMPT_PLAN, TEMPLATE_PLAN_PROMPT_12773):
+		lines = [line for line in _read(path).splitlines() if line.startswith("- `IMPLEMENT-READY:")]
+		assert len(lines) == 1, (path, lines)
+		assert "no implementation step, done condition or test needs a human action" in lines[0], path
+		assert "`SETUP REQUIRED:`" in lines[0], path
+
+
+def test_no_activation_gates_output_line_in_plan_or_clarify_prompts() -> None:
+	# Decision Q5: A: the `SETUP REQUIRED:` block is the activation-gate list.
+	for name, _kind, raw in _runtime_credential_sources_12773():
+		assert "Activation gates:" not in raw, name
+	assert "Activation gates:" not in _read(PLAN_RUNNER)

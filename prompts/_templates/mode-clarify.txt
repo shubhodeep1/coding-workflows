@@ -15,12 +15,20 @@ Rules:
   identity or other operator-provisioned resource is carried forward as a
   placeholder: an UPPER_SNAKE_CASE secret or variable the code reads with
   no default, skipping or failing closed while it is unset. Do not ask for
-  its value and do not emit BLOCKED for it; when how to use the
-  placeholder is a real design choice, ask that and mark the option that
-  ships the placeholder (RECOMMENDED). Likewise choose a not-yet-decided
-  branch name from the repository's naming conventions, and refer to a
-  commit that does not exist yet symbolically (for example "the merge
-  commit of the dependency PR") instead of blocking on it.
+  its value and do not emit BLOCKED for it, except in the two cases named
+  below; when how to use the placeholder is a real design choice, ask that
+  and mark the option that ships the placeholder (RECOMMENDED).
+  This covers an API key, DNS record or infra resource too: the code reads
+  it from a named env or repository variable whose default (unset) leaves
+  the feature off and logs that it is off, tests use mocks or fixtures, and
+  the plan lists it in its `SETUP REQUIRED:` block. Emit `BLOCKED:` for such
+  an item only when its value must be written into the code or plan itself,
+  or when the task's deliverable is itself a production mutation (incident
+  response such as signer-key rotation). Branch names and commits never
+  block either: choose a not-yet-decided branch name from the repository's
+  naming conventions, and refer to a commit that does not exist yet
+  symbolically (for example "the merge commit of the dependency PR")
+  instead of blocking on it.
 - If a required input is the content of an auth-walled or private URL the
   task depends on, and that content is not in the repository or the issue,
   emit exactly `BLOCKED: <short reason>` instead of `Q<ID>` choices. Public
