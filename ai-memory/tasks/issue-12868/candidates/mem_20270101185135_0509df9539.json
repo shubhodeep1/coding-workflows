@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.85,
+  "details": "The issue provided sufficient context for planning. Auto-posted /answer.",
+  "fingerprint": "0a37b784db9c2025f90aaba0d6a49df46997400e92c17b636a9a28f8f4f7c7c2",
+  "lineage": {
+    "issue_number": 12868,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53182566947",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53182566947",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20270101185135_0509df9539",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12868,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53182566947"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12868 is clear - no clarification needed",
+  "timestamps": {
+    "created_at": "2027-01-01T18:51:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
