@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The linked issue's `files_touched` list includes `README.md`.\n  expected_change_site: `README.md` (Security Audit / Unblock judge documentation, if any were intended)\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: Neither the full PR diff nor the last-run diff has a `README.md` hunk, `pr_changed_files.txt` contains no `README.md` entry, the issue's Plan and Tests sections ask only for the two workflow steps and tests with no README text, `README.md` has no existing text about the support-main read (\"confirmed protected\", `main_job_token`, `main_unprotected` or `UNBLOCK_SUPPORT_RESOLVE` all have no match), the behavior is documented in `changelog.d/12836-support-main-read-job-token.md`, `agents.d/12836-support-main-read-job-token.md`, and the `agents.md:7799` registry line, the analogous #12271 fallback is likewise documented only in `agents.md`/`CHANGELOG.md`, earlier rounds triaged this as advisory; all reviewers rate SEVERITY: NIT\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nTASK_GAP\n  Requirement: The linked issue's `files_touched` list includes `README.md`.\n  Expected change site: `README.md`\n  Evidence of absence: Neither the PR diff nor the last-run diff has a `README.md` hunk. The issue's Plan and Tests sections ask for no README text. `README.md` has no existing text about the support-main read (\"confirmed protected\", `main_job_token`, `main_unprotected` or `UNBLOCK_SUPPORT_RESOLVE` all have no match), so nothing there is out of date. The changelog fragment, the agents fragment and the `agents.md` registry line cover the documentation. Earlier rounds already treated this as advisory.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\nHARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nTASK_GAP\n  Requirement: The issue's `files_touched` list names `README.md`.\n  Expected change site: `README.md`\n  Evidence of absence: No hunk in `README.md`. The issue's Plan and Tests sections ask for changes to two workflow steps and the tests, with no README text. The agents fragment, the `agents.md` registry line and the changelog entry document the behavior. Earlier review rounds already triaged this as advisory.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\nHARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\nTASK_GAP\n  Requirement: The linked issue's `files_touched` list includes `README.md`.\n  Expected change site: `README.md`, in the Security Audit or Unblock judge documentation.\n  Evidence of absence: Neither the full PR diff nor the last-run diff changes `README.md`. The fallback behavior is documented in the changelog fragment and agents documentation instead.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\nTASK_GAP\n  Requirement: The linked issue's `files_touched` list names `README.md` as a file this PR touches.\n  Expected change site: `README.md` (Security Audit / Unblock judge documentation, if any were intended).\n  Evidence of absence: `pr_changed_files.txt` contains no `README.md` entry; neither the full PR diff nor the last-run diff has a `README.md` hunk. The fallback behavior is documented in `changelog.d/12836-support-main-read-job-token.md`, `agents.d/12836-support-main-read-job-token.md`, and the `agents.md:7799` registry line instead. Mitigating: the analogous #12271 fallback is likewise documented only in `agents.md`/`CHANGELOG.md`, not README, and the issue's Plan section asks only for the two workflow steps and tests \u2014 so this reads as boilerplate in the files_touched list.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "439ba3c5240906babb9833b96c6cee0a7b699ff0164e95715e0b53b1fb66626b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12841,
+    "run_id": "53147060459",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53147060459",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101144001_f46d61c662",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12841,
+    "run_id": "53147060459"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T14:40:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
