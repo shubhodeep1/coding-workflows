@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/prepush_test_gate_run.sh:496 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The wrapper removes all whitespace from PREPUSH_HEAD_RERUN_ENABLED before checking it, while head_rerun_enabled() in workflow-templates/.claude/hooks/prepush_affected_tests.py:291 trims only leading and trailing whitespace, so \"o ff\" turns the re-run off in the wrapper but counts as on in the module.\n  WHY: A malformed repository variable that should leave the default-on re-run enabled instead forwards PREPUSH_HEAD_RERUN_ENABLED=false. The source rated this SEVERITY: NIT, mapped here to low. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash raised the same parser mismatch only as a hardening suggestion and called it unreachable in practice. anthropic_claude-sonnet-5_5 judged it not a defect because no workflow path produces such a value.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cRe-run the units classified as caused (not static units, not baseline_skip units) once on the head tree.\u201d\n  expected_change_site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _head_rerun_candidates() and run_gate()\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: _head_rerun_candidates() also requires baseline_status to be \"pass\" or \"fail\". classify_baseline() returns failed units unchanged when the baseline is unavailable, and units whose file is absent from the baseline get no baseline_status. Those units stay in pr_caused but are not re-run. tests/test_prepush_affected_tests.py::test_run_gate_head_rerun_skips_static_new_and_baseline_skip_units confirms that a failing test file missing from the baseline is not re-run. The source rated this SEVERITY: MAJOR. z-ai_glm-5_3-flash reviewed the same filter and found it coherent with the baseline_unfinished split.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/prepush_test_gate_run.sh, the `head_rerun_switch=\"${head_rerun_switch//[[:space:]]/}\"` line just before `case \"${head_rerun_switch,,}\"`\n  PROBLEM: The wrapper removes every whitespace character, including interior ones, while head_rerun_enabled() in the module trims only the ends, so \"o ff\" turns the re-run off in the wrapper but counts as on in the module.\n  WHY: The source says this cannot cause a failure, because only the literal `false` reaches the container and the workflow default is 'true'. Suggested fix: trim only leading and trailing whitespace (estimated 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/prepush_test_gate_run.sh:496 | severity=NIT | confidence=4\n  PROBLEM: The wrapper removes all whitespace from PREPUSH_HEAD_RERUN_ENABLED before checking it, while head_rerun_enabled() in workflow-templates/.claude/hooks/prepush_affected_tests.py:291 trims only leading and trailing whitespace, so \"o ff\" becomes \"off\" and disables the re-run, although the module treats that value as enabled.\n  WHY: A malformed repository variable that should leave the default-on re-run enabled instead forwards PREPUSH_HEAD_RERUN_ENABLED=false, allowing the false-attribution behavior this change is meant to reduce.\n- TASK_GAP\n  Requirement: \u201cRe-run the units classified as caused (not static units, not baseline_skip units) once on the head tree.\u201d\n  Expected change site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _head_rerun_candidates() and run_gate().\n  Evidence of absence: _head_rerun_candidates() also requires baseline_status to be \"pass\" or \"fail\". classify_baseline() returns failed units unchanged when the baseline is unavailable, and units whose file is absent from the baseline get no baseline_status. Those units stay in pr_caused but are not re-run. tests/test_prepush_affected_tests.py::test_run_gate_head_rerun_skips_static_new_and_baseline_skip_units confirms that a failing test file missing from the baseline is not re-run.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/prepush_test_gate_run.sh, the `head_rerun_switch=\"${head_rerun_switch//[[:space:]]/}\"` line before the `case` (near line 494)\n  PROBLEM: The wrapper strips all interior whitespace, while the module's `head_rerun_enabled()` (`os.environ.get(...).strip().lower()`) trims only the ends, so \"o ff\" counts as off on the container path and as on in a direct local hook run.\n  WHY: The source says this is unreachable in practice, because the wrapper forwards only the fixed literal `false` and never the raw value. Suggested fix: trim only leading and trailing whitespace (estimated 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5966f5767b57580e08cdc1f8b3bcf7ba9c2bf838d32d3d4c35cb219afe1f9b7f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12816,
+    "run_id": "53115140718",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53115140718",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101092040_bd9bbf3f89",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12816,
+    "run_id": "53115140718"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T09:20:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
