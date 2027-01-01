@@ -228,8 +228,10 @@ def test_required_workflows_fail_closed_on_ci_triage_routing_refusal() -> None:
 
 # Issue #7283: a fake `git` for the resolver staging block. FAKE_GIT_MODE:
 # ok (every call succeeds), clone_fail (every clone fails), fetch_fail (the
-# pinned fetch fails), fallback_only (the first clone fails, the second
-# succeeds) and no_script (clones succeed without the resolver script).
+# pinned fetch fails), fallback_only (every primary clone fails, the fallback
+# clone succeeds; #12861 retries the primary clone, so failing only the first
+# call would no longer reach the fallback) and no_script (clones succeed
+# without the resolver script).
 _FAKE_GIT = """#!/usr/bin/env bash
 args=("$@")
 sub=""
@@ -245,11 +247,11 @@ case "$sub" in
   clone)
     n="$(cat "$FAKE_GIT_STATE" 2>/dev/null || echo 0)"
     echo "$((n + 1))" > "$FAKE_GIT_STATE"
+    dest="${args[${#args[@]}-1]}"
     case "$FAKE_GIT_MODE" in
       clone_fail) exit 128 ;;
-      fallback_only) [ "$n" -eq 0 ] && exit 128 ;;
+      fallback_only) case "$dest" in */primary) exit 128 ;; esac ;;
     esac
-    dest="${args[${#args[@]}-1]}"
     mkdir -p "$dest/scripts"
     if [ "$FAKE_GIT_MODE" != no_script ]; then
       cat > "$dest/scripts/resolve_integration_ref.sh" <<'STUB'
@@ -358,6 +360,11 @@ def _run_refctx_core(workflow_name: str, mode: str, routing: str | None, extra_e
 		fake_gh = bin_dir / "gh"
 		fake_gh.write_text(_FAKE_GH, encoding="utf-8")
 		fake_gh.chmod(0o755)
+		# Issue #12861: the staging step retries clones and fetches with 5 s /
+		# 15 s waits; a stub sleep keeps the failure paths fast.
+		fake_sleep = bin_dir / "sleep"
+		fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+		fake_sleep.chmod(0o755)
 		gh_dir = tmp_path / "gh_calls"
 		gh_dir.mkdir()
 		output = tmp_path / "github_output"

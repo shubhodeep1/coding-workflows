@@ -160,6 +160,11 @@ def _run_resolver(step: dict, workflow_ref: str, routing: str, tmp_path: Path) -
 	fake_git = fake_bin / "git"
 	fake_git.write_text("#!/bin/sh\necho 'fatal: simulated clone failure' >&2\nexit 128\n", encoding="utf-8")
 	fake_git.chmod(0o755)
+	# Issue #12861: each clone is tried 3 times with 5 s / 15 s waits; a stub
+	# sleep keeps this always-failing git from really waiting.
+	fake_sleep = fake_bin / "sleep"
+	fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+	fake_sleep.chmod(0o755)
 	output = tmp_path / "github_output"
 	output.write_text("", encoding="utf-8")
 	script = step["run"].replace("${{ github.repository }}", "shubhodeep1/binance-blessings").replace("${{ github.sha }}", "1" * 40)
