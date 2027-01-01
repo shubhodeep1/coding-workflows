@@ -197,22 +197,20 @@ def test_implement_plan_commands_check_activation_gates(base):
 	for needle in ("Activation Gates check", "Phase done conditions (per-phase verification)", "Status: BLOCKED"):
 		assert needle in ipc, needle
 	# Issue #12794: lint warnings (rule (b) hits exit 0) count as failures and
-	# bundled plans go to one `--files`. Pinned on the template copies only; the
-	# live copies pick the wording up through the template sync.
-	if base == ROOT / "workflow-templates" / ".claude":
-		for needle in (
-			"::warning",
-			"::error",
-			"a single `--files` followed by every resolved plan path",
-			"even when the script passes",
-		):
-			assert needle in ipa, needle
-		assert "one `--files` per bundled plan" not in ipa
-		for needle in (
-			"::warning",
-			"a single `--files` followed by every resolved plan path",
-			"even when the script passes",
-			"with the two differences in steps 2 and 3 below",
-		):
-			assert needle in ipc, needle
-		assert "with the two differences below" not in ipc
+	# bundled plans go to one `--files`, in the live and the template copies.
+	for needle in (
+		"::warning",
+		"::error",
+		"a single `--files` followed by every resolved plan path",
+		"even when the script passes",
+	):
+		assert needle in ipa, needle
+	assert "one `--files` per bundled plan" not in ipa
+	for needle in (
+		"::warning",
+		"a single `--files` followed by every resolved plan path",
+		"even when the script passes",
+		"with the two differences in steps 2 and 3 below",
+	):
+		assert needle in ipc, needle
+	assert "with the two differences below" not in ipc
