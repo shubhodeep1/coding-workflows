@@ -945,14 +945,18 @@ def test_mirror_latch_is_released_on_the_same_head_after_a_person_releases_it(tm
 		]
 
 
-def _heal_outcome_quoting(comment: dict, created_at: str = "2026-11-20T11:20:00Z") -> dict:
-	"""The heal intake's diagnosis comment, which quotes the hold it looked at."""
+def _heal_outcome_quoting(comment: dict, created_at: str = "2026-11-20T11:20:00Z", title: str = "") -> dict:
+	"""The heal intake's diagnosis comment, which quotes the hold it looked at.
+
+	``title`` puts a first line before the marker, as the pr-self-inflicted report does.
+	"""
 	return {
 		"user": {"login": "pipeline"},
 		"author_association": "OWNER",
 		"created_at": created_at,
 		"body": (
-			"<!-- workflow-failure-heal:outcome -->\n"
+			(f"{title}\n" if title else "")
+			+ "<!-- workflow-failure-heal:outcome -->\n"
 			"Workflow failure heal classified this escalation as `consumer-config`; no fix issue was opened.\n\n"
 			f"PR #5 carries `ai:needs-human`.\n\n```\n{comment['body']}\n```\n"
 		),
@@ -973,6 +977,10 @@ def test_a_heal_outcome_quoting_the_hold_does_not_shadow_the_released_latch(tmp_
 		prelude=_mirror_prelude(tmp_path, 0, "mirror_released_command"),
 	)
 	assert late["deleted"] == ["5 ai:needs-human"] and late["added"] == [], late["stdout"]
+	# The pr-self-inflicted report puts a bold title before the marker.
+	titled = _heal_outcome_quoting(hold, title="**Workflow failure heal: this failure is caused by this pull request's own changes**")
+	own = _run(tmp_path / "titled", comments=[hold, titled], prelude=_mirror_prelude(tmp_path, 0, "mirror_released_command"))
+	assert own["deleted"] == ["5 ai:needs-human"], own["stdout"]
 
 
 def test_a_heal_outcome_neither_makes_nor_lifts_a_hold(tmp_path: Path) -> None:

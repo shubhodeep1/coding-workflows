@@ -43544,8 +43544,12 @@ release_head_bound_needs_human_latches() {
   # hold it diagnosed, hidden markers and `ai:needs-human` included. It sets no
   # hold (the heal intake's own hold comment starts with another line), so its
   # quote must not read as a newer latch or as a re-asserted hold: that left
-  # released `.claude` holds parked (PRs #12779 and #12479).
-  local hl_comments_filter='add // [] | map(select(((.body // "") | startswith("<!-- workflow-failure-heal:outcome -->")) | not))'
+  # released `.claude` holds parked (PRs #12779 and #12479). The marker is the
+  # first line, except in the intake's pr-self-inflicted report, where it is
+  # the second line after a `**Workflow failure heal: ...**` title. The heal
+  # intake's real hold comment has that title too but a blank second line, so
+  # it is still read.
+  local hl_comments_filter='add // [] | map(select(((.body // "") as $hl_b | ($hl_b | startswith("<!-- workflow-failure-heal:outcome -->")) or (($hl_b | startswith("**Workflow failure heal:")) and (($hl_b | split("\n") | .[1] // "") == "<!-- workflow-failure-heal:outcome -->"))) | not))'
   if ! hl_prs="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues?state=open&labels=ai%3Aneeds-human&per_page=100" \
     | jq -s 'add // [] | map(select(.pull_request != null))' 2>/dev/null)" \
     || ! hl_count="$(printf '%s' "${hl_prs}" | jq 'length' 2>/dev/null)" \
