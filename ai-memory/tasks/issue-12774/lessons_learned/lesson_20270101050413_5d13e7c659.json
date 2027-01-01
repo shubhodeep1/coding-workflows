@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2027-01-01T05:04:13Z",
+  "issue_number": 12774,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=scripts/orchestrate_lib.py:1-1; cited_path=external check copilot-pull-request-reviewer (run 53089839881, job 164398597273; no repository file); files_touched=.github/ai/orchestrate_schema.v1.json, changelog.d/12774-orchestrator-activation-gates.md, prompts/_templates/mode-orchestrate.txt, prompts/mode-orchestrate.txt, scripts/orchestrate_lib.py, tests/test_orchestrate_lib.py.",
+  "phase": "review_autofix",
+  "pr_number": 12782,
+  "record_id": "lesson_20270101050413_5d13e7c659",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check copilot-pull-request-reviewer (run 53089839881, job 164398597273; no repository file)",
+    "scripts/orchestrate_lib.py",
+    ".github/ai/orchestrate_schema.v1.json",
+    "changelog.d/12774-orchestrator-activation-gates.md",
+    "prompts/_templates/mode-orchestrate.txt",
+    "prompts/mode-orchestrate.txt",
+    "tests/test_orchestrate_lib.py"
+  ]
+}
