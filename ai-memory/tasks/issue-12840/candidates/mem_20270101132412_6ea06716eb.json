@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12840,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12840\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12844\",\"pr_number\":12844,\"branch\":\"ai/issue-12840\",\"run_id\":\"53139272509\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53139272509\",\"changed_files\":[\".github/workflows/lint_plan_activation_gates.yml\",\"README.md\",\"agents.d/12840-plan-activation-gates-lint.md\",\"agents.md\",\"changelog.d/12840-plan-activation-gates-consumer-wrapper.md\",\"docs/INVENTORY.md\",\"tests/test_lint_plan_activation_gates_workflow.py\",\"tests/test_pipeline_runs_on_switch.py\",\"tests/test_update_workflows_guardrails.py\",\"tests/test_workflow_checkout_integration_ref_audit.py\",\"workflow-templates/ai-lint-plan-activation-gates.yml\",\"workflow-templates/profiles/full.txt\"]}",
+  "fingerprint": "260b62a9f46d32f2a895736ef40fdde8e9c094b712a289f6bdabb8294df0485a",
+  "lineage": {
+    "issue_number": 12840,
+    "parent_ids": [],
+    "pr_number": 12844,
+    "run_id": "53139272509",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53139272509",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12844"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270101132412_6ea06716eb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12840,
+    "level": "run",
+    "pr_number": 12844,
+    "run_id": "53139272509"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12840: https://github.com/shubhodeep1/coding-workflows/pull/12844",
+  "timestamps": {
+    "created_at": "2027-01-01T13:24:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
