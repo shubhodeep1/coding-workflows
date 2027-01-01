@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/12839-plan-activation-gates-pr-checks.md:2; agents.d/12839-plan-activation-gates-pr-checks.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Both doc fragments say that a plan with a single `None` row fails `pr-body-lint`, but the code does the opposite: the linter accepts such a plan and exits 0.\n  WHY: The linter skips a lone `None` row (`scripts/lint_plan_activation_gates.py:216-230`; `_REQUIRED_SECTION_HINT` at line 82; `main()` at lines 388-397 returns 0), and `test_plan_activation_gates_lint_passes_a_plan_with_a_none_row` asserts `lint_rc == 0`, so only the documentation is wrong. All four reviewers rated this NIT, which is mapped to low here; anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 gave confidence 4, the others 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/12839-plan-activation-gates-pr-checks.md:Line 2: \"a plan without a valid `## Activation Gates (human)` section, or a single `None` row, fails the check with an error titled ...\" | severity=NIT | confidence=4\n  PROBLEM: The sentence says a plan with a single `None` row fails the check, which is wrong. `_REQUIRED_SECTION_HINT` at line 82 of `scripts/lint_plan_activation_gates.py` allows \"a single row whose Action is `None`\", `main()` at lines 388-397 returns 0 when there are no errors, and `tests/test_pr_checks_workflow.py::test_plan_activation_gates_lint_passes_a_plan_with_a_none_row` asserts `lint_rc == 0` and `outcome=passed`. Line 2 of `agents.d/12839-plan-activation-gates-pr-checks.md` has the same problem (\"a plan without a valid `## Activation Gates (human)` section (or a single `None` row) fails `pr-body-lint`\"); it is ambiguous but most naturally reads as failing.\n  WHY: Only the documentation is wrong. Both files will be folded into CHANGELOG and agents.md, so authors may think they must make up gate rows instead of using a `None` row. Suggested wording: \"a plan without a valid `## Activation Gates (human)` section (a table of gates, or a single `None` row) fails\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/12839-plan-activation-gates-pr-checks.md (and the same sentence in agents.d/12839-plan-activation-gates-pr-checks.md):line 2 of the changelog, \"a plan without a valid `## Activation Gates (human)` section, or a single `None` row, fails the check\"; agents fragment \"(or a single `None` row) fails `pr-body-lint`\" | severity=NIT | confidence=4\n  PROBLEM: The wording can be read as saying a plan with a single `None` row fails the check. The code does the opposite: `test_plan_activation_gates_lint_passes_a_plan_with_a_none_row` asserts that such a plan passes with `lint_rc == 0`, and a `None` row is the valid way to declare that there are no activation gates.\n  WHY: This is a documentation misstatement only; the workflow behaves correctly, but readers could conclude that a plan with a `None` row is rejected.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/12839-plan-activation-gates-pr-checks.md:2; changelog.d/12839-plan-activation-gates-pr-checks.md:2 | severity=NIT | confidence=5\n  PROBLEM: Both descriptions claim a single `None` row fails `pr-body-lint`, which documents the opposite of the implemented behavior.\n  WHY: The linter accepts a single `None` row (`scripts/lint_plan_activation_gates.py:216-230`), and the added workflow test verifies that it passes (`tests/test_pr_checks_workflow.py:626-637`), so readers will be told that a valid plan fails the check.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/12839-plan-activation-gates-pr-checks.md and agents.d/12839-plan-activation-gates-pr-checks.md:line 2 in both files | severity=NIT | confidence=5\n  PROBLEM: Both shipped documents state that a plan with a single `None` row fails `pr-body-lint`. In the linter, scripts/lint_plan_activation_gates.py:216-225 raises an error only when a `None` row coexists with other rows, and scripts/lint_plan_activation_gates.py:228-230 skips `None` rows in every per-row check, so a lone `None` row gives exit 0 (`outcome=ok`). The issue's Done-when says \"a PR adding a plan with a `None` row passes\", and `test_plan_activation_gates_lint_passes_a_plan_with_a_none_row` (tests/test_pr_checks_workflow.py) asserts `lint_rc == 0`, `outcome=ok` and no `::error`.\n  WHY: There is no runtime failure; the shipped documentation misstates the enforced behavior and tells operators the valid `None`-row form is rejected.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "87826ebf80cb0dd97447bbc3bc712cfd4cdde8a382b8d1cbf8f0812a037e372e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12843,
+    "run_id": "53140649041",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53140649041",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101130553_a8d5c9e2e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12843,
+    "run_id": "53140649041"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T13:05:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
