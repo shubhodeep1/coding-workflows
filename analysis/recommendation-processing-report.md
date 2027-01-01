@@ -162,6 +162,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-30.md`
 - `analysis/workflow-optimization-2026-12-31.md`
 - `analysis/workflow-optimization-2026-12-31-2.md`
+- `analysis/workflow-optimization-2026-12-22-2.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2762,3 +2763,22 @@ Source commit: `8ac36aedd939ccf58080c3e6e7f17b911fb35423`
 | No-change sections (Executive Summary restatements, AI Memory Health, GH API Call Audit, Prompt Cache & Memory System, Orchestrator Health indicators, Pipeline Flow restatements, Per-Repo restatements, Metrics Appendix, Reviewer Findings, data gaps) | rejected | The doc proposes no separate change. |
 | Doc-dropped "already fixed on this ref" (closed-PR review exit, PR 12522; Semble contract-test/runtime fallback split) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (dependency audit gate; CI/hosted-runner queue and re-sharding; Semble bootstrap time and index cache; clarify/orchestrate prompt-cache layout; `process_tracking`; skipped-run fan-out; memory push contention; `promote-cycle-frozen` 404; auto-heal reconcile starvation; promote/stable lag) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-22-2.md`
+Source doc: `analysis/workflow-optimization-2026-12-22-2.md`
+Processed: 2027-01-01
+Source commit: `a008b3a5d9c87e7e2395f06dbff3e9a32cc58e17`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| O1 (`tracking_issues=` on the follower `cycle_ambiguous` skip line) | applied | `FOLLOW_CYCLE_MATCHED_ISSUES` in `scripts/promote_candidate_follow.sh`, printed as `tracking_issues=` on the `follow_crash_skip cycle_ambiguous` line. Changelog `changelog.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md`, fragment `agents.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md`. Merged as PR 12795 (issue 12787). |
+| M1 (`records_considered` / `no_eligible_records` in the run-row `ai_memory` summary) | applied | `retrieve_records_considered_sum` and `retrieve_miss_no_eligible` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-22-2-memory-retrieve-considered.md`; no agents fragment. Merged as PR 12790 (issue 12788). |
+| C1 (`warnings=` on the `consolidator_missing` reviewer line) | already-implemented | The `REVIEW_FINDINGS_RECORD:` outcome line in `scripts/review_findings_record.py` (around line 843) already prints `warnings=`. Same verdict as the 12-27 P1 row. |
+| C2 (heal-intake prompt size line) | already-implemented | `prompt_bytes=` (from `heal_prompt_bytes`) is logged in `scripts/workflow_failure_heal_intake.sh`. Applied as the 12-22 C1 row (PR 11749). |
+| R1 (implement terminal reason line) | already-implemented | `IMPLEMENT_RUN_RESULT outcome= stage= reason=` in `scripts/implement_step_run_codex_implementation.sh` (#12069). It gives a fixed reason token for each failure site, for example request_user_input, blocked, prompt_too_long, prompt_too_long_resumed, empty_output_streak, all_accounts_crashed and diagnosed_failure. |
+| R2 (per-check tg pool verify reason tokens) | already-implemented | Done as 12-21 R1 (PR 11694) and 12-22 R3 (PR 11777). |
+| R3 (`semble_fallback_reasons` in run `cost_telemetry`) | already-implemented | `build_run_cost_telemetry` in `scripts/cost_audit.py` adds sanitized `semble_fallback_reasons` and `semble_fallback_causes`. |
+| G1 (sweep step ids) | already-implemented | `.github/workflows/review_autofix_sweep.yml` has the ids `sweep_enumerate`, `sweep_nonretryable_backfill`, `sweep_ci_cancelled_rerun`, `sweep_final_ci` and `sweep_security_holds`. |
+| Doc-dropped "already fixed on this ref" (tg stable-tag peel #11620; validate 150-minute step deadline #11536) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (Semble index cache restore; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, as the doc itself records. |
+| Observations (CI runner saturation; run-volume noise from skipped runs) | rejected | The doc proposes no concrete in-repo change and states that no code was checked. |
