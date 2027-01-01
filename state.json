@@ -2,38 +2,18 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12773,
-      "head_branch": "ai/issue-12773",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53097906299",
+      "github_issue": 12771,
+      "head_branch": "ai/issue-12771",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53105555411",
       "issue_status": "done",
-      "local_id": "phase-2-blocked-narrowing-evidence",
+      "local_id": "phase-1a-lint-script",
       "phase": "ai:done",
-      "run_id": 53097906299,
+      "run_id": 53105555411,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T06:01:50Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 2,
-        "output": 2423,
-        "total": 2425
-      },
+      "started_at": "2027-01-01T07:15:03Z",
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12773,
-      "head_branch": "ai/issue-12773",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53100266579",
-      "issue_status": "done",
-      "local_id": "phase-2-blocked-narrowing-evidence",
-      "phase": "ai:done",
-      "run_id": 53100266579,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T06:24:38Z",
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "CI [pr:12785] [delta]"
     },
     {
       "github_issue": 12774,
@@ -51,24 +31,18 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12787,
-      "head_branch": "ai/issue-12787",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53096513873",
+      "github_issue": 12774,
+      "head_branch": "ai/issue-12774",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53102416619",
       "issue_status": "done",
-      "local_id": "o1-follower-cycle-ambiguous-issues",
+      "local_id": "phase-3-orchestrator-activation-gates",
       "phase": "ai:done",
-      "run_id": 53096513873,
+      "run_id": 53102416619,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T05:47:36Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1854,
-        "total": 1858
-      },
-      "tracking_issue": 12786,
+      "started_at": "2027-01-01T06:44:56Z",
+      "tracking_issue": 12770,
       "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI [pr:12782] [delta]"
     },
     {
       "github_issue": 12787,
@@ -86,14 +60,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T07:00:59Z",
+  "tick_at": "2027-01-01T07:19:13Z",
   "totals": {
     "deferred": 0,
-    "running": 5,
+    "running": 4,
     "tokens": {
-      "input": 6,
-      "output": 4277,
-      "total": 4283
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 3
   },
