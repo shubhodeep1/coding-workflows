@@ -1,50 +1,15 @@
 {
   "deferred": [],
-  "running": [
-    {
-      "github_issue": 12794,
-      "head_branch": "ai/issue-12794",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53117535035",
-      "issue_status": "done",
-      "local_id": "orphan-rb-12794",
-      "phase": "ai:done",
-      "run_id": 53117535035,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T09:11:00Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1801,
-        "total": 1805
-      },
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12794,
-      "head_branch": "ai/issue-12794",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53120402169",
-      "issue_status": "done",
-      "local_id": "orphan-rb-12794",
-      "phase": "ai:done",
-      "run_id": 53120402169,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T09:38:03Z",
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "CI [pr:12821] [delta]"
-    }
-  ],
+  "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T10:16:49Z",
+  "tick_at": "2027-01-01T10:31:17Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 0,
     "tokens": {
-      "input": 4,
-      "output": 1801,
-      "total": 1805
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 3
   },
