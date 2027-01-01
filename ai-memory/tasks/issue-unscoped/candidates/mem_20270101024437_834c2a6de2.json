@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- copilot-pull-request-reviewer (external CI check, run 53066468798; no repository file) | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: GitHub's Copilot review service rejected its own review request with `custom_instructions_too_large` (HTTP 422), so the check exits with code 1 and fails.\n  WHY: The failure comes from a size limit inside GitHub's Copilot service and maps to no file changed in this PR. Severity disagreement: sonnet-5_5 rated it NIT, luna rated it MAJOR. The highest, MAJOR, is mapped to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- copilot-pull-request-reviewer (external CI check-run on head 4651a6da, run 53066468798; no repository file) | severity=NIT | confidence=5\n  PROBLEM: GitHub's Copilot review service rejects its own review request for being too large (`Error: Prompt too big after adding system message`, `custom_instructions_too_large`, 422), and the step exits with code 1.\n  WHY: This is a size limit inside GitHub's Copilot service. No file in this PR's change set maps to it, so no edit in this PR can clear it. It needs the Copilot reviewer settings or its instruction size changed outside this PR.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- copilot-pull-request-reviewer check (external CI check; no repository file), Run 53066468798, review-request creation | severity=MAJOR | confidence=5\n  PROBLEM: The check failed with `custom_instructions_too_large` (HTTP 422) before producing a review.\n  WHY: The reviewer check exits with code 1, leaving this PR check failed. The supplied log does not map the failure to changed repository code.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d025c25270cb2716ca8482ceabb92b98367f03dd5544c10105d38a4457553c57",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12722,
+    "run_id": "53076329331",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53076329331",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101024437_834c2a6de2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12722,
+    "run_id": "53076329331"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T02:44:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
