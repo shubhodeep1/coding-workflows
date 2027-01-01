@@ -8408,6 +8408,10 @@ def _run_auto_merge_helper_with_fake_gh(
 			    if "/labels" in path:
 			        sys.stdout.write("")
 			        sys.exit(0)
+			    # Security hold (#12765) reads the PR comments; no record here.
+			    if "/issues/42/comments" in path:
+			        sys.stdout.write("[[]]")
+			        sys.exit(0)
 			    if path.endswith("/pulls/42"):
 			        # Open-PR guard (#10260): an open, ready PR at the reviewed head.
 			        sys.stdout.write(json.dumps({{"state": "open", "draft": False, "head": {{"ref": {head_ref!r}, "sha": {expected_head_sha!r}}}, "base": {{"ref": "main"}}, "body": ""}}))
