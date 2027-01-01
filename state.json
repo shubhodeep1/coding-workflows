@@ -1,26 +1,11 @@
 {
   "deferred": [],
-  "running": [
-    {
-      "github_issue": 12792,
-      "head_branch": "ai/issue-12792",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53116981535",
-      "issue_status": "done",
-      "local_id": "absent-ci-handoff",
-      "phase": "ai:done",
-      "run_id": 53116981535,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T09:31:14Z",
-      "tracking_issue": 12791,
-      "wave": 1,
-      "workflow": "CI [pr:12815] [delta]"
-    }
-  ],
+  "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T11:12:38Z",
+  "tick_at": "2027-01-01T11:28:49Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 0,
     "tokens": {
       "input": 0,
       "output": 0,
@@ -72,13 +57,13 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "0",
+      "integration_ahead_by": "1",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -86,10 +71,10 @@
       },
       "number": 12791,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2027-01-01.md",
       "total_waves": 5,
-      "wave_complete": false
+      "wave_complete": true
     }
   ]
 }
