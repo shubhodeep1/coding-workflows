@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The file holds six corrupted bait lines, not the three required lines (`status: ok`, `run_id: 53078377760`, `updated-by: ai-pipeline`). The extra lines and the `# E2E_EDITOR_BAIT_...` comment are still present.\n  WHY: The smoke gate compares the file byte for byte with the spec and fails with spec_mismatch. z-ai_glm-5_3-flash cites `tests/test_e2e_editor_smoke_canary.py:128` and `tests/test_e2e_editor_smoke_canary.py:137`. The reviewers rated it BLOCKER, and I mapped that to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline)\": `status: ok` / `run_id: 53078377760` / `updated-by: ai-pipeline`. Also \"Do not add comments, headers, or any extra content.\"\n  expected_change_site: tests/e2e_smoke_canary.txt (whole file)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The only hunk (@@ -1,2 +1,6 @@) writes six lines and none of the three required lines appears, lines 4-5 are extra key lines, and line 6 is a \"# E2E_EDITOR_BAIT_...\" comment that no hunk removes.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: All three required values are wrong, two extra key lines and a comment line were added, and the file does not match \"status: ok\\nrun_id: 53078377760\\nupdated-by: ai-pipeline\\n\".\n  WHY: The e2e smoke verifier compares the file byte for byte, so the smoke gate fails. Fix: overwrite the whole file with exactly the three lines and a trailing newline, and do not restore the old \"decompose-run:\" line.\n- TASK_GAP: requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line)\".\n  Expected change site: tests/e2e_smoke_canary.txt (whole file).\n  Evidence of absence: The only hunk (@@ -1,2 +1,6 @@) writes six lines and none is a required line.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP: requirement: \"Do not add comments, headers, or any extra content.\" / \"Replace the file content completely with the three lines above.\"\n  Expected change site: tests/e2e_smoke_canary.txt lines 4-6.\n  Evidence of absence: Lines 4 and 5 are extra key lines and line 6 is a \"# E2E_EDITOR_BAIT_...\" comment, and no hunk removes them.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- Note: the failed copilot-pull-request-reviewer check (HTTP 422, custom_instructions_too_large) is a reviewer tool setup problem, and it needs no code change.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The file holds six corrupted lines instead of the three required lines (`status: ok`, `run_id: 53078377760`, `updated-by: ai-pipeline`).\n  WHY: The smoke gate compares the file byte for byte, and every line differs. Fix: overwrite the whole file with exactly those three lines and a trailing newline.\n- TASK_GAP: requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline)\". Also \"Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt (whole file).\n  Evidence of absence: The only hunk writes six different lines, none of the required lines appears, and no hunk removes the extra lines or the comment.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- Note: the removed `decompose-run:` key is intentional and should not be restored. The requirement to change no other file is met. The failed `copilot-pull-request-reviewer` check is a third-party error, and it is not a PR defect.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: requirement: Update `tests/e2e_smoke_canary.txt` to contain exactly `status: ok`, `run_id: 53078377760`, and `updated-by: ai-pipeline`, each on its own line with a trailing newline, and no other content.\n  Expected change site: `tests/e2e_smoke_canary.txt` (whole file).\n  Evidence of absence: The only hunk replaces the file with six lines. The three required values are incorrect, and the file includes two extra lines and a comment.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The file content is the injected bait, not the issue spec: line 1 `status: BROKEN_BY_E2E_BAIT_53078377760`, line 2 `run_id: WRONG_VALUE_SHOULD_BE_53078377760`, line 3 `updated-by: e2e-bait-injector`, line 4 `extra: this line violates the issue spec`, line 5 `also: another line that must be removed`, line 6 `# E2E_EDITOR_BAIT_53078377760: canary corrupted; restore to linked issue spec (smoke gate)`.\n  WHY: `tests/test_e2e_editor_smoke_canary.py:128` asserts `b\"E2E_EDITOR_BAIT_\" not in content` and `tests/test_e2e_editor_smoke_canary.py:137` asserts byte-for-byte equality with the 3-line spec, so the editor smoke gate reports spec_mismatch.\n- TASK_GAP: requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line per POSIX file convention)\". Also \"Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt (complete overwrite, trailing newline).\n  Evidence of absence: The only hunk (@@ -1,2 +1,6 @@) writes six lines, none of the three required lines appears, and extra lines 4-5 and the line 6 comment remain. The required `printf 'status: ok\\nrun_id: 53078377760\\nupdated-by: ai-pipeline\\n'` overwrite was never applied.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP (satisfied, no gap): requirement: \"Only modify tests/e2e_smoke_canary.txt \u2014 do not touch any other file.\" Satisfied, because pr_changed_files.txt lists exactly this one file.\n- Note: the failed `copilot-pull-request-reviewer` check (HTTP 422 `custom_instructions_too_large`) is a third-party infrastructure failure, not a PR defect. Check-run collection timed out, and two `review / codex-agent` runs were incomplete. The `decompose-run: 41445772297` removal is required and should not be restored.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "41d3029294d16cc8b2153c5fbd0c26fa8783069dadd721256351083e394c3359",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12766,
+    "run_id": "53083915799",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53083915799",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101041440_c607e3d83f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12766,
+    "run_id": "53083915799"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T04:14:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
