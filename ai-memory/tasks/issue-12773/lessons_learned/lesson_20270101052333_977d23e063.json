@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2027-01-01T05:23:33Z",
+  "issue_number": 12773,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=tests/test_comment_signature.py:1; cited_path=tests/test_comment_signature.py, tests/test_codex_thread_reuse_core.py, external check copilot-pull-request-reviewer (run 53091614597); files_touched=.github/workflows/clarify.yml, changelog.d/12773-blocked-runtime-credentials-evidence.md, prompts/_templates/mode-clarify.txt, prompts/_templates/mode-plan.txt, prompts/mode-clarify.txt, prompts/mode-plan.txt, tests/test_plan_clarify_blocked_output.py.",
+  "phase": "review_autofix",
+  "pr_number": 12785,
+  "record_id": "lesson_20270101052333_977d23e063",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_comment_signature.py, tests/test_codex_thread_reuse_core.py, external check copilot-pull-request-reviewer (run 53091614597)",
+    "tests/test_comment_signature.py",
+    ".github/workflows/clarify.yml",
+    "changelog.d/12773-blocked-runtime-credentials-evidence.md",
+    "prompts/_templates/mode-clarify.txt",
+    "prompts/_templates/mode-plan.txt",
+    "prompts/mode-clarify.txt",
+    "prompts/mode-plan.txt",
+    "tests/test_plan_clarify_blocked_output.py"
+  ]
+}
