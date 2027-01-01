@@ -4686,6 +4686,14 @@ gh_api_json_to_file()
 # sleeps 30 s and retries.  Other errors use exponential backoff.
 # Outputs the response body on success (HTTP 2xx).
 #
+# Issue #12835: when GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS is a number and
+# the wait to the rate-limit reset (as _sleep_until_reset computes it)
+# is longer, it prints the same one-line give-up warning as gh_retry
+# (#12200) and returns 75 without sleeping or retrying. A wait at or
+# under the limit sleeps as before, and a last attempt that is still
+# rate limited keeps exit 1. Unset, empty or non-numeric keeps the old
+# wait.
+#
 # Usage:
 #   curl_gh_api -s \
 #       -H "Authorization: token ${GH_TOKEN}" \
@@ -4697,6 +4705,9 @@ curl_gh_api()
 	local max_attempts="${GH_RETRY_MAX_ATTEMPTS:-5}"
 	local attempt=1
 	local body_file header_file
+	# Issue #12835: optional rate-limit wait limit (see header comment).
+	local _cga_max_wait="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-}"
+	[[ "${_cga_max_wait}" =~ ^[0-9]+$ ]] || _cga_max_wait=""
 	if ! body_file=$(mktemp "${TMPDIR:-/tmp}/curl_gh_body.XXXXXX" 2>/dev/null); then
 		echo "::error::curl_gh_api: failed to create body temp file (mktemp failed); aborting without calling curl" >&2
 		return 1
@@ -4729,6 +4740,10 @@ curl_gh_api()
 			_reset_ts=$(_parse_reset_header "${header_file}")
 			_gh_rate_limit_trip_breaker "$(_gh_api_header "${header_file}" 'x-ratelimit-resource')" "${_reset_ts}"
 			if [ "${attempt}" -lt "${max_attempts}" ]; then
+				if [ -n "${_cga_max_wait}" ] && _gh_rate_limit_give_up_over_max "$(_gh_rate_limit_wait_secs_for_reset "${_reset_ts}")" "${_cga_max_wait}"; then
+					rm -f "${body_file}" "${header_file}"
+					return 75
+				fi
 				_sleep_until_reset "${_reset_ts}"
 			fi
 		else

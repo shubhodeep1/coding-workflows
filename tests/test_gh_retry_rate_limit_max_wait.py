@@ -187,3 +187,70 @@ def test_wait_helpers_without_limit_keep_their_old_signature(tmp_path: Path) -> 
 	)
 	assert "a=0" in res.stdout and "b=0" in res.stdout, res.stdout + res.stderr
 	assert len(_lines(tmp_path, "sleeps")) == 2
+
+
+# --- Issue #12835: curl_gh_api honours GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS ---
+
+FAKE_CURL = r"""#!/usr/bin/env bash
+body=""; hdr=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-o) body="$2"; shift 2 ;;
+		-D) hdr="$2"; shift 2 ;;
+		-w|-H|--max-time) shift 2 ;;
+		-*) shift ;;
+		*) echo "$1" >> "${FAKE_DIR}/curl_calls"; shift ;;
+	esac
+done
+[ -z "${hdr}" ] || printf 'HTTP/2 403\r\nx-ratelimit-resource: core\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: %s\r\n\r\n' "${FAKE_RESET}" > "${hdr}"
+[ -z "${body}" ] || printf '{"message":"API rate limit exceeded for user ID 1."}' > "${body}"
+printf '403'
+exit 0
+"""
+
+
+def _curl_env(tmp_path: Path, reset_in: int, **extra: str) -> dict[str, str]:
+	env = _env(tmp_path, **extra)
+	fake = tmp_path / "bin" / "curl"
+	fake.write_text(FAKE_CURL, encoding="utf-8")
+	fake.chmod(0o755)
+	env["FAKE_RESET"] = str(int(time.time()) + reset_in)
+	return env
+
+
+CURL_BODY = 'curl_gh_api -s "https://api.github.com/repos/o/r/issues/1/comments"; echo "rc=$?"'
+
+
+def test_curl_gh_api_gives_up_when_reset_is_beyond_limit(tmp_path: Path) -> None:
+	env = _curl_env(tmp_path, 1200, GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="30", GH_RETRY_MAX_ATTEMPTS="3")
+	res = _run(tmp_path, env, CURL_BODY)
+	assert "rc=75" in res.stdout, res.stdout + res.stderr
+	assert _lines(tmp_path, "sleeps") == []
+	assert len(_lines(tmp_path, "curl_calls")) == 1
+	lines = _give_up_lines(res)
+	assert len(lines) == 1, res.stderr
+	assert "600s" in lines[0] and "GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=30s" in lines[0]
+	assert "failed after" not in res.stderr
+
+
+def test_curl_gh_api_waits_when_reset_is_within_limit(tmp_path: Path) -> None:
+	env = _curl_env(tmp_path, 10, GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="30", GH_RETRY_MAX_ATTEMPTS="2")
+	res = _run(tmp_path, env, CURL_BODY)
+	# The last attempt, still rate limited, keeps exit 1.
+	assert "rc=1" in res.stdout, res.stdout + res.stderr
+	sleeps = [int(s) for s in _lines(tmp_path, "sleeps")]
+	assert len(sleeps) == 1 and 1 <= sleeps[0] <= 30, sleeps
+	assert len(_lines(tmp_path, "curl_calls")) == 2
+	assert _give_up_lines(res) == []
+
+
+@pytest.mark.parametrize("value", [None, "", "abc"])
+def test_curl_gh_api_unset_limit_keeps_old_wait(tmp_path: Path, value: str | None) -> None:
+	extra = {} if value is None else {"GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS": value}
+	env = _curl_env(tmp_path, 1200, **extra)
+	res = _run(tmp_path, env, CURL_BODY)
+	assert "rc=1" in res.stdout, res.stdout + res.stderr
+	assert [int(s) for s in _lines(tmp_path, "sleeps")] == [600]
+	assert len(_lines(tmp_path, "curl_calls")) == 2
+	assert _give_up_lines(res) == []
+	assert "failed after 2 attempts" in res.stderr
