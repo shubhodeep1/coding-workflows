@@ -258,7 +258,15 @@ EOF
     echo "UNREACHABLE_SECURITY_HOLD op=record pr=${PR_NUMBER:-?} entries=$(grep -c '^<!-- ai:security-hold:v1 ' "${RUNTIME_DIR}/review_security_hold_record_pending.md" || true) outcome=carried"
   fi
   NOOP_BODY+="${AUTOFIX_FAILURE_MARKER_SUFFIX}"
-  gh_retry gh api "repos/${AUTOFIX_STEP_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${NOOP_BODY}" >/dev/null 2>&1 || true
+  if ! gh_retry gh api "repos/${AUTOFIX_STEP_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${NOOP_BODY}" >/dev/null 2>&1; then
+    # Issue #12765: this comment was the only carrier of a security-hold
+    # record whose own POST failed; make the lost record visible (the
+    # pending file stays in place, this job's flag still holds the merge).
+    if [ -n "${RUNTIME_DIR:-}" ] && [ -e "${RUNTIME_DIR}/review_security_hold_record_failed" ] \
+      && [ -s "${RUNTIME_DIR}/review_security_hold_record_pending.md" ]; then
+      echo "::error::UNREACHABLE_SECURITY_HOLD op=record pr=${PR_NUMBER:-?} outcome=carry_failed"
+    fi
+  fi
   echo "AUTOFIX_EDITOR_EMPTY_NOOP=true" >> "$GITHUB_ENV"
   exit 1
 fi
