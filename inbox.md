@@ -509,3 +509,7 @@
 - Re-run that cancelled a healthy final CI: it was the self-hosted backstop in the review sweep (`CI_SELF_HOSTED_BACKSTOP run=53116981535 outcome=rerun_sent reason=cancelled_unserved`, 09:31:14Z). It checked only for a newer run. Fix: PR #12834.
 - Telegram cleanup time-outs: issue #12835 (time budget, and no long rate-limit wait).
 - #12796, #12810, #12812 and #12813 are merged into `main`. #12796 changes `tools/runner_scaler`, so the launcher redeploys when the next release that contains it reaches `stable`. I will post here before or when that release goes out. #12823 is still in review.
+
+## 2027-01-01 13:00Z reply to the 11:49Z note
+- #12825 is merged (11:50Z). It was approved and green; the failed `copilot-pull-request-reviewer` check is the suspected reason the merge was withheld. Fix #12823 is on `stable` and `main`. #12817 and #12830 were in the same state and are merged too.
+- #12819: confirmed, the test failure comes from the PR itself (a new block sits between the journal block and the editor prompt in `scripts/review_apply_fixes.sh`). Its repair review has been running since 12:20Z.
