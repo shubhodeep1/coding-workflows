@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/12800-audit-fix-creator-attribution.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The changelog says the `ai:audit-fix:v1` marker counts only when the issue body \"starts with\" it, but the `AUTOMATION_BODY_MARKERS` entry at scripts/issue_pr_audit.py:227 uses re.MULTILINE and is searched over the whole body (scripts/issue_pr_audit.py:1132-1134, :807), so any whole line matches.\n  WHY: All three reviewers rated this NIT (mapped to low here) and agree the code is correct and only the release note is wrong: a trusted issue with the marker on a later line is still credited to issue-pr-audit-fix; z-ai_glm-5_3-flash raised the same point only as a non-finding note.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/12800-audit-fix-creator-attribution.md:line 2, \"An issue whose body starts with the `ai:audit-fix:v1` marker, filed by a trusted author, is now credited to the `issue-pr-audit-fix` automation\" | severity=NIT | confidence=4\n  PROBLEM: The release note says the marker counts only at the start of the body, but the entry at scripts/issue_pr_audit.py:227 uses re.MULTILINE, and creating_automation (scripts/issue_pr_audit.py:1132-1134) and normalize_item (line 807) run marker_re.search(body) over the whole body; only audit_fix_entries (line 1083) checks the first line. This contradicts README.md:904 and line 3 of the same fragment.\n  WHY: The code is correct, but the user-facing note describes the rule wrongly: a trusted issue with the marker on line 3 is still credited and counted as issue_pr_audit_fix_issue_clean. Fix: reword to \"whose body carries the `ai:audit-fix:v1` marker as a whole line\".\n- HARDENING (not a finding): scripts/issue_pr_audit.py _digest_item, line 2550, \"automation\": creating_automation(item, detail, str(raw.get(\"pipeline_login\") or \"\")) omits body_markers, unlike waste_signals (line 1483) and clean_category (line 1682); this gap predates the PR and covers all producer markers. Fix: pass body_markers=not redacted; 1 line changed; HARDENING_RISK_SCORE: 1.\n- Task gaps: NONE. The marker entry, gates, clean_category, the trusted, untrusted and redacted tests, the README and the changelog are all present.\n- Notes (not findings): the 3 failures in tests/test_github_ai_plan_grant_write.py look environmental (disk full or no temporary directory, also seen on the merge-base), so re-run them; the copilot-pull-request-reviewer HTTP 422 custom_instructions_too_large failure is external; the noop and fast_close rules (scripts/issue_pr_audit.py:1610-1617) can now flag audit-fix issues, as the issue intends.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/12800-audit-fix-creator-attribution.md:line 2, \"An issue whose body starts with the `ai:audit-fix:v1` marker ...\" | severity=NIT | confidence=4\n  PROBLEM: The changelog says the marker must start the body, but the `AUTOMATION_BODY_MARKERS` entry uses `re.MULTILINE`, and `normalize_item` (line 807) runs `marker_re.search(body)` over the whole body; only `audit_fix_entries` requires the first line (lines 1073-1083).\n  WHY: It does not fail at runtime, because the code is correct; only the release note is inaccurate, since a trusted issue with the marker on line 3 is still credited. Fix: reword to \"carries the marker as a whole line\".\n- HARDENING (not a finding): `scripts/issue_pr_audit.py` `_digest_item` (about line 2550, taken from pass 1 and not re-read) omits `body_markers`, unlike `waste_signals` and `clean_category`, so the digest for a redacted repository can still take the automation from the body; this applies to all six markers and predates the PR. Fix: pass `body_markers=not redacted`; 1 line changed; HARDENING_RISK_SCORE: 1.\n- Task gaps: NONE. Notes: the tests/test_github_ai_plan_grant_write.py failures and the copilot-pull-request-reviewer HTTP 422 are unrelated to this diff.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/12800-audit-fix-creator-attribution.md:Line 2; compared with scripts/issue_pr_audit.py:227, 1132-1134 | severity=NIT | confidence=4\n  PROBLEM: The changelog says the marker counts when the issue body \"starts with\" it, but the classifier searches the whole body for a whole-line match.\n  WHY: A trusted issue with the marker on a later line is still attributed to issue-pr-audit-fix, which the changelog says cannot happen.\n- Task gaps: NONE. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- All lenses reported NONE. Task gaps: NONE; every deliverable from issue #12800 is present (scripts/issue_pr_audit.py:227, :213-215; tests/test_issue_pr_audit.py:1075, 1079-1088, :1095-1098, :999-1005; README.md:904; the changelog fragment).\n- HARDENING (not a finding): scripts/issue_pr_audit.py `_digest_item`, line 2550, omits `body_markers=not settings.get(\"redacted_repo\")`, unlike :1483 and :1682. This gap predates the PR, but the new sixth marker means the digest's creating-automation field for a redacted repository can be shaped by uncut body text, which contradicts README.md:904. Exposure is limited to attribution text because the trusted-author gate still holds. Fix: mirror :1483/:1682; 1 line changed; HARDENING_RISK_SCORE: 1.\n- Notes (not findings): changelog.d/12800-audit-fix-creator-attribution.md line 2 says \"starts with\", but the code matches any whole line (re.MULTILINE, :1132-1134 and :807), so a one-line wording fix is suggested; the tests/test_github_ai_plan_grant_write.py failures are environmental and the copilot-pull-request-reviewer 422 is an infrastructure failure, so re-run them before treating them as regressions.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9411408d78a72ebcc1c327ef802901b1588f0e6a3f551ce8ff25499df72032f2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12817,
+    "run_id": "53106558697",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53106558697",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101074704_efe567d58a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12817,
+    "run_id": "53106558697"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T07:47:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
