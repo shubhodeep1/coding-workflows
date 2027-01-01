@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The code already has the test-level key that the audit plan asks for. `red_main_test_group_key` (`scripts/workflow_failure_heal.py:4802-4831`) was added for #11925, along with the `red-main-test-group` header (`HEAL_RED_MAIN_TEST_GROUP_MARKER_KEY`, `:777`; emitted at `:10796-10797`), the duplicate-scan match (`red_main_test_hit`, `:8216`) and the `WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED` switch (`:15939`, intake `:570-574`). A second key would duplicate all of that (\u00a79: extend existing mechanisms, do not compete with them). The cross-workflow miss has one cause: the key hashes `red-main-test|<workflow>|<node id>|<branch>` (`:4830`). Removing the workflow name from that string fixes it. Option C cannot match across workflows, as the question's own note says.\nQ2: The job-level `red-main-group` header is more than a dedupe key. An issue that carries it is skipped by the stale-target retire scan (`parse_red_main_group_marker`, `:7776`), and the intake's heal-budget decision reads it (`workflow_failure_heal_intake.sh:4040`). Giving that header to nightly self-test heals would widen budget and retire behaviour past what this issue asks for. Scheduled `ci.yml` runs are real default-branch CI (`CI_DEFAULT_BRANCH_RUN_EVENTS = (\"push\", \"schedule\")`, `:422`), so they get both keys. Nightly self-test runs (`SCHEDULED_CHECK_WORKFLOW_FILES`, `:426`) get only the test key. That is enough for the #11425/#11292 duplicate, and it is the smallest, most conservative widening.\n\nEXECUTION PLAN (required for any non-letter decision):\nBoth answers are lettered choices, so no execution plan is required. These notes are for the planner:\n- Today one check decides eligibility for both keys: `red_main_group_reason` (`:4704-4720`, push-only and `CI_WORKFLOW_FILES`-only). It is reused for the test key at `:4825` and in `_cmd_red_main_group` (`:16013-16036`). The planner needs two rules:\n  - Job key: `event in CI_DEFAULT_BRANCH_RUN_EVENTS` and the workflow file is in `CI_WORKFLOW_FILES`, on the default branch.\n  - Test key: the same rule, or `event == \"schedule\"` with the workflow file in `SCHEDULED_CHECK_WORKFLOW_FILES`, on the default branch.\n- Keep the existing reason tokens. Add new ones only if they are needed.\n- Change the test-key string to `red-main-test|<node id>|<branch>`. Keep the strict node-id regex (`_RED_MAIN_TEST_NODE_ID_RE`, `:4729`) and the deterministic `min()` choice (`:4798`), so two different test ids still produce two separate heals.\n- Keep the header line, the duplicate-scan match and both switches as they are. `WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED` plus `WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED` still gate everything.\n- Open heals filed before this change carry keys built with the old string, so they will not match the new key. This gap lasts only until those heals close, and it is acceptable. It is reversible: putting the workflow name back restores today's behaviour.\n- Tests go in `tests/test_workflow_failure_heal.py`. Cover these four cases:\n  - A nightly failure with the same node id as an open CI heal is a duplicate through `red_main_test`.\n  - A scheduled `ci.yml` run gets both keys.\n  - A nightly self-test run gets a test key but no job key.\n  - A non-default-branch run, and an evidence tail with no valid node id, get no test key (the fallback rule).\n- Intake side: check whether `scripts/workflow_failure_heal_intake.sh:3174-3232` hard-codes push-only before calling `red-main-group`. If it does, apply the same two rules there.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "ed83c0e25c37f0c6de70a3b20f8d92302a7faa5d07b5fb1a0a5d5d777e30ba21",
+  "lineage": {
+    "issue_number": 12803,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53101308777",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53101308777",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12803"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20270101064227_bd991b5c3f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12803,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53101308777"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12803",
+  "timestamps": {
+    "created_at": "2027-01-01T06:42:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
