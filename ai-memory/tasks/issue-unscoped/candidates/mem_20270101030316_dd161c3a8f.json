@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Across the merged PRs, workflow, script and test changes carry a `changelog.d/<issue-or-slug>.md` entry. Documentation for new behavior is added as an `agents.d/<issue-or-slug>.md` fragment, as \u00a725 requires. Plans should list these fragment files in the expected file scope.",
+  "fingerprint": "944428cefbfd913fa4320a778406e4babc1fa0dfe72db0cf1ae34e37aae89300",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53079363515",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53079363515",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12743",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12744",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12747",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12750",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12745",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12746",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12748",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12753"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101030316_dd161c3a8f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Workflow changes in this repo ship with a changelog.d fragment, and new docs go in agents.d fragments, not directly in agents.md.",
+  "timestamps": {
+    "created_at": "2027-01-01T03:03:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
