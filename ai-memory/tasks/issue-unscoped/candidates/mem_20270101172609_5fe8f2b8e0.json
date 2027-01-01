@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/lint_plan_activation_gates.py:197-214 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `_lint_gates_section`, the second-table scan adds the \"must hold exactly one table\" finding to `findings`, but the early `if not rows: return [Finding(... \"table has no rows\" ...)]` then returns a new list, so that finding is lost when a section has a header, a delimiter row, zero data rows and a later stray `|` line.\n  WHY: All four reviewers rated this NIT, mapped here to low. The lint still exits 1 and fails closed, so only the message is wrong: the author is told only that the table has no rows and may fix the wrong thing. z-ai_glm-5_3-flash notes that `test_second_table_in_section_errors` has one data row, so no test reaches this early return. The suggested fix (about 2 lines): move the `if not rows` return above the second-table loop, or use `findings.append(Finding(...)); return findings`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/lint_plan_activation_gates.py:197-214 | severity=NIT | confidence=4\n  PROBLEM: In `_lint_gates_section`, the second-table check `for line_number, line in body[header_index + 2 + len(rows) :]: ... findings.append(Finding(... \"must hold exactly one table\" ...))` runs first, and the `if not rows: return [Finding(plan_path, heading_line, \"... table has no rows. ...\")]` after it builds a new list. So when a section has a header, a delimiter row, no data rows and a later table line, the second-table finding is dropped.\n  WHY: The lint still exits 1 with `outcome=errors` and fails closed, but the author is told only that the table has no rows and may need a second round to find the second table. Fix: move the `if not rows` return above the second-table loop, or append the finding and return `findings` (about 2 lines).\n- HARDENING_SUGGESTION: scripts/lint_plan_activation_gates.py, _lint_gates_section, lines 207-214. Replace `return [Finding(...)]` with `findings.append(Finding(...)); return findings` (2 lines). HARDENING_RISK_SCORE: 1\n- Notes (no findings): the duplicated \"Sequencing wait\" rule line in prompts/mode-plan.txt and prompts/_templates/mode-plan.txt is now one line carrying the #12833 Expected-files rule and the two credential sentences, and test_plan_clarify_blocked_output.py still finds the rule's end correctly. The delimiter check (line 177) now compares the delimiter row with the header row's own cell count and still fails closed (the header check on lines 216-226 always runs). test_second_table_in_section_errors and test_short_header_with_matching_delimiter_reports_header match the code. (3 related items)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/lint_plan_activation_gates.py:197-214 | severity=NIT | confidence=4\n  PROBLEM: In `_lint_gates_section`, the second-table scan appends to `findings`, and the `if not rows: return [Finding(... \"table has no rows\" ...)]` after it returns a new list. So when a section has a header, a delimiter row, zero data rows and a later stray `|` line, the \"must hold exactly one table\" finding is dropped.\n  WHY: For that input the lint reports only \"table has no rows\". It still exits 1 and fails closed, so only the diagnostic is incomplete. The reviewer confirmed the path by reading lines 188-214.\n- HARDENING_SUGGESTION: scripts/lint_plan_activation_gates.py, `_lint_gates_section`, lines 207-214. Use `findings.append(Finding(... \"table has no rows\" ...)); return findings` instead of returning a new list (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/lint_plan_activation_gates.py:197\u2013214 | severity=NIT | confidence=4\n  PROBLEM: In `_lint_gates_section`, when the first table has no data rows and a later `|` line is found, the function adds the \"must hold exactly one table\" finding and then returns a new list containing only the \"table has no rows\" finding.\n  WHY: The lint still exits with an error, but it drops the more specific finding about the stray table and gives a misleading diagnostic for that malformed plan.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/lint_plan_activation_gates.py:197-214 | severity=NIT | confidence=5\n  PROBLEM: In `_lint_gates_section`, the second-table scan appends its Finding to `findings` (lines 197-206), then the `if not rows: return [...]` right after it (lines 207-214) returns a new list. So the \"must hold exactly one table\" finding built at lines 199-205 is discarded by the early return at line 208 when there are zero data rows and a later stray `|` line.\n  WHY: Any plan with an empty table followed by stray table lines gets a misleading message, and the editor or operator may fix the wrong thing. The exit code is still 1 (fails closed). No test covers this: the new `test_second_table_in_section_errors` has one None row, so the early return does not trigger.\n- Notes (no findings): removing the duplicate merged line in prompts/mode-plan.txt and prompts/_templates/mode-plan.txt brought both files back to the 250-line budget, with both text additions merged into one rule line (checked around line 142). The delimiter_ok change (line 177) matches GFM behaviour and still fails closed. The new tests `test_second_table_in_section_errors` and `test_short_header_with_matching_delimiter_reports_header` match the code. (3 related items)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "90105551ecaf09e08784308bfe583437a5f4addc40857328b54026766855361d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12778,
+    "run_id": "53170668774",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53170668774",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101172609_5fe8f2b8e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12778,
+    "run_id": "53170668774"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T17:26:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
