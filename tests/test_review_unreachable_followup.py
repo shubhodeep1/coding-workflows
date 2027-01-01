@@ -3271,6 +3271,40 @@ def test_editor_summary_posts_release_and_guards_clean_marker() -> None:
 	assert 'clean_marker_reason="unreachable_security_hold"' in text[durable:durable + 300]
 
 
+@pytest.mark.parametrize("result,expected", (
+	("held", "HOLD"),
+	("unreadable", "HOLD"),
+	("", "HOLD"),
+	("clear", "NONE"),
+))
+def test_clean_marker_security_hold_active_fails_closed(tmp_path: Path, result: str, expected: str) -> None:
+	# Issue #12765: the clean-marker path holds on held and unreadable (and an
+	# unset result), passes only on clear, and the switch turns it off.
+	script = SCRIPTS / "review_autofix_step_post_editor_summary.sh"
+	reader = (
+		"_pr_unreachable_security_hold() { echo \"READ $1 $2 $3\" >&2; "
+		+ ("PR_UNREACHABLE_SECURITY_HOLD_RESULT=\"${SH_RESULT}\"; " if result else "unset PR_UNREACHABLE_SECURITY_HOLD_RESULT; ")
+		+ "echo x; }\n"
+	)
+	driver = tmp_path / "clean_marker_sh_driver.sh"
+	driver.write_text(
+		"set -euo pipefail\n"
+		+ reader
+		+ _extract_brace_newline_function(script, "security_hold_lib_loaded")
+		+ _extract_brace_newline_function(script, "clean_marker_security_hold_active")
+		+ f'if clean_marker_security_hold_active "{SH_HEAD}"; then echo HOLD; else echo NONE; fi\n',
+		encoding="utf-8",
+	)
+	env = {**os.environ, "SH_RESULT": result, "GITHUB_REPOSITORY": "o/r", "PR_NUMBER": PR, "SUPPORT_SCRIPTS_DIR": str(tmp_path)}
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	env.pop("AUTOFIX_STEP_REPOSITORY", None)
+	res = subprocess.run(["bash", str(driver)], cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
+	assert res.stdout.strip().splitlines()[-1] == expected
+	assert f"READ o/r {PR} {SH_HEAD}" in res.stderr
+	off = subprocess.run(["bash", str(driver)], cwd=tmp_path, env={**env, "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED": "false"}, capture_output=True, text=True, check=True)
+	assert off.stdout.strip().splitlines()[-1] == "NONE" and "READ" not in off.stderr
+
+
 def test_editor_step_passes_review_scope() -> None:
 	review = (SCRIPTS.parent / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
 	step = review[review.index("      - name: Apply fixes with editor model\n"):]
