@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2027-01-01T11:35:30Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=analysis/recommendation-processing-report.md:1; cited_path=external check copilot-pull-request-reviewer (no repository file); files_touched=agents.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md, analysis/recommendation-processing-report.md, analysis/workflow-optimization-2026-12-22-2.md, changelog.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md, changelog.d/wfopt-2026-12-22-2-memory-retrieve-considered.md, scripts/collect_workflow_logs.py, scripts/promote_candidate_follow.sh, tests/test_collect_workflow_logs.py, tests/test_promote_candidate_follow.py.",
+  "phase": "review_autofix",
+  "pr_number": 12818,
+  "record_id": "lesson_20270101113530_f9b3b760bc",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check copilot-pull-request-reviewer (no repository file)",
+    "analysis/recommendation-processing-report.md",
+    "agents.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md",
+    "analysis/workflow-optimization-2026-12-22-2.md",
+    "changelog.d/wfopt-2026-12-22-2-follower-cycle-ambiguous-issues.md",
+    "changelog.d/wfopt-2026-12-22-2-memory-retrieve-considered.md",
+    "scripts/collect_workflow_logs.py",
+    "scripts/promote_candidate_follow.sh",
+    "tests/test_collect_workflow_logs.py",
+    "tests/test_promote_candidate_follow.py"
+  ]
+}
