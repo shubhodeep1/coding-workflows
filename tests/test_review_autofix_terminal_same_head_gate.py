@@ -583,3 +583,18 @@ def test_gate_wires_the_security_hold_dispatch_marker() -> None:
 	assert gate.index('terminal_no_skip_reason=" reason=stall_retrigger"') < gate.index('terminal_no_skip_reason=" reason=security_hold_resume"')
 	restore = (REPO_ROOT / "scripts" / "review_autofix_step_restore_partial_resume.sh").read_text(encoding="utf-8")
 	assert '"stall_retrigger", "security_hold_resume")' in restore
+
+
+def test_partial_finalize_rearm_allowlist_matches_restore_step() -> None:
+	# Issue #12765: a security_hold_resume re-armed round must keep its
+	# rearm_reason in the partial marker (same-head prune, no second re-arm).
+	import ast
+	import re as _re
+	restore = (REPO_ROOT / "scripts" / "review_autofix_step_restore_partial_resume.sh").read_text(encoding="utf-8")
+	finalize = (REPO_ROOT / "scripts" / "review_autofix_step_partial_finalize.sh").read_text(encoding="utf-8")
+	allowed = ast.literal_eval(_re.search(r"ALLOWED_REARM_REASONS = (\([^)]*\))", restore).group(1))
+	body = finalize[finalize.index("def rearm_reason(name: str) -> str:"):]
+	body = body[: body.index("\n\n\n")]
+	finalize_allowed = ast.literal_eval(_re.search(r"raw in (\([^)]*\))", body).group(1))
+	assert set(finalize_allowed) == set(allowed)
+	assert "security_hold_resume" in finalize_allowed
