@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Nearly every merged implementation PR pairs workflow or script edits with a changelog.d/<issue>-<slug>.md file and an agents.d/<issue>-<slug>.md fragment. Many also update README.md and tests/test_*.py contract tests. Plans should list these companion files in the expected scope so later scope checks do not fail.",
+  "fingerprint": "3c066fb97ed91416f5506a81e2b159b4ad854fa950548fe804f1496d599939a6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53168244955",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53168244955",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12828",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12829",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12836",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12840",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12842",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12833",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12841",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12844",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12845"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101165002_a56305a258",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Changes to a workflow's behavior usually also touch README.md, a changelog.d/ entry, and an agents.d/ fragment, plus tests that assert the workflow contract.",
+  "timestamps": {
+    "created_at": "2027-01-01T16:50:02Z",
+    "promoted_at": "2027-01-01T16:50:49Z",
+    "superseded_at": null
+  }
+}
