@@ -4,20 +4,6 @@
     {
       "github_issue": 12771,
       "head_branch": "ai/issue-12771",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53091337398",
-      "issue_status": "done",
-      "local_id": "phase-1a-lint-script",
-      "phase": "ai:done",
-      "run_id": 53091337398,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T04:56:49Z",
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12771,
-      "head_branch": "ai/issue-12771",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53091337410",
       "issue_status": "done",
       "local_id": "phase-1a-lint-script",
@@ -31,40 +17,6 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12772,
-      "head_branch": "ai/issue-12772",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53090356655",
-      "issue_status": "done",
-      "local_id": "phase-1b-write-plan-rules",
-      "phase": "ai:done",
-      "run_id": 53090356655,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T04:46:45Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 2033,
-        "total": 2037
-      },
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12773,
-      "head_branch": "ai/issue-12773",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53091601174",
-      "issue_status": "done",
-      "local_id": "phase-2-blocked-narrowing-evidence",
-      "phase": "ai:done",
-      "run_id": 53091601174,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T04:59:43Z",
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "CI quick"
-    },
-    {
       "github_issue": 12773,
       "head_branch": "ai/issue-12773",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53091601182",
@@ -74,6 +26,7 @@
       "run_id": 53091601182,
       "run_status": "in_progress",
       "started_at": "2027-01-01T04:59:43Z",
+      "substate": "Succeeded",
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -88,7 +41,12 @@
       "run_id": 53089826697,
       "run_status": "in_progress",
       "started_at": "2027-01-01T04:41:23Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 20,
+        "output": 6615,
+        "total": 6635
+      },
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -135,16 +93,16 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T05:08:27Z",
+  "tick_at": "2027-01-01T05:20:31Z",
   "totals": {
     "deferred": 0,
-    "running": 8,
+    "running": 5,
     "tokens": {
-      "input": 32,
-      "output": 10624,
-      "total": 10656
+      "input": 48,
+      "output": 15206,
+      "total": 15254
     },
-    "tracking_issues": 1
+    "tracking_issues": 2
   },
   "tracking_issues": [
     {
@@ -165,6 +123,27 @@
       "project_complete": false,
       "status": "in-progress",
       "title": "[Orchestrator] Confine human steps to activation so orchestrator projects run unattended",
+      "total_waves": 2,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "0",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 2,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12786,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-22-2.md",
       "total_waves": 2,
       "wave_complete": false
     }
