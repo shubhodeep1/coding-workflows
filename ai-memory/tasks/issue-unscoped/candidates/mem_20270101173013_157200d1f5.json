@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Extend tests/test_memory_helpers_fail_open_telemetry.py with one case per new pattern: auth for both new phrases\" (a case for `could not read Password` and a case for `terminal prompts disabled`)\n  expected_change_site: tests/test_memory_helpers_fail_open_telemetry.py, parametrize list of test_force_tick_clone_detail_token (lines 435-444, block after the \"Issue #12853\" comment)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: No case tests `could not read Password` on its own; the case at line 436 also contains `terminal prompts disabled` and line 437 tests `terminal prompts disabled` alone, so removing the `could not read Password` alternative from the auth grep in scripts/memory_helpers.sh (line 112) would leave the suite passing. Suggested fix: add (\"fatal: could not read Password for 'https://github.com': No such device or address\\n\", \"auth\"). Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP:\n  Requirement: \"Extend tests/test_memory_helpers_fail_open_telemetry.py with one case per new pattern: auth for both new phrases, ref for the three phrases, local_fs for the three phrases.\"\n  Expected change site: tests/test_memory_helpers_fail_open_telemetry.py, the parametrize list of test_force_tick_clone_detail_token (block added after the \"Issue #12853\" comment).\n  Evidence of absence: No test case has `could not read Password` on its own. The first new case also contains `terminal prompts disabled`, and the next case tests `terminal prompts disabled` alone. Deleting the `could not read Password` alternative from the auth grep in scripts/memory_helpers.sh (line 112) would leave the suite passing. The `ref` and `local_fs` phrases each have their own case. Minimal fix: add (\"fatal: could not read Password for 'https://github.com': No such device or address\\n\", \"auth\").\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- All other categories: NONE. Verified no finding: classifier order in scripts/memory_helpers.sh (lines 98-132), the three allowlist case blocks, stderr not leaked, collector regex at scripts/collect_workflow_logs.py:553, test imports, ordering cases, changelog uses `Refs #12791`.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP:\n  Requirement: Extend `tests/test_memory_helpers_fail_open_telemetry.py` with one case per new pattern, including an auth case for each new phrase (`could not read Password` and `terminal prompts disabled`).\n  Expected change site: the parametrize list of `test_force_tick_clone_detail_token`, at the \"Issue #12853\" block.\n  Evidence of absence: `could not read Password` has no case of its own. The first new case contains both it and `terminal prompts disabled`, and the second tests `terminal prompts disabled` alone. Removing the `could not read Password` alternative from `scripts/memory_helpers.sh` would leave every test passing. A case like `(\"fatal: could not read Password for 'https://github.com': No such device or address\\n\", \"auth\")` would close it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- All other categories: NONE. Branch order matches the issue, the allowlist `case` blocks (lines 166, 1109 and 1233 of `scripts/memory_helpers.sh`) include `ref` and `local_fs`, and the four ordering cases trace correctly.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Extend tests/test_memory_helpers_fail_open_telemetry.py with one case per new pattern: auth for both new phrases.\"\n  Expected change site: tests/test_memory_helpers_fail_open_telemetry.py, the test_force_tick_clone_detail_token parameter cases.\n  Evidence of absence: At line 436, the `could not read Password` case also contains `terminal prompts disabled`; line 437 tests only `terminal prompts disabled`. There is no isolated test for `could not read Password`, so removing that classifier alternative would leave these tests passing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- All other categories: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP:\n  Requirement: \"Extend tests/test_memory_helpers_fail_open_telemetry.py with one case per new pattern: auth for both new phrases\" (a case for `could not read Password` and a case for `terminal prompts disabled`, each independently covering its phrase).\n  Expected change site: tests/test_memory_helpers_fail_open_telemetry.py, the parametrize list of test_force_tick_clone_detail_token (lines 435-444).\n  Evidence of absence: The case at line 436 contains both new auth phrases, and line 437 covers `terminal prompts disabled` alone, so no case has `could not read Password` as the only matching auth alternative. Deleting that alternative at scripts/memory_helpers.sh:112 would leave every test passing, unlike the three `ref` phrases (lines 438-440) and the local_fs phrases (lines 441-444). Minimal fix: add (\"fatal: could not read Password for 'https://github.com': No such device or address\\n\", \"auth\").\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- All other categories: NONE. Verified: classifier order and patterns (scripts/memory_helpers.sh:103, 112, 118, 124), allowlist blocks (lines 166, 1109, 1233), collector regex (scripts/collect_workflow_logs.py:553), ordering cases at tests/test_memory_helpers_fail_open_telemetry.py:470-473, changelog uses `Refs`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4127dde2433e07ac96148edf8d9379febbcaf9cb04d1d6a8f07186c32f097007",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12859,
+    "run_id": "53171359517",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53171359517",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101173013_157200d1f5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12859,
+    "run_id": "53171359517"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T17:30:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
