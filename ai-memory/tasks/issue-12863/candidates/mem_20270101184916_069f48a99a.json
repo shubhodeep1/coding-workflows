@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for #12863: update `tests/e2e_smoke_canary.txt`\n\nPlanning ref: `main` at `8dc7feffe75a5c8bfc870f538117fe131971de75`. The integration-branch mismatch line reads `unknown`, not `true`, so the plan goes ahead.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: this edits a data-only canary file and no post-merge workflow depends on its content\n\n## Functions or modules to implement\nNo code changes. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly these three lines, each ending in a single LF, with no trailing blank line or spaces:\n```\nstatus: ok\nrun_id: alt-53180218556\nupdated-by: ai-pipeline\n```\nThe file currently holds two lines: `status: ok` and `decompose-run: 41445772297`.\n\n## Data structures affected\nOnly the canary text file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 End the file with one newline\n- Chosen: each of the three lines ends with LF, and the file ends right after the third LF.\n- Alternatives considered: leaving out the final newline.\n- Why: the current file already ends each line with a newline (checked with `cat -A`). POSIX text files end that way too.\n\n## Security considerations\nNo trust boundary, endpoint, secret or external input is touched. The only risk is editing some other file, and the constraint that only `tests/e2e_smoke_canary.txt` may change covers that.\n\n## Potential risks or edge cases\n- `tests/test_e2e_editor_smoke_canary.py` checks a fetched canary against `tests/e2e_smoke_canary_spec.txt`, but only when Phase 4b sets the `E2E_CANARY_FILE` environment variable. On a normal run it skips, so this edit does not affect it.\n- Several review and smoke tests mention this path. Based on the search results, they mention it as an override target and do not pin its content. I did not check each file, so CI will confirm this.\n- Watch for stray CRLF line endings or trailing whitespace.\n\n## Testing considerations\n- After the edit, check the content byte for byte: `cat -A tests/e2e_smoke_canary.txt` should show three lines, each ending in `$`.\n- `git diff --stat` should list only this one file.\n- Run `tests/test_e2e_editor_smoke_canary.py` as a sanity check.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue spells out the exact file content and limits the change to one file. Nothing needs to be added or reduced, so Hold Scope fits.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2027-01-01T18:42:59Z newest=2027-01-01T18:39:26Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this edits a data-only canary file and no post-merge workflow depends on its content\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "230c498737a298011a65d8dc14b206af44f7a25de1fc77ec46328a80c64f0392",
+  "lineage": {
+    "issue_number": 12863,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53181992891",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53181992891",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12863"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20270101184916_069f48a99a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12863,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53181992891"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12863",
+  "timestamps": {
+    "created_at": "2027-01-01T18:49:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
