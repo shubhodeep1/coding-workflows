@@ -1,0 +1,60 @@
+{
+  "deferred": [],
+  "running": [
+    {
+      "github_issue": 12875,
+      "head_branch": "ai/issue-12875",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53206760550",
+      "issue_status": "done",
+      "local_id": "remediation-precheck-prepush",
+      "phase": "ai:done",
+      "run_id": 53206760550,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T22:06:08Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 8,
+        "output": 2900,
+        "total": 2908
+      },
+      "tracking_issue": 12791,
+      "wave": 4,
+      "workflow": "Internal: AI Review & Autofix"
+    }
+  ],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2027-01-01T22:40:04Z",
+  "totals": {
+    "deferred": 0,
+    "running": 1,
+    "tokens": {
+      "input": 8,
+      "output": 2900,
+      "total": 2908
+    },
+    "tracking_issues": 1
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 4,
+      "integration_ahead_by": "6",
+      "issue_counts": {
+        "closed": 0,
+        "done": 1,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12791,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2027-01-01.md",
+      "total_waves": 5,
+      "wave_complete": false
+    }
+  ]
+}
