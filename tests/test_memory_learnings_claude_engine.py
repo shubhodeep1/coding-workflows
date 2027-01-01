@@ -529,3 +529,47 @@ def test_extract_cleanup_drops_pool_tokens() -> None:
 	steps = {step.get("name"): step for step in _workflow()["jobs"]["memory_maintenance"]["steps"]}
 	run = steps[EXTRACT_STEP]["run"]
 	assert 'rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"' in run
+
+
+
+CALLER_SUPPORT_MISSING_WARNING = (
+	"::warning::Repository learnings support files (scripts/memory_helpers.sh, "
+	"scripts/memory_maintenance_extract_learnings.py) are missing from the caller checkout; "
+	"learnings extraction is skipped in this repository. The extractor cannot yet run from "
+	".codex-workflow-src because it finds its repository from the script's own location."
+)
+
+
+@pytest.mark.parametrize("present", [(), ("memory_helpers.sh",)], ids=["no_scripts", "helpers_only"])
+def test_extract_step_warns_when_caller_support_files_missing(tmp_path: Path, present: tuple[str, ...]) -> None:
+	# Issue #12777 (Q1 answer B): a consumer checkout has no learnings scripts;
+	# the step says so plainly instead of blaming OPENROUTER_API_KEY.
+	workspace = tmp_path / "workspace"
+	workspace.mkdir()
+	if present:
+		(workspace / "scripts").mkdir()
+		for name in present:
+			(workspace / "scripts" / name).write_text("echo SOURCED_CALLER_HELPER\n", encoding="utf-8")
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+		"HOME": str(tmp_path),
+		"RUNNER_TEMP": str(runner_temp),
+		"MEMORY_LEARNINGS_EXTRACT_ENABLED": "true",
+		"AI_ENGINE_RESOLVED_MEMORY_LEARNINGS": "codex",
+	}
+	result = subprocess.run(
+		["bash", "-c", _step_run_text(EXTRACT_STEP)],
+		cwd=workspace,
+		env=env,
+		capture_output=True,
+		text=True,
+		check=False,
+	)
+	combined = result.stdout + result.stderr
+	assert result.returncode == 0, combined
+	assert combined.count(CALLER_SUPPORT_MISSING_WARNING) == 1
+	assert "OPENROUTER_API_KEY unavailable" not in combined
+	assert "SOURCED_CALLER_HELPER" not in combined
+	assert "memory_helpers.sh unavailable" not in combined
