@@ -1,11 +1,26 @@
 {
   "deferred": [],
-  "running": [],
+  "running": [
+    {
+      "github_issue": 12743,
+      "head_branch": "ai/issue-12743",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53061199007",
+      "issue_status": "done",
+      "local_id": "restore-support-source-credentials-guard",
+      "phase": "ai:done",
+      "run_id": 53061199007,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T00:19:07Z",
+      "tracking_issue": 12690,
+      "wave": 4,
+      "workflow": "CI [pr:12745] [delta]"
+    }
+  ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T00:10:01Z",
+  "tick_at": "2027-01-01T00:37:29Z",
   "totals": {
     "deferred": 0,
-    "running": 0,
+    "running": 1,
     "tokens": {
       "input": 0,
       "output": 0,
