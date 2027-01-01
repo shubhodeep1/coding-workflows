@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The workflow-failure-heal change edited scripts/workflow_failure_heal*.py and .sh, the intake workflow and docs/scripts-pending-removal.md together, with tests for the intake and the recovery scan. Plans for automation scripts should cite the workflow entry point and the removal-registry entry, as AGENTS \u00a720 requires.",
+  "fingerprint": "abfd2d76b0171dc3a8ef2c0ede6df07f3334941c899041728fc3264d9d1e8fcd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53083889259",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53083889259",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12743",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12744",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12747",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12750",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12745",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12746",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12748",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12753"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101035250_e4968c0782",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "New or changed scripts in the heal and automation paths are registered in docs/scripts-pending-removal.md, and are wired into an existing workflow or intake script rather than run by hand.",
+  "timestamps": {
+    "created_at": "2027-01-01T03:52:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
