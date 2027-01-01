@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Failure-heal and clarify automation changes span scripts, prompts, workflows and tests together. Prompts live in both prompts/ and prompts/_templates/.",
   "timestamps": {
     "created_at": "2027-01-01T03:06:08Z",
-    "promoted_at": null,
+    "promoted_at": "2027-01-01T03:06:56Z",
     "superseded_at": null
   }
 }

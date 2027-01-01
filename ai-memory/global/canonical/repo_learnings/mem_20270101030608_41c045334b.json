@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The clarify-scope fix touched both `prompts/mode-clarify*.txt` and `prompts/_templates/mode-clarify*.txt`, and the heal-rescope fix touched `scripts/workflow_failure_heal*.py` and `*.sh` plus the intake workflow. Plans should include both prompt copies and the matching tests. New or extended scripts need an update to `docs/scripts-pending-removal.md`.",
+  "fingerprint": "44b753ecb8d4ea8259709bbf88f02ec05379eafb0f2116b86805c9dbece479ba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53079363515",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53079363515",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12743",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12744",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12747",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12750",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12745",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12746",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12748",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12753"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101030608_41c045334b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Failure-heal and clarify automation changes span scripts, prompts, workflows and tests together. Prompts live in both prompts/ and prompts/_templates/.",
+  "timestamps": {
+    "created_at": "2027-01-01T03:06:08Z",
+    "promoted_at": "2027-01-01T03:06:56Z",
+    "superseded_at": null
+  }
+}
