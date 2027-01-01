@@ -160,6 +160,22 @@ def test_non_required_failing_check_does_not_block() -> None:
 	assert rc == 0 and reason == "ok", (rc, reason)
 
 
+def test_failed_copilot_review_does_not_block_callers_without_a_base_ref() -> None:
+	"""The poller's ready-to-merge loop omits BASE_REF, so any failed check
+	blocks. A failed Copilot review kept #12790 and #12779 open; every other
+	failure, a running Copilot review and an operator's explicit "*" still block."""
+	def gate(*extra: dict, args: str = '5 "abc1234"', env: dict[str, str] | None = None) -> tuple[int, str]:
+		runs = [{"name": "lint", "status": "completed", "conclusion": "success"}, *extra]
+		return _gate(runs_json=_page(runs), args=args, env={**REPO_ENV, **(env or {})})
+
+	copilot = {"name": "copilot-pull-request-reviewer", "status": "completed", "conclusion": "failure"}
+	assert gate(copilot) == (0, "ok")
+	assert gate(copilot, {"name": "ruff-exception-gate", "status": "completed", "conclusion": "failure"}) == (1, "blocking")
+	assert gate({**copilot, "name": "copilot-pull-request-reviewer-tests"}) == (1, "blocking")
+	assert gate({**copilot, "status": "in_progress", "conclusion": None}) == (1, "blocking")
+	assert gate(copilot, args='5 "abc1234" "main"', env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "*"}) == (1, "blocking")
+
+
 def test_required_failing_check_blocks() -> None:
 	"""A FAILED required check still blocks under the required filter."""
 	runs = _page([{"name": "CI", "status": "completed", "conclusion": "failure"}])

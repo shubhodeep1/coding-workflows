@@ -458,7 +458,8 @@ _pr_checks_blocking_detail()
 #   HEAD_SHA optional: when omitted, fetched from the PR.
 #   BASE_REF optional: callers that pass it (even as "") opt into the
 #   required-checks filter. Legacy callers that omit BASE_REF entirely
-#   keep the pre-filter "all check-runs must pass" behaviour.
+#   keep the pre-filter "all check-runs must pass" behaviour, except that
+#   a failed `copilot-pull-request-reviewer` run does not count.
 _pr_checks_completed()
 {
 	PR_CHECKS_LAST_REASON="query_failed"
@@ -806,8 +807,14 @@ _pr_checks_completed()
 	local incomplete
 	if [ "${required_names_csv}" = "*" ]; then
 		# Legacy fail-closed-on-any-failure behaviour (with self-run exclusion).
-		incomplete="$(printf '%s' "${check_runs_json}" | jq -r --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
+		# A failed `copilot-pull-request-reviewer` run does not count for
+		# callers that omit BASE_REF (source `legacy`): it reviews a diff and
+		# checks nothing, and since 2027-01-01 it fails on every PR, so the
+		# poller never merged approved wave PRs (#12790, #12779). A running
+		# one still counts, and an operator's explicit "*" counts every run.
+		incomplete="$(printf '%s' "${check_runs_json}" | jq -r --arg names_source "${required_names_source}" --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
 			def _is_self_check_run: ($self_run != "") and ((.details_url // "") | test("/actions/runs/" + $self_run + "(/|$)"));
+			def _is_failed_copilot_review: ($names_source == "legacy") and (.status == "completed") and (((.name // "") | tostring) == "copilot-pull-request-reviewer");
 			def _is_pending: .status != "completed" or (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped" and (.conclusion != "cancelled" or (._superseded | not)) and (._bound_rerun_succeeded | not));
 			(
 				if (type == "array") then
@@ -820,7 +827,7 @@ _pr_checks_completed()
 			) as $runs |
 			if ($runs == null) then empty
 			else
-				[$runs | _mark_superseded | .[] | select(_is_pending and (_is_self_check_run | not)) | select(($gate_drop_id == "") or (((.id // "") | tostring) != $gate_drop_id))] | length
+				[$runs | _mark_superseded | .[] | select(_is_pending and (_is_self_check_run | not)) | select(_is_failed_copilot_review | not) | select(($gate_drop_id == "") or (((.id // "") | tostring) != $gate_drop_id))] | length
 			end
 		' 2>/dev/null | tail -n1)"
 	else
