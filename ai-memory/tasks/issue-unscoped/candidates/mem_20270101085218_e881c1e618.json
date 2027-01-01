@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says the absent-CI streak qualifies when `PR_CHECKS_RUNS_READ` \"is not `false`\", but scripts/pr_checks_lib.sh:2815-2816 now requires it to equal `true`, so the fragment is stale.\n  WHY: The doc is folded into agents.md and would mislead maintainers, because `disabled` or unreadable listings never start the streak. All four reviewers rated it NIT, so there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Where README already describes the `AUTOFIX_AUTO_MERGE_CHECKS` line or its reasons, add the new reason tokens.\"\n  expected_change_site: README.md line 261, the `AUTO_MERGE_CHECKS_WAIT_MINUTES` row\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR diff does not touch README.md line 261, which still says `outcome=failed|timeout`, and does not name `reason=budget_exhausted`, `reason=budget_exhausted_state` or `reason=ci_absent_handoff`, or say the hand-off can end the wait early. The tokens appear only in the `AUTO_MERGE_REQUIRED_CI_CHECK` row (line 263) and the new variable row (line 3612).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment still describes the old streak guard (`!= \"false\"`), but scripts/pr_checks_lib.sh:2815-2816 now requires `= \"true\"`. `PR_CHECKS_RUNS_READ=\"disabled\"` (line 1667) no longer starts the streak.\n  WHY: The doc is folded into agents.md and contradicts the changelog fragment and the new test `test_no_handoff_without_a_readable_runs_listing`. Runtime behaviour is unaffected. Fix: change \"is not `false`\" to \"is `true`\".\n- TASK_GAP: README.md line 261 | severity=NIT | confidence=3\n  Requirement: \"Where README already describes the `AUTOFIX_AUTO_MERGE_CHECKS` line or its reasons, add the new reason tokens.\"\n  Expected change site: README.md line 261, the `AUTO_MERGE_CHECKS_WAIT_MINUTES` row\n  Evidence of absence: No diff hunk touches line 261. The new tokens appear only at line 263 and line 3612. The previous round recorded this as non-blocking.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment still says `PR_CHECKS_RUNS_READ` \"is not `false`\", but scripts/pr_checks_lib.sh:2816 (`_pr_wait_for_required_checks`) now requires `= \"true\"`. The changelog fragment and README line 3612 say \"a readable runs listing\".\n  WHY: This is documentation only. The fragment would tell readers that `disabled` still starts the streak. Fix: change \"is not `false`\" to \"is `true`\".\n- TASK_GAP: README.md line 261 | severity=NIT | confidence=2\n  Requirement: \"Where README already describes the `AUTOFIX_AUTO_MERGE_CHECKS` line or its reasons, add the new reason tokens.\"\n  Expected change site: README.md line 261 (the `AUTO_MERGE_CHECKS_WAIT_MINUTES` row)\n  Evidence of absence: The diff adds the tokens at lines 263 and 3612 but not at line 261, which names none of them and does not mention the early hand-off end. The previous round recorded it as non-blocking.\n- Implicit-execution note: NONE. `AUTO_MERGE_CHECKS_ABSENT_HANDOFF_MINUTES` has defaults in the helper and in the three `review_autofix.yml` env lines, and `0` turns the hand-off off.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment says the streak tracks when `PR_CHECKS_RUNS_READ` \"is not `false`\", but `scripts/pr_checks_lib.sh:2815-2816` requires it to equal `true`.\n  WHY: The shell correctly excludes disabled or unreadable run listings, but the documented condition says they qualify, so maintainers get a wrong explanation.\n- TASK_GAP: README.md line 261 | severity=NIT | confidence=4\n  Requirement: \"Where README already describes the `AUTOFIX_AUTO_MERGE_CHECKS` line or its reasons, add the new reason tokens.\"\n  Expected change site: `README.md`, the `AUTO_MERGE_CHECKS_WAIT_MINUTES` row (line 261)\n  Evidence of absence: The row still describes the log line only as `outcome=failed|timeout` and lacks `reason=budget_exhausted_state`, `reason=budget_exhausted` and `reason=ci_absent_handoff`. The adjacent `AUTO_MERGE_REQUIRED_CI_CHECK` row has them.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment says the streak qualifies when `PR_CHECKS_RUNS_READ` \"is not `false`\", but scripts/pr_checks_lib.sh:2816 requires `[ \"${PR_CHECKS_RUNS_READ:-}\" = \"true\" ]`. `disabled` is set at scripts/pr_checks_lib.sh:1667 and an unreadable listing leaves `false` at scripts/pr_checks_lib.sh:1662.\n  WHY: It is not a runtime failure. The fragment contradicts changelog.d/wfopt-2027-01-01-absent-ci-handoff.md line 2 and README.md line 3612, and misleads maintainers. Fix: change \"is not `false`\" to \"is `true`\".\n- Reviewer note: The README.md line 261 gap was not re-flagged. The last run did not touch README.md and the previous round recorded it as non-blocking. The copilot-pull-request-reviewer check failure is an external Copilot action error (HTTP 422) unrelated to the diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "81be6ca4671f54f4989e20e072062ae905d4a3a5c737e9d1415b8e926d45b67a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12815,
+    "run_id": "53113499039",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53113499039",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101085218_e881c1e618",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12815,
+    "run_id": "53113499039"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T08:52:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
