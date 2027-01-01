@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- none (external check run copilot-pull-request-reviewer, run 53098900724, job 164427137627) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The third-party Copilot reviewer action failed with \"Error: Prompt too big after adding system message\" (errorCode custom_instructions_too_large, HTTP 422) before it produced a review.\n  WHY: The failure is the action's own prompt budget, not any hunk in this PR, and no change to the changed files can fix it. Both reviewers rated it NIT. anthropic_claude-sonnet-5_5 saw the same failure and chose not to report it as a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Add the changelog fragment at `changelog.d/12754-hardhat-harness-node-22.md`.\n  expected_change_site: `changelog.d/12754-hardhat-harness-node-22.md`\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR adds `changelog.d/12769-hardhat-harness-node-22.md` instead; the explicitly named `12754` fragment is absent. Severity NIT per the reviewer. anthropic_claude-opus-5_5 saw the same name difference and judged that it still fits the issue's changelog.d/* scope.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- none (external check run copilot-pull-request-reviewer, run 53098900724, job 164427137627) | severity=NIT | confidence=5\n  PROBLEM: The third-party Copilot reviewer action stopped before it produced a review. Its check log says \"Error creating PR review request: Error: Prompt too big after adding system message\" (errorCode custom_instructions_too_large, statusCode 422). The check is red on head c357ca3337ca.\n  WHY: The failure comes from the action's own prompt budget, not from any hunk in this PR. No edit to the three changed files can fix it. It is listed only so the editor knows the red check is unrelated to the change.\n- All other checklist sections reported NONE. The reviewer noted that the Dockerfile.app.j2 change, the test and the changelog fragment are consistent with the plan. The changelog fragment is named 12769-... instead of 12754-..., which still fits the issue's changelog.d/* scope. It reported HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: Add the changelog fragment at `changelog.d/12754-hardhat-harness-node-22.md`.\n  Expected change site: `changelog.d/12754-hardhat-harness-node-22.md`\n  Evidence of absence: The PR adds `changelog.d/12769-hardhat-harness-node-22.md` instead; the explicitly named `12754` fragment is absent.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- none (external check run; no repository file implicated; copilot-pull-request-reviewer, run 53098900724, job 164427137627) | severity=NIT | confidence=5\n  PROBLEM: The check failed with \"Error: Prompt too big after adding system message\" (errorCode custom_instructions_too_large, HTTP 422) before producing any review.\n  WHY: This is a token-budget or infrastructure failure in a third-party reviewer action. The log contains no error attributable to any hunk in this PR, and no change to the three changed files can fix it. The other 22 check runs on the head SHA are not failing (one is still in progress). The pre-push test gate reports 16 selected tests and static checks passing with 0 failures caused by this change.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7b61c767fd96859d203e3ecacf8b24b5967269ccd1b44bd4a7fcc6da07fe22f3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12797,
+    "run_id": "53098883052",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53098883052",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101062956_b4e0dffd37",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12797,
+    "run_id": "53098883052"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T06:29:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
