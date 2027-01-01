@@ -409,7 +409,7 @@ class FinalCiPendingMark(unittest.TestCase):
 		marking = [follow for line, follow in timeouts if not any(r in line for r in no_run)]
 		unmarked = [follow for line, follow in timeouts if any(r in line for r in no_run)]
 		self.assertEqual(len(unmarked), 2)
-		self.assertEqual(len(marking), 3)
+		self.assertEqual(len(marking), 4)
 		for follow in unmarked:
 			self.assertNotIn("_pr_final_ci_merge_pending_mark", follow)
 		for follow in marking:
