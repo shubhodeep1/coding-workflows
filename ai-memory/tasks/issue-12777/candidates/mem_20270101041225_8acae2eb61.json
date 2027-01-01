@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\n\nRATIONALE:\nQ1: Option A would need `scripts/memory_maintenance_extract_learnings.py` and its test added to files_touched. Under the protected-scope rule a decision cannot do that, and B works inside the current scope, so B is the pick. I confirmed the issue's premise in the repo. The extractor gets its root from `resolve_repo_root()` at `scripts/memory_maintenance_extract_learnings.py:481`. That function, `scripts/repo_root.py` `repo_root()`, walks up from the script's own folder to the first folder holding both `CLAUDE.md` and `.git`, and `.codex-workflow-src` holds both. No environment variable changes that, so run from the support checkout the extractor would read coding-workflows' memory instead of the consumer's. The step is already skipped in consumers by the `[ -f scripts/memory_maintenance_extract_learnings.py ]` test at `.github/workflows/memory_maintenance.yml:143`. B makes that skip say plainly why, and leaves the real fix to a separate issue that can add the extractor to its scope.\nQ2: A follows item 3 of the issue (\"through the existing Telegram helper\"). It also matches the pattern the \"Apply ai-memory history trim\" step already uses at `memory_maintenance.yml:566-575`: a regular, non-symlink `tg_helpers.sh` in the support checkout, then `source`. Option B would add a second place in the workflow that handles `TG_BOT_SECRET` and calls the Telegram API, which is exactly what item 3 avoids. When the whole support checkout is missing, the step still fails with a clear `::error::` that names the repository and the run link, so the job turns red and the failure is not silent.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe (scope reduction; lettered option B)\n  inputs:\n    - .github/workflows/memory_maintenance.yml (step \"Resolve AI engine\", lines 123-170: the extraction test at line 143; step \"Extract repository learnings (fail-open)\", lines 232-300)\n    - tests/test_memory_learnings_claude_engine.py\n  steps:\n    - Leave `scripts/memory_maintenance_extract_learnings.py`, `scripts/repo_root.py` and `scripts/memory_helpers.sh` unchanged.\n    - Where the learnings step is skipped because `scripts/memory_maintenance_extract_learnings.py` is missing from the caller checkout, emit one `::warning::`. It says the learnings support files are missing from the caller checkout, that extraction is skipped in this repository, and that the extractor cannot yet run from `.codex-workflow-src` because it finds its repository from the script's own location.\n    - Keep the step `continue-on-error` and keep its current behaviour in this repository.\n    - Add a contract test asserting that the warning text appears and that the learnings step never runs `scripts/` files from the caller checkout without that existence test.\n    - The issue's test \"no step runs a `scripts/` file that only this repository has from the caller checkout\" is met because the learnings step is guarded and skipped, not fixed. Say this in the plan.\n  replaces_acceptance_criterion: Item 2, \"Fix it the same way if it applies\", becomes: the learnings step is confirmed to have the same mistake, it keeps skipping in consumers with a plain warning, and the fix goes to a separate issue.\n  equivalence_argument: The hidden failure becomes a visible warning without widening scope into protected `scripts/` files. Fixing the extractor needs a change to how it finds its repository root, which is outside this issue's files_touched.\n  reversibility: A later issue can add `scripts/memory_maintenance_extract_learnings.py` to its scope, give it an optional repository-root input, and replace the skip warning with a real run from the trusted checkout.\nQ2:\n  strategy: reframe (lettered option A)\n  inputs:\n    - .github/workflows/memory_maintenance.yml (step \"Apply ai-memory history trim\", lines 561-580, alert pattern; step \"Prepare ai-memory history trim\", lines 451-452, trusted-checkout checks)\n    - tests/test_memory_maintenance_contract_noop.py\n  steps:\n    - Alert from the compaction step only when `${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/tg_helpers.sh` is a regular, non-symlink file that sources cleanly. Send one alert with the repository and the run link, and never let the alert change the job result.\n    - When the support checkout is missing, emit an `::error::` naming the repository and the run link, exit non-zero, and send no alert.\n    - When `ai_memory.py` is a symlink, or the checkout HEAD is not the expected commit, emit an `::error::` and send the alert through the helper.\n  replaces_acceptance_criterion: In the test \"A missing, symlinked or wrong-commit support checkout fails the step with a clear message and sends the alert\", the missing-checkout case now asserts the `::error::` and the failed step, not the alert.\n  equivalence_argument: With no support checkout, the existing helper does not exist, so sending through it is impossible. The step still fails loudly with the repository and run link, and the other two cases alert exactly as the issue asks.\n  reversibility: A later change can add a fallback send path if operators want alerts when the whole checkout is missing. Nothing in this decision blocks that.",
+  "fingerprint": "afc69365fa97644e0ed69d5b43d4fbf85af360f9fc4cac0fb32f8add21cdcca9",
+  "lineage": {
+    "issue_number": 12777,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53085375952",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53085375952",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12777"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20270101041225_8acae2eb61",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12777,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53085375952"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12777",
+  "timestamps": {
+    "created_at": "2027-01-01T04:12:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
