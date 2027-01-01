@@ -65,6 +65,9 @@ Action guidance:
   choose `close_and_reissue`. Prefer `retrigger_plan` when the phase is `ai:planning` or `ai:awaiting-approval`;
   otherwise prefer `escalate_human` unless an earlier rule forbids it. Never reissue the same plan text verbatim, and name `done_check_on_base` in
   the justification.
+- The `ai:acceptance-unmet` label on the linked PR is advisory, not a merge gate (merge gates are enforced in code),
+  and is often stale on a green head. Do not rule out `attempt_merge` or choose `escalate_human` because of it,
+  and do not ask a person to remove it. The rules above still apply.
 
 Rules:
 - Use only the listed actions.

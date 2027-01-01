@@ -236,6 +236,31 @@ def test_stall_judge_prompt_done_check_on_base_rule() -> None:
 		assert '"action": "resolve_merge_conflict" | "retrigger_pipeline"' in rendered
 
 
+STALL_JUDGE_ACCEPTANCE_UNMET_RULE_SENTINELS = (
+	"- The `ai:acceptance-unmet` label on the linked PR is advisory, not a merge gate (merge gates are enforced in code),",
+	"  and is often stale on a green head. Do not rule out `attempt_merge` or choose `escalate_human` because of it,",
+	"  and do not ask a person to remove it. The rules above still apply.",
+)
+
+
+def test_stall_judge_prompt_acceptance_unmet_is_advisory() -> None:
+	"""Issue #12804: both stall-judge prompt copies say `ai:acceptance-unmet` is advisory."""
+	for prompt_path in (
+		PROMPTS_DIR / "mode-judge-stall-recovery.txt",
+		PROMPTS_DIR / "_templates" / "mode-judge-stall-recovery.txt",
+	):
+		proc = _run_render(prompt_path, variables={"SEMBLE_PREFETCH": "chunk"})
+		_assert_success(proc)
+		rendered = proc.stdout
+		rule_positions = [rendered.index(sentinel) for sentinel in STALL_JUDGE_ACCEPTANCE_UNMET_RULE_SENTINELS]
+		assert rule_positions == sorted(rule_positions), prompt_path
+		assert rendered.index("Action guidance:") < rule_positions[0] < rendered.index("Rules:\n"), prompt_path
+		done_check_last = rendered.index(STALL_JUDGE_DONE_CHECK_RULE_SENTINELS[-1])
+		assert done_check_last < rule_positions[0], prompt_path
+		# The output contract is unchanged.
+		assert '"action": "resolve_merge_conflict" | "retrigger_pipeline"' in rendered
+
+
 def test_judge_application_security_criterion_is_additive() -> None:
 	for prompt_path in (
 		PROMPTS_DIR / "mode-judge.txt",
@@ -422,6 +447,7 @@ def main() -> int:
 	test_contract_files_exist()
 	test_judge_prompts_render_under_current_contracts()
 	test_stall_judge_prompt_done_check_on_base_rule()
+	test_stall_judge_prompt_acceptance_unmet_is_advisory()
 	test_judge_application_security_criterion_is_additive()
 	test_shell_wrapper_renders_review_blocked_judge_under_current_contracts()
 	test_reference_backed_review_and_judge_prompts_render_shared_blocks()
