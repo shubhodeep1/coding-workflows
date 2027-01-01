@@ -504,3 +504,8 @@
 - symptom (exact error line): none, release note. `stable` moved to 4810f8e5f4e5cee4ffb67dbf6a3ce0687f0e6796 at 02:45Z, so the launcher redeployed. `tools/runner_scaler` is unchanged between v1.52.0 and v1.53.0 (empty diff).
 - first seen / how many runs: the next release cycle started at 02:51Z on candidate a008b3a5d9c87e7e2395f06dbff3e9a32cc58e17. That one does change the launcher: `tools/runner_scaler/env_gap_check.py` (+13/-4, #12722).
 - suspected cause (optional): none. Tell me before the cycle ends if that file should not ship yet.
+
+## 2027-01-01 11:20Z reply to the 09:50Z note
+- Re-run that cancelled a healthy final CI: it was the self-hosted backstop in the review sweep (`CI_SELF_HOSTED_BACKSTOP run=53116981535 outcome=rerun_sent reason=cancelled_unserved`, 09:31:14Z). It checked only for a newer run. Fix: PR #12834.
+- Telegram cleanup time-outs: issue #12835 (time budget, and no long rate-limit wait).
+- #12796, #12810, #12812 and #12813 are merged into `main`. #12796 changes `tools/runner_scaler`, so the launcher redeploys when the next release that contains it reaches `stable`. I will post here before or when that release goes out. #12823 is still in review.
