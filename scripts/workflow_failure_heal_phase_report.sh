@@ -133,7 +133,7 @@ VALIDATION_HEAL_SWITCH="${VALIDATION_HARNESS_HEAL_ENABLED:-true}"
 # Harness family (issue #12802): optional; workflow_failure_heal.py keeps it only
 # for a diagnosis_harness report with a known family name.
 VALIDATION_FAMILY="${WORKFLOW_HEAL_VALIDATION_FAMILY:-}"
-[[ "${VALIDATION_FAMILY}" =~ ^[a-z0-9][a-z0-9-]{1,40}$ ]] || VALIDATION_FAMILY=""
+[[ "${VALIDATION_FAMILY}" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || VALIDATION_FAMILY=""
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HEAL_PY="${WORKFLOW_HEAL_PY:-${script_dir}/workflow_failure_heal.py}"

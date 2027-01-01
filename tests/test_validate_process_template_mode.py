@@ -455,6 +455,7 @@ write_result_files {shlex.quote(status)} {shlex.quote(summary)} {shlex.quote(fai
 		"harness_stage": "",
 		"harness_reason": "",
 		"harness_fp": "",
+		"harness_family": "",
 	}
 	assert fail_metadata_payload["status"] == "fail"
 	assert fail_metadata_payload["raw_status"] == "needs_fixes"

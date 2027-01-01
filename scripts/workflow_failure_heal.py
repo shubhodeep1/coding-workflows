@@ -5750,11 +5750,11 @@ def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable
 				closure_head_kept += 1
 			continue
 		if is_template:
-			if len(paths) < templates_limit and exists(path):
+			if len(paths) >= templates_limit:
+				templates_skipped += 1
+			elif exists(path):
 				paths.append(path)
 				templates_kept += 1
-			else:
-				templates_skipped += 1
 			continue
 		if is_closure_tail:
 			if len(paths) < 20 and exists(path):
