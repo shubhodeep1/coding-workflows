@@ -698,6 +698,8 @@ def test_security_hold_candidates_trust_release_and_dedupe(capsys) -> None:
 	assert candidates(_pr(_sh_record(), _sh_release()), logins, NOW) == []
 	assert candidates(_pr(_sh_record(), _sh_release(head=OLD_HEAD)), logins, NOW) == [(42, HEAD, 900, 0, 1)]
 	assert candidates(_pr(_sh_record(), _sh_release(login="mallory")), logins, NOW) == [(42, HEAD, 900, 0, 1)]
+	# A record re-posted after a release (raised again) revokes it.
+	assert candidates(_pr(_sh_record(), _sh_release(), _sh_record()), logins, NOW) == [(42, HEAD, 900, 0, 1)]
 	# One dispatch per head and key; another head starts over.
 	assert candidates(_pr(_sh_record(), _sh_dispatch(900, 0, 1)), logins, NOW) == []
 	assert candidates(_pr(_sh_record(), _sh_dispatch(900, 0, 1, head=OLD_HEAD)), logins, NOW) == [(42, HEAD, 900, 0, 1)]
@@ -748,7 +750,9 @@ def test_security_hold_completed_followup_dispatches_once_with_shared_state_read
 	states = '{"data":{"repository":{"i900":{"state":"CLOSED","stateReason":"COMPLETED"},"i800":{"state":"OPEN","stateReason":null}}}}'
 	calls = _run_security_main(monkeypatch, [_sh_record(), _mf_hold(800, 5)], issue_state_stdout=states)
 	dispatches = [call for call in calls if call[:3] == ["workflow", "run", "ai-review.yml"]]
-	assert len(dispatches) == 1 and "force_rb_judge=true" in dispatches[0]
+	# A normal review run (reviewers + editor), never the judge-only mode:
+	# only a review that runs the editor stage can write the release.
+	assert len(dispatches) == 1 and not any("force_rb_judge" in arg for arg in dispatches[0])
 	# One state read for both parts, with stateReason.
 	graphql_calls = [call for call in calls if call[:2] == ["api", "graphql"]]
 	assert len(graphql_calls) == 1
@@ -807,3 +811,46 @@ def test_issue_states_with_reason(monkeypatch) -> None:
 
 	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
 	assert SWEEP._issue_states("o", "r", [5, 7], with_reason=True) == {5: ("CLOSED", "NOT_PLANNED"), 7: ("NOT_FOUND", None)}
+
+
+def test_security_hold_record_beyond_comment_window_uses_full_history(monkeypatch, capsys) -> None:
+	# Issue #12765: the record is posted once and can fall out of the newest
+	# 100 comments; a truncated window gets one full-history read.
+	filler = [{"author": {"login": "bot"}, "body": "noise", "createdAt": NOW.isoformat()}]
+	pr_payload = {**_pr(*filler), "comments": {"nodes": filler, "pageInfo": {"hasPreviousPage": True}}}
+	graphql_payload = {"data": {"repository": {
+		"defaultBranchRef": {"name": "main"},
+		"pullRequests": {"nodes": [pr_payload], "pageInfo": {"hasNextPage": False}},
+	}}}
+	record = _sh_record()
+	rest_pages = [[{"user": {"login": "bot", "type": "Bot"}, "body": record["body"], "created_at": record["createdAt"]}, _rest_comment(filler[0])]]
+	calls: list[list[str]] = []
+	states = '{"data":{"repository":{"i900":{"state":"CLOSED","stateReason":"COMPLETED"}}}}'
+
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		calls.append(arguments)
+		if arguments[:2] == ["api", "user"]:
+			return subprocess.CompletedProcess(arguments, 0, "bot\n", "")
+		if arguments[:2] == ["api", "graphql"]:
+			return subprocess.CompletedProcess(arguments, 0, states, "")
+		return subprocess.CompletedProcess(arguments, 0, "{}", "")
+
+	def fake_json(arguments: list[str]):
+		calls.append(["json", *arguments])
+		return rest_pages if "--paginate" in arguments else graphql_payload
+
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	monkeypatch.setattr(SWEEP, "_gh_json", fake_json)
+	monkeypatch.setattr(SWEEP.dt, "datetime", type("FixedDateTime", (dt.datetime,), {
+		"now": classmethod(lambda cls, tz=None: NOW),
+	}))
+	monkeypatch.setenv("SINGLE_ISSUE_SECURITY_PASS_ENABLED", "true")
+	monkeypatch.delenv("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", raising=False)
+	monkeypatch.setenv("REPOSITORY", "o/r")
+	monkeypatch.setenv("SECURITY_HOLD_REVIEW_WORKFLOW", "ai-review.yml")
+	monkeypatch.delenv("SECURITY_HOLD_SWEEP_TOKEN_MODE", raising=False)
+	monkeypatch.delenv("AI_COMMENT_SIGNING_SECRET", raising=False)
+	assert SWEEP.main() == 0
+	assert "kind=security_hold followup=900 tracker=0 outcome=dispatched" in capsys.readouterr().out
+	# One history read, shared with the stale security-pass check.
+	assert sum(1 for call in calls if call[:1] == ["json"] and "--paginate" in call) == 1

@@ -40646,6 +40646,9 @@ final_merge_unreachable_security_gate() {
   FINAL_MERGE_BUDGET_ELIGIBLE="0"
   echo "UNREACHABLE_SECURITY_HOLD op=final_merge tracking=${TRACKING_NUM:-?} pr=${fs_pr} head=${fs_head} outcome=hold reason=${fs_reason}"
   fs_key="${fs_head}:${fs_reason}"
+  # Unreadable reasons change between ticks on transient API failures: one
+  # comment per head for the unreadable state (the log line keeps the reason).
+  [ "${fs_state}" = "held" ] || fs_key="${fs_head}:unreadable"
   if [ -f "${STATE_FILE:-}" ]; then
     fs_prev_key="$(jq -r '.unreachable_security_hold.comment_key // ""' "${STATE_FILE}" 2>/dev/null || true)"
   fi

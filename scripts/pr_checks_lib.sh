@@ -11491,7 +11491,10 @@ _pr_must_fix_hold_marker_post()
 # github-actions[bot]; releases (which remove one) only from the pipeline
 # login, or from a bot comment whose signature comment_signature.py verifies
 # (it then reads as the pipeline login). The newest record line per entry
-# wins.
+# wins, and a record line revokes every earlier release of its entry: a
+# review that raises the finding again after a release re-posts the record
+# (_pr_security_hold_record_post, rows with raised=1), so a release never
+# outlives a later re-raise on the same head.
 #
 # The hold of an entry ends only when (1) its follow-up is CLOSED with
 # stateReason COMPLETED (or its operator-step entry
@@ -11583,6 +11586,8 @@ for c in comments:
 		match = rec_re.fullmatch(line)
 		if match:
 			records[match.group(1)] = (match.group(2), match.group(3), match.group(4))
+			# A newer record revokes the earlier releases of its entry.
+			releases = [rel for rel in releases if rel[0] != match.group(1)]
 			continue
 		match = rel_re.fullmatch(line)
 		if match and pipeline and (match.group(1), match.group(2)) not in releases:
@@ -11901,10 +11906,13 @@ _pr_unreachable_security_hold()
 }
 
 # _pr_security_hold_record_post <repo> <pr> <rows_file>
-# Rows: entry\tfile path\tfollowup\ttracker (0 when unknown). Posts one PR
-# comment holding an ai:security-hold:v1 line for every row whose record is
-# missing or changed (dedupe against trusted records from one comment read;
-# a known follow-up is never replaced by 0/0). The comment names each path in
+# Rows: entry\tfile path\tfollowup\ttracker[\traised] (0 when unknown).
+# Posts one PR comment holding an ai:security-hold:v1 line for every row whose
+# record is missing or changed (dedupe against trusted records from one
+# comment read; a known follow-up is never replaced by 0/0). A row with
+# raised=1 (this round raised a security finding on the file) whose entry has
+# a live release is re-posted with the known numbers, which revokes the
+# release (see _pr_security_hold_parse). The comment names each path in
 # prose; the marker carries only its hash. One single-attempt POST (a retried
 # POST whose response was lost would duplicate it), then the issue_comments
 # job cache entry is evicted. On a failed POST, or a missing rows file, it
@@ -11930,10 +11938,13 @@ _pr_security_hold_record_post()
 import hashlib, json, re, subprocess, sys
 pr, login, rows_path, parse_out = sys.argv[1:5]
 existing = {}
+released = set()
 for line in parse_out.splitlines():
 	cols = line.split("\t")
 	if len(cols) == 5 and cols[0] == "REC":
 		existing[cols[1]] = (cols[2], cols[3], cols[4])
+	elif len(cols) == 3 and cols[0] == "REL":
+		released.add(cols[1])
 ENTRY = re.compile(r"iss_[0-9a-f]{16}(?::[0-9]{1,4})?")
 NUM = re.compile(r"0|[1-9][0-9]{0,9}")
 def clean(text):
@@ -11952,9 +11963,14 @@ with open(rows_path, encoding="utf-8", errors="surrogateescape") as fh:
 		tracker = cols[3] if NUM.fullmatch(cols[3]) else "0"
 		digest = hashlib.sha256(cols[1].encode("utf-8", "surrogateescape")).hexdigest()[:16]
 		have = existing.get(cols[0])
-		if have == (digest, followup, tracker):
+		raised = len(cols) >= 5 and cols[4] == "1"
+		if raised and have and cols[0] in released:
+			# Raised again after a release: re-post to revoke it.
+			if followup == "0" and tracker == "0":
+				followup, tracker = have[1], have[2]
+		elif have == (digest, followup, tracker):
 			continue
-		if have and have[0] == digest and followup == "0" and tracker == "0" and (have[1] != "0" or have[2] != "0"):
+		elif have and have[0] == digest and followup == "0" and tracker == "0" and (have[1] != "0" or have[2] != "0"):
 			continue
 		if followup != "0":
 			where = "follow-up issue #" + followup
@@ -12047,4 +12063,41 @@ _pr_security_hold_release_post()
 	fi
 	echo "UNREACHABLE_SECURITY_HOLD op=release pr=${lp_pr} head=${lp_head} entries=${lp_count} outcome=failed"
 	return 1
+}
+
+# _pr_security_hold_record_missing_post <repo> <pr>
+# Issue #12765: writes the durable record for every local security entry
+# (ledger STATUS: unreachable + UNREACHABLE_SECURITY: true, or a runtime TSV
+# row with column 5 `true`) so a merge path that read `held record_missing`
+# outside the editor flow (the judge, auto-merge) makes the hold durable
+# before a restored ledger can lose it. Follow-up numbers come from the
+# runtime TSV column 7 (`#N`) when present; otherwise 0/0 (held as
+# followup_pending until the next review's record sync fills them in; a known
+# record is never replaced by 0/0). Delegates to _pr_security_hold_record_post
+# (one comment read, at most one POST; a failed write fails closed through
+# ${RUNTIME_DIR}/review_security_hold_record_failed). Returns its status.
+_pr_security_hold_record_missing_post()
+{
+	local mp_repo="${1:-}" mp_pr="${2:-}" mp_rows="" mp_ledger="" mp_tsv="" mp_rc=0
+	[[ "${mp_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	mp_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${mp_pr}.txt}"
+	[ -n "${RUNTIME_DIR:-}" ] && mp_tsv="${RUNTIME_DIR}/review_unreachable_all.tsv"
+	mp_rows="$(mktemp "${TMPDIR:-/tmp}/security_hold_missing_rows.XXXXXX")" || return 1
+	{
+		if [ -n "${mp_tsv}" ] && [ -f "${mp_tsv}" ]; then
+			awk -F '\t' 'NF >= 5 && $5 == "true" { f = 0; if ($6 != "live_safety_hook" && $7 ~ /^#[1-9][0-9]*$/) f = substr($7, 2); print $1 "\t" $2 "\t" f "\t0" }' "${mp_tsv}" 2>/dev/null
+		fi
+		if [ -f "${mp_ledger}" ]; then
+			awk '/^=== ENTRY .* ===$/ { id = substr($0, 11, length($0) - 14); file = ""; st = 0; sec = 0; next }
+				/^FILE: / { file = substr($0, 7) } /^STATUS: unreachable$/ { st = 1 } /^UNREACHABLE_SECURITY: true$/ { sec = 1 }
+				/^=== END ENTRY ===$/ { if (st && sec && id != "") print id "\t" file "\t0\t0"; id = "" }' "${mp_ledger}" 2>/dev/null
+		fi
+	} > "${mp_rows}"
+	if [ ! -s "${mp_rows}" ]; then
+		rm -f "${mp_rows}"
+		return 0
+	fi
+	_pr_security_hold_record_post "${mp_repo}" "${mp_pr}" "${mp_rows}" || mp_rc=$?
+	rm -f "${mp_rows}"
+	return "${mp_rc}"
 }

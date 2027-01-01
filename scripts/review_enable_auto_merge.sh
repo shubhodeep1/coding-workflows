@@ -201,6 +201,11 @@ review_unreachable_security_hold_active()
 	fi
 	_pr_unreachable_security_hold "${GITHUB_REPOSITORY:-}" "${PR_NUMBER:-}" "${INITIAL_HEAD_SHA:-}" >/dev/null || true
 	REVIEW_SECURITY_HOLD_STATE="${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}"
+	# Issue #12765: a local security entry with no durable record holds and
+	# this run writes the missing record (the hold stands either way).
+	if [ "${PR_UNREACHABLE_SECURITY_HOLD_REASON:-}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+		_pr_security_hold_record_missing_post "${GITHUB_REPOSITORY:-}" "${PR_NUMBER:-}" >/dev/null 2>&1 || true
+	fi
 	[ "${REVIEW_SECURITY_HOLD_STATE}" != "clear" ]
 }
 if review_unreachable_security_hold_active; then

@@ -50,12 +50,22 @@ stateReason requested only on a tick with security candidates. A tracker key
 (live-copy finding, #11917) costs one paginated comment read of the tracker
 issue per tick, only while such a candidate exists. Only a follow-up closed as
 COMPLETED, or a done operator-step entry `review-live-copy-<pr>`, gets one
-dispatch (force_rb_judge=true, which bypasses the clean and terminal same-head
-skips) plus up to two marker POSTs; at most
+dispatch of a normal review run (no force_rb_judge: that input skips the
+reviewers and the editor, and only a review that runs them can write the
+release; the clean same-head skip does not apply because no clean marker is
+written while the hold stands) plus up to two marker POSTs; at most
 SECURITY_HOLD_RELEASE_MAX_DISPATCHES_PER_HEAD dispatches run per head, then an
 ::error:: asks for a human. A failed state or tracker read skips those
 candidates for the tick (fail open: the PR stays held and the next tick
-retries). Runs under REVIEW_UNREACHABLE_FOLLOWUP_ENABLED like the must-fix part.
+retries). A record line posted after a release revokes that release (the
+review re-posts the record when it raises the finding again). When the newest
+100 comments do not reach the start of the PR, the sweep reads the full comment
+history once for that PR when the stale security-pass check would read it
+anyway (no current-head result in the window) or the window shows a trusted
+security-hold line, at most SECURITY_HOLD_HISTORY_MAX_READS PRs per tick; a
+record beyond the window of a PR with neither signal is not seen (the PR stays
+held, fail closed). Runs under
+REVIEW_UNREACHABLE_FOLLOWUP_ENABLED like the must-fix part.
 
 Token modes (SECURITY_HOLD_SWEEP_TOKEN_MODE, issue #7209):
 - legacy (default): GH_TOKEN does everything and its account authors both the
@@ -129,6 +139,10 @@ SECURITY_HOLD_DISPATCH_RE = re.compile(
 	r"^<!-- ai:security-hold-dispatch:v1 head=([0-9a-f]{40}) followup=(0|[1-9][0-9]{0,9}) tracker=(0|[1-9][0-9]{0,9}) attempt=([1-9]) -->$"
 )
 SECURITY_HOLD_RELEASE_MAX_DISPATCHES_PER_HEAD = 3
+# Issue #12765: full comment-history reads per tick for PRs whose newest 100
+# comments do not reach the start (a hold record is posted once and can fall
+# out of that window on a busy PR).
+SECURITY_HOLD_HISTORY_MAX_READS = 10
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 MUST_FIX_UNREADABLE_RETRY_MINUTES = 30
 ISSUE_STATE_ALIAS_CHUNK = 100
@@ -426,6 +440,8 @@ def security_hold_release_candidates(pr_payload: Any, marker_logins: Any, now: d
 			record_match = SECURITY_HOLD_RECORD_RE.fullmatch(line)
 			if record_match and int(record_match.group(1)) == pr_number:
 				records[record_match.group(2)] = (int(record_match.group(4)), int(record_match.group(5)))
+				# A record posted after a release (finding raised again) revokes it.
+				released.discard(record_match.group(2))
 				continue
 			release_match = SECURITY_HOLD_RELEASE_RE.fullmatch(line)
 			if release_match and int(release_match.group(1)) == pr_number and release_match.group(3) == head_sha:
@@ -668,9 +684,11 @@ def _resume_security_holds(repository: str, workflow_name: str, default_branch: 
 				_log(f"{prefix} outcome=skip reason=tracker_open")
 				continue
 			reason_text = f"its operator-step entry on tracker issue #{tracker} is done"
+		# No force_rb_judge: that input skips the reviewers and the editor, so
+		# the run could never write the release (issue #12765).
 		dispatch_result = _run_gh([
 			"workflow", "run", workflow_name, "--repo", repository, "--ref", default_branch,
-			"-f", f"pr_number={pr_number}", "-f", "allow_workflow_edits=false", "-f", "force_rb_judge=true",
+			"-f", f"pr_number={pr_number}", "-f", "allow_workflow_edits=false",
 		])
 		if dispatch_result.returncode != 0:
 			_log(f"{prefix} outcome=dispatch_failed")
@@ -704,6 +722,21 @@ def _post_dispatch_marker(repository: str, pr_number: int, marker_body: str) -> 
 		time.sleep(2)
 		comment_result = _run_gh(["api", f"repos/{repository}/issues/{pr_number}/comments", "-f", f"body={marker_body}"])
 	return comment_result.returncode == 0
+
+
+def _window_has_security_hold_line(pr_payload: Any, logins: Any) -> bool:
+	"""True when a trusted comment in the fetched window carries an
+	`ai:security-hold` / `ai:final-merge-security-hold` marker (issue #12765)."""
+	comments_payload = pr_payload.get("comments") if isinstance(pr_payload, dict) else None
+	nodes = comments_payload.get("nodes") if isinstance(comments_payload, dict) else None
+	if not isinstance(nodes, list):
+		return False
+	allowed = set(logins or ())
+	return any(
+		isinstance(node, dict) and _author_matches(node, allowed) and isinstance(node.get("body"), str)
+		and ("<!-- ai:security-hold" in node["body"] or "<!-- ai:final-merge-security-hold:v1 " in node["body"])
+		for node in nodes
+	)
 
 
 def _has_current_head_result(pr_payload: Any, trusted_login: str, sweep_marker_logins: Any = None) -> bool:
@@ -873,6 +906,7 @@ def main() -> int:
 	security_hold_pending: list[tuple[int, str, int, int, int]] = []
 	must_fix_logins = frozenset({trusted_login, *sweep_marker_logins})
 	sweep_default_branch = ""
+	history_reads = 0
 
 	while True:
 		graphql_args = ["api", "graphql", "-f", f"query={GRAPHQL_QUERY}", "-f", f"owner={owner}", "-f", f"name={repo_name}"]
@@ -894,12 +928,37 @@ def main() -> int:
 			return 0
 		sweep_default_branch = default_branch
 		for pr_payload in pull_requests.get("nodes") or []:
+			comments_page = (pr_payload.get("comments") or {}).get("pageInfo") if isinstance(pr_payload, dict) and isinstance(pr_payload.get("comments"), dict) else None
+			window_truncated = (isinstance(pr_payload, dict) and isinstance(pr_payload.get("number"), int)
+				and isinstance(comments_page, dict) and comments_page.get("hasPreviousPage") is True)
+			history_fetched = False
+			history_nodes: list[dict] | None = None
 			if must_fix_enabled:
 				# Issue #12533: same page, no extra read.
 				normalized_payload = _normalize_signed_nodes(pr_payload)
 				must_fix_pending.extend(must_fix_hold_candidates(normalized_payload, must_fix_logins, now))
-				# Issue #12765: same page, no extra read.
-				security_hold_pending.extend(security_hold_release_candidates(normalized_payload, must_fix_logins, now))
+				# Issue #12765: same page; a truncated window gets one full-history
+				# read (shared with the stale check below), capped per tick.
+				security_payload = normalized_payload
+				# The read is the one the stale check below makes anyway (no
+				# current-head result in the window), or the window shows a trusted
+				# security-hold line (a record, release, dispatch or final-merge
+				# marker) whose record may sit further back.
+				if (window_truncated and pr_payload.get("isDraft") is not True
+					and (not _has_current_head_result(pr_payload, trusted_login, sweep_marker_logins)
+						or _window_has_security_hold_line(normalized_payload, must_fix_logins))):
+					if history_reads < SECURITY_HOLD_HISTORY_MAX_READS:
+						history_reads += 1
+						history_fetched = True
+						history_nodes = _full_comment_nodes(repository, pr_payload["number"])
+						if history_nodes is None:
+							_log(f"pr={pr_payload['number']} kind=security_hold outcome=skip reason=comment_history_unavailable")
+						else:
+							security_payload = _normalize_signed_nodes({**pr_payload, "comments": {"nodes": history_nodes}})
+					else:
+						_log(f"pr={pr_payload['number']} kind=security_hold outcome=window_only reason=history_read_cap")
+				if not (history_fetched and history_nodes is None):
+					security_hold_pending.extend(security_hold_release_candidates(security_payload, must_fix_logins, now))
 			if not security_enabled:
 				continue
 			candidate = stale_candidate(pr_payload, trusted_login, stale_hours, now, sweep_marker_logins)
@@ -907,12 +966,10 @@ def main() -> int:
 			# it was fetched below, so a hold marker or earlier transient dispatch
 			# marker beyond the newest 100 comments still counts (no extra read).
 			transient_payload = pr_payload
-			comments_page = (pr_payload.get("comments") or {}).get("pageInfo") if isinstance(pr_payload, dict) and isinstance(pr_payload.get("comments"), dict) else None
-			if (candidate is None and isinstance(pr_payload, dict) and isinstance(pr_payload.get("number"), int)
-				and isinstance(comments_page, dict) and comments_page.get("hasPreviousPage") is True
+			if (candidate is None and window_truncated
 				and not _has_current_head_result(pr_payload, trusted_login, sweep_marker_logins)):
 				# The findings marker may sit beyond the latest 100 comments.
-				full_nodes = _full_comment_nodes(repository, pr_payload["number"])
+				full_nodes = history_nodes if history_fetched else _full_comment_nodes(repository, pr_payload["number"])
 				if full_nodes is None:
 					_log(f"pr={pr_payload['number']} outcome=skip reason=comment_history_unavailable")
 					continue

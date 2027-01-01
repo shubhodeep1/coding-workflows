@@ -1012,11 +1012,14 @@ fi
 # Issue #12765: post the security-hold release that
 # review_security_hold_release_decide (scripts/review_apply_fixes.sh) chose,
 # only for a real editor summary, no commit (a commit moves the head, so the
-# reviewed head is not the PR's head any more) and the same head.
+# reviewed head is not the PR's head any more), no partial finalize (the
+# soft-deadline, refusal and recoverable-failure paths write a synthetic
+# summary) and the same head.
 security_hold_release_file="${RUNTIME_DIR:-}/review_security_hold_release.tsv"
 if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${security_hold_release_file}" ] && [ ! -L "${security_hold_release_file}" ] && [ -s "${security_hold_release_file}" ]; then
   security_hold_release_head="$(awk -F '\t' 'NR == 1 { print $2 }' "${security_hold_release_file}" 2>/dev/null | tr 'A-F' 'a-f')"
   if [ "${editor_summary_is_real}" != "1" ] || [ "${DID_COMMIT:-}" = "true" ] \
+    || [ "${AUTOFIX_PARTIAL_FINALIZE_REQUESTED:-false}" = "true" ] \
     || ! [[ "${clean_marker_head}" =~ ^[0-9a-f]{40}$ ]] || [ "${security_hold_release_head}" != "${clean_marker_head}" ]; then
     echo "UNREACHABLE_SECURITY_HOLD op=release pr=${PR_NUMBER:-?} head=${security_hold_release_head:-unknown} entries=0 outcome=skipped"
   elif security_hold_lib_loaded && type _pr_security_hold_release_post >/dev/null 2>&1; then
@@ -1039,6 +1042,7 @@ elif [ "${sandbox_excluded_nothing_committed}" != "1" ] || [ "${DID_COMMIT:-}" =
 elif [ -n "${sandbox_excluded_marker_suffix}" ] || [ "${sandbox_excluded_findings:-0}" != "0" ]; then
   clean_marker_reason="sandbox_excluded"
 elif [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_all.tsv" ] \
+  && { [ "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" != "true" ] || ! security_hold_lib_loaded; } \
   && awk -F '\t' '$5 == "true" { found = 1 } END { exit !found }' "${RUNTIME_DIR}/review_unreachable_all.tsv" 2>/dev/null; then
   # Issue #10057: an unreachable security finding (ledger UNREACHABLE_SECURITY
   # true, kept across rounds even when no reviewer re-raises it) keeps the PR
@@ -1048,6 +1052,10 @@ elif [[ "${clean_marker_head}" =~ ^[0-9a-f]{40}$ ]] && clean_marker_security_hol
   # Issue #12765: the durable record (PR comments) holds even when the
   # restored ledger has no security entry; unreadable holds too.
   clean_marker_reason="unreachable_security_hold"
+  # The raw TSV check above is only the fallback for a missing
+  # pr_checks_lib.sh (or the switch off): here a valid release lifts the
+  # sticky entry, while a re-raise (re-posted record) or a TSV entry with no
+  # record still holds.
 elif ! [[ "${clean_marker_head}" =~ ^[0-9a-f]{40}$ ]]; then
   clean_marker_reason="head_unavailable"
 elif ! [[ "${clean_marker_base}" =~ ^[0-9a-f]{40}$ ]]; then

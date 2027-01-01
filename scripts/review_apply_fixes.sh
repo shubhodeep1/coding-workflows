@@ -1094,6 +1094,10 @@ request_editor_partial_finalize() {
   export AUTOFIX_PARTIAL_FINALIZE_REQUESTED="true"
   export AUTOFIX_PARTIAL_FINALIZE_REASON="${finalize_reason}"
   export AUTOFIX_PARTIAL_FINALIZE_PHASE="editor"
+  # Issue #12765: a partial, refused or failed editor round never releases a
+  # security hold; drop the release rows review_security_hold_release_decide
+  # wrote (the editor-summary step also skips on this flag).
+  [ -n "${RUNTIME_DIR:-}" ] && rm -f "${RUNTIME_DIR}/review_security_hold_release.tsv"
 
   if [ -n "${GITHUB_ENV:-}" ]; then
     {
@@ -2605,7 +2609,10 @@ _review_security_hold_lib_loaded() {
 # ai:security-hold:v1 records. Column 7 `#N` is the follow-up number, or the
 # operator-step tracker for a live_safety_hook row (workflow source repo)
 # whose N is not the ledger header's UNREACHABLE_FOLLOWUP_ISSUE (the test the
-# live-copy renderer uses); `pending` records 0/0.
+# live-copy renderer uses); `pending` records 0/0. Column 5 of the rows is 1
+# when this round raised a security finding on the file
+# (review_security_raised_paths.txt): the record is then re-posted if a
+# release stands, which revokes it, so a re-raise on the same head holds.
 review_security_hold_record_sync() {
   local rs_all="${RUNTIME_DIR}/review_unreachable_all.tsv" rs_rows="" rs_header=""
   local rs_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${PR_NUMBER:-0}.txt}"
@@ -2620,13 +2627,16 @@ review_security_hold_record_sync() {
   fi
   [ -f "${rs_ledger}" ] && rs_header="$(sed -n -E 's/^UNREACHABLE_FOLLOWUP_ISSUE: ([1-9][0-9]{0,9})$/\1/p' "${rs_ledger}" | head -n 1)"
   rs_rows="$(mktemp "${RUNTIME_DIR}/review_security_hold_rows.XXXXXX")" || { : > "${RUNTIME_DIR}/review_security_hold_record_failed"; return 0; }
-  awk -F '\t' -v header="${rs_header}" -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" 'NF >= 5 && $5 == "true" {
+  awk -F '\t' -v header="${rs_header}" -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" -v raisedf="${RUNTIME_DIR}/review_security_raised_paths.txt" 'BEGIN {
+    while ((getline rline < raisedf) > 0) if (rline != "") raised[rline] = 1
+  }
+  NF >= 5 && $5 == "true" {
     f = 0; t = 0
     if ($7 ~ /^#[1-9][0-9]*$/) {
       n = substr($7, 2)
       if (src == "true" && $6 == "live_safety_hook" && n != header) t = n; else f = n
     }
-    print $1 "\t" $2 "\t" f "\t" t
+    print $1 "\t" $2 "\t" f "\t" t "\t" (($2 in raised) ? 1 : 0)
   }' "${rs_all}" > "${rs_rows}" 2>/dev/null || : > "${rs_rows}"
   _pr_security_hold_record_post "${REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" "${rs_rows}" \
     || echo "::warning::Could not write the security-hold record for PR #${PR_NUMBER:-?}; the merge is held for this run (fail closed) and the next review writes it again."
@@ -2641,8 +2651,11 @@ review_security_hold_record_sync() {
 # condition must hold (missing signal: no release):
 # - REVIEW_SECURITY_HOLD_REVIEW_SCOPE=full (set by the workflow; the default
 #   `unknown` never releases, nor does `delta`);
-# - the ledger stage ran fresh this round with exit 0 (no same-head resume)
-#   and wrote review_security_raised_paths.txt;
+# - the ledger stage ran fresh this round with exit 0 and wrote
+#   review_security_raised_paths.txt;
+# - this attempt is not a same-head resume (autofix_resume_same_head_active):
+#   stage reuse is decided per stage, so a resume can rerun the ledger on
+#   reviewer / parser output from before the follow-up closed;
 # - the reviewed head is a 40-hex SHA;
 # - the record's follow-up is closed as completed (or its operator-step entry
 #   is done), read once through _pr_unreachable_security_hold;
@@ -2665,6 +2678,8 @@ review_security_hold_release_decide() {
     rd_reason="scope_${REVIEW_SECURITY_HOLD_REVIEW_SCOPE:-unknown}"
   elif [ "${REVIEW_SECURITY_HOLD_LEDGER_FRESH:-0}" != "1" ]; then
     rd_reason="ledger_not_fresh"
+  elif autofix_resume_same_head_active; then
+    rd_reason="resumed"
   elif [ ! -f "${rd_raised}" ] || [ -L "${rd_raised}" ]; then
     rd_reason="raised_paths_missing"
   elif ! [[ "${rd_head}" =~ ^[0-9a-f]{40}$ ]]; then

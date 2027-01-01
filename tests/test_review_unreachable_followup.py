@@ -647,6 +647,8 @@ def test_judge_merge_gate_holds_on_unreachable_security(tmp_path: Path) -> None:
 	assert "INNER" in off and "ALLOW" in off
 	plain = subprocess.run(["bash", str(driver)], cwd=tmp_path, env=judge_env(tmp_path), capture_output=True, text=True, check=True).stdout
 	assert "INNER" in plain and "ALLOW" in plain
+	# Issue #12765: the judge-only run wrote the missing durable record.
+	assert "<!-- ai:security-hold:v1 pr=" in _sh_posts(tmp_path) and "followup=0 tracker=0 -->" in _sh_posts(tmp_path)
 
 
 def test_orphan_create_recovers_number_without_second_issue(tmp_path: Path) -> None:
@@ -2919,7 +2921,7 @@ SH_PATH_HASH = hashlib.sha256(SH_FILE.encode("utf-8")).hexdigest()[:16]
 SH_LIB_FUNCS = (
 	"_pr_must_fix_hold_self_login", "_pr_security_hold_path_hash", "_pr_security_hold_parse",
 	"_pr_security_hold_tracker_state", "_pr_security_hold_comments", "_pr_unreachable_security_hold",
-	"_pr_security_hold_record_post", "_pr_security_hold_release_post",
+	"_pr_security_hold_record_post", "_pr_security_hold_release_post", "_pr_security_hold_record_missing_post",
 )
 SH_FAKE_GH = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "__ROOT__/sh_calls.log"
@@ -3158,7 +3160,12 @@ def _sh_decide(root: Path, *, comments: list, graphql: dict | None = None, raise
 	runtime.mkdir(parents=True, exist_ok=True)
 	if raised is not None:
 		(runtime / "review_security_raised_paths.txt").write_text(raised, encoding="utf-8")
-	funcs = _extract_shell_function(APPLY_FIXES, "_review_security_hold_lib_loaded") + _extract_shell_function(APPLY_FIXES, "review_security_hold_release_decide")
+	funcs = (
+		_extract_brace_newline_function(APPLY_FIXES, "autofix_resume_truthy")
+		+ _extract_brace_newline_function(APPLY_FIXES, "autofix_resume_same_head_active")
+		+ _extract_shell_function(APPLY_FIXES, "_review_security_hold_lib_loaded")
+		+ _extract_shell_function(APPLY_FIXES, "review_security_hold_release_decide")
+	)
 	base = {
 		"RUNTIME_DIR": str(runtime), "PR_NUMBER": PR, "REPOSITORY": "o/r", "AUTOFIX_FAILURE_HEAD_SHA": SH_HEAD,
 		"REVIEW_SECURITY_HOLD_REVIEW_SCOPE": "full", "REVIEW_SECURITY_HOLD_LEDGER_FRESH": "1",
@@ -3183,6 +3190,8 @@ def test_security_hold_release_decide_full_review_after_close(tmp_path: Path) ->
 	("scope_delta", "scope_delta"),
 	("scope_unknown", "scope_unknown"),
 	("ledger_reused", "ledger_not_fresh"),
+	("same_head_resume", "resumed"),
+	("scope_remerge", "scope_remerge"),
 	("raised_missing", "raised_paths_missing"),
 	("same_path_raised", "still_raised_or_started_before_close"),
 	("closed_after_start", "still_raised_or_started_before_close"),
@@ -3200,6 +3209,11 @@ def test_security_hold_release_decide_refuses(tmp_path: Path, case: str, reason:
 		env["REVIEW_SECURITY_HOLD_REVIEW_SCOPE"] = "unknown"
 	elif case == "ledger_reused":
 		env["REVIEW_SECURITY_HOLD_LEDGER_FRESH"] = "0"
+	elif case == "same_head_resume":
+		# Parser output reused from an earlier attempt while the ledger reran.
+		env.update({"AUTOFIX_RESUME_RESTORED": "true", "AUTOFIX_RESUME_SHOULD_CONTINUE": "true", "AUTOFIX_RESUME_STATE": "resumable"})
+	elif case == "scope_remerge":
+		env["REVIEW_SECURITY_HOLD_REVIEW_SCOPE"] = "remerge"
 	elif case == "raised_missing":
 		raised = None
 	elif case == "same_path_raised":
@@ -3243,6 +3257,15 @@ def test_editor_summary_posts_release_and_guards_clean_marker() -> None:
 	assert release < chain
 	guard = text[text.index('security_hold_release_file="${RUNTIME_DIR:-}/review_security_hold_release.tsv"'):release]
 	assert '[ "${DID_COMMIT:-}" = "true" ]' in guard and '"${security_hold_release_head}" != "${clean_marker_head}"' in guard
+	# A partial, refused or failed editor round (synthetic summary) never releases.
+	assert '[ "${AUTOFIX_PARTIAL_FINALIZE_REQUESTED:-false}" = "true" ]' in guard
+	apply_fixes = APPLY_FIXES.read_text(encoding="utf-8")
+	finalize = apply_fixes[apply_fixes.index("request_editor_partial_finalize() {"):]
+	assert 'rm -f "${RUNTIME_DIR}/review_security_hold_release.tsv"' in finalize[: finalize.index("\n}\n")]
+	# The raw sticky-TSV branch is only the fallback without the library, so a
+	# released entry no longer blocks the clean marker.
+	legacy = text.index('elif [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_all.tsv" ]')
+	assert "! security_hold_lib_loaded; }" in text[legacy:legacy + 400]
 	durable = text.index('clean_marker_security_hold_active "${clean_marker_head}"; then')
 	assert durable < text.index('clean_marker_reason="unreachable_must_fix_hold"')
 	assert 'clean_marker_reason="unreachable_security_hold"' in text[durable:durable + 300]
@@ -3252,7 +3275,8 @@ def test_editor_step_passes_review_scope() -> None:
 	review = (SCRIPTS.parent / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
 	step = review[review.index("      - name: Apply fixes with editor model\n"):]
 	step = step[: step.index("\n        run: |")]
-	assert "REVIEW_SECURITY_HOLD_REVIEW_SCOPE: ${{ needs.gate.outputs.review_diff_base_sha == '' && 'full' || 'delta' }}" in step
+	# A resolution-only (remerge) review is not full.
+	assert "REVIEW_SECURITY_HOLD_REVIEW_SCOPE: ${{ needs.gate.outputs.review_remerge_head != '' && 'remerge' || (needs.gate.outputs.review_diff_base_sha == '' && 'full' || 'delta') }}" in step
 
 
 def test_auto_merge_security_hold_end_to_end(tmp_path: Path) -> None:
@@ -3312,3 +3336,41 @@ def test_judge_merge_gate_security_hold_held_and_unreadable(tmp_path: Path) -> N
 	clear = subprocess.run(["bash", str(driver)], cwd=tmp_path, env={**env, "SH_STATE": "clear"}, capture_output=True, text=True, check=True)
 	# Order unchanged: security hold, inner gate, must-fix.
 	assert "INNER" in clear.stdout and "ALLOW" in clear.stdout and "MUST_FIX" in clear.stderr
+
+
+def test_security_hold_raised_again_after_release_reposts_record_and_holds(tmp_path: Path) -> None:
+	# Issue #12765: a later review of the same head raises the finding again
+	# (raised=1). The record is re-posted, which revokes the release.
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	rows = tmp_path / "rows.tsv"
+	record = _sh_comment("held\n\n" + _sh_record(), cid=1)
+	release = _sh_comment("released\n\n" + _sh_release(), cid=2)
+	rows.write_text(f"{SH_ENTRY}\t{SH_FILE}\t0\t0\t0\n", encoding="utf-8")
+	quiet = _sh_run(tmp_path, f'_pr_security_hold_record_post "o/r" "{PR}" "{rows}"\n', comments=[record, release], RUNTIME_DIR=str(runtime))
+	assert "outcome=exists" in quiet.stdout and _sh_posts(tmp_path) == ""
+	rows.write_text(f"{SH_ENTRY}\t{SH_FILE}\t0\t0\t1\n", encoding="utf-8")
+	raised = _sh_run(tmp_path, f'_pr_security_hold_record_post "o/r" "{PR}" "{rows}"\n', comments=[record, release], RUNTIME_DIR=str(runtime))
+	assert "outcome=posted" in raised.stdout
+	repost = _sh_posts(tmp_path).split("\n---\n")[0]
+	# The known follow-up is kept, not replaced by 0/0.
+	assert _sh_record() in repost.splitlines()
+	held = _sh_run(tmp_path, SH_READ, comments=[record, release, _sh_comment(repost, cid=3)])
+	assert "OUT=held release_missing" in held.stdout
+	# A release posted after the re-posted record counts again.
+	later = _sh_comment("released\n\n" + _sh_release(), cid=4)
+	assert "OUT=clear REASON=released" in _sh_run(tmp_path, SH_READ, comments=[record, release, _sh_comment(repost, cid=3), later]).stdout
+
+
+def test_security_hold_record_missing_post_writes_record(tmp_path: Path) -> None:
+	(tmp_path / "ledger.txt").write_text(
+		f"=== ENTRY {SH_ENTRY} ===\nFILE: {SH_FILE}\nSTATUS: unreachable\nUNREACHABLE_SECURITY: true\n=== END ENTRY ===\n"
+		"=== ENTRY iss_bbbbbbbbbbbbbbbb ===\nFILE: src/a.py\nSTATUS: FIXED\n=== END ENTRY ===\n", encoding="utf-8")
+	result = _sh_run(tmp_path, f'_pr_security_hold_record_missing_post "o/r" "{PR}"\n', comments=[])
+	assert "outcome=posted" in result.stdout
+	post = _sh_posts(tmp_path)
+	assert _sh_record(followup=0) in post.splitlines() and "iss_bbbbbbbbbbbbbbbb" not in post
+	# A record that exists with a known follow-up is not replaced.
+	(tmp_path / "sh_posts.log").unlink()
+	again = _sh_run(tmp_path, f'_pr_security_hold_record_missing_post "o/r" "{PR}"\n', comments=[_sh_comment("held\n\n" + _sh_record())])
+	assert "outcome=exists" in again.stdout and _sh_posts(tmp_path) == ""

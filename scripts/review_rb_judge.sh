@@ -99,6 +99,12 @@ rb_unreachable_security_hold_active() {
     return 0
   fi
   _pr_unreachable_security_hold "${REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" "${RB_JUDGED_HEAD_SHA:-}" >/dev/null || true
+  # Issue #12765: a local security entry with no durable record holds and
+  # this run writes the missing record (judge-only runs skip the editor flow
+  # that normally writes it). The hold stands either way.
+  if [ "${PR_UNREACHABLE_SECURITY_HOLD_REASON:-}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+    _pr_security_hold_record_missing_post "${REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" >/dev/null 2>&1 || true
+  fi
   [ "${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}" != "clear" ]
 }
 # Issue #12533 (Q254 A): a must-fix finding whose follow-up issue is routed
