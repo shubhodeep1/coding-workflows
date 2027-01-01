@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The Security Audit and the Unblock judge no longer fail at startup when the account's hourly GitHub allowance is used up.** Their first step confirms that `main` of coding-workflows is protected. When the `GH_PAT` read of `main` is refused (rate limited for the audit, any failure for the unblock judge), the step now reads it once more with the job token, which has its own allowance, and logs `SUPPORT_REF source=main_job_token` when that read answered.
+
+The protection check is unchanged: the answer must still show a protected `main` and a full commit SHA, and the step still fails when neither read answered. That case now says "main branch could not be read" instead of "is not confirmed protected", and the unblock judge logs `UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=main_read_failed`. Consumer repositories are unaffected: their support commit comes from the `stable` tag or a pinned commit, never from this read.
