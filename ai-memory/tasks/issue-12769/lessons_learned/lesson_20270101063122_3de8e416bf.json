@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2027-01-01T06:31:22Z",
+  "issue_number": 12769,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=workflow-templates/validation-harness/node-hardhat-solidity/Dockerfile.app.j2:1; cited_path=external check run copilot-pull-request-reviewer (run 53098900724, job 164427137627); files_touched=changelog.d/12769-hardhat-harness-node-22.md, tests/test_render_validation_templates_node_hardhat_regressions.py, workflow-templates/validation-harness/node-hardhat-solidity/Dockerfile.app.j2.",
+  "phase": "review_autofix",
+  "pr_number": 12797,
+  "record_id": "lesson_20270101063122_3de8e416bf",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check run copilot-pull-request-reviewer (run 53098900724, job 164427137627)",
+    "workflow-templates/validation-harness/node-hardhat-solidity/Dockerfile.app.j2",
+    "changelog.d/12769-hardhat-harness-node-22.md",
+    "tests/test_render_validation_templates_node_hardhat_regressions.py"
+  ]
+}
