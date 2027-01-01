@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Nearly every merged implementation PR adds an agents.d fragment and a changelog.d entry. Direct agents.md edits collide with concurrent PRs and fail CI. Plans should list these fragment files in expected files.",
+  "fingerprint": "20dd21cbcd474a22c198b3972676fe16e61ff8290efa9bb08ef9df5a385b966e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53186908600",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53186908600",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12801",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12828",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12836",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12846",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12853",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12816",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12841",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12855",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12859"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101192314_c4b1684d17",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Document new behaviour via agents.d/<issue>-<slug>.md fragments and changelog.d/ entries, not direct agents.md edits.",
+  "timestamps": {
+    "created_at": "2027-01-01T19:23:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
