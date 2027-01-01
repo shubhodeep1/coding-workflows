@@ -2699,6 +2699,25 @@ def test_backstop_rerun_blocker_reads_the_heads_runs_again(newer, others, return
 	assert f"head_sha={BACKSTOP_SHA}" in call.call_args.args[0]
 
 
+@pytest.mark.parametrize("other, wedged, expected", [
+	({"status": "in_progress"}, False, "active_run_on_head"),
+	({"status": "queued"}, False, "active_run_on_head"),
+	({"status": "in_progress", "display_title": "CI [pr:7] [delta]"}, False, "active_run_on_head"),
+	({"status": "queued"}, True, ""),
+	({"status": "completed", "conclusion": "failure"}, False, ""),
+	({"status": "in_progress", "display_title": "CI [pr:8]"}, False, ""),
+	({"status": "in_progress", "head_sha": "d" * 40}, False, ""),
+])
+def test_backstop_rerun_blocker_keeps_an_older_live_run_of_the_same_pr(other, wedged, expected):
+	"""1 Jan 2027, PR 12815: two final runs dispatched in the same second; the re-run of the cancelled one cancelled the live, older one."""
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=26)
+	listed = [run, {**_final_run(499, age_minutes=26), **other}]
+	answer = mock.Mock(returncode=0, stdout=json.dumps({"total_count": 2, "workflow_runs": listed}))
+	with mock.patch.object(HELPER.subprocess, "run", return_value=answer), \
+		mock.patch.object(HELPER, "_is_wedged_queued", return_value=wedged):
+		assert HELPER._ci_backstop_rerun_blocker(HELPER.SOURCE_REPO, run) == expected
+
+
 def test_backstop_sends_no_rerun_when_the_fresh_listing_shows_a_newer_run():
 	"""27 Dec 2026, PR 12155: the in_progress listing was truncated, so the tick did not see the newer run."""
 	run = _final_run(status="completed", conclusion="cancelled", age_minutes=60)
