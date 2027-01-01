@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- none (CI check-run copilot-pull-request-reviewer; no file in diff) | severity=low | confidence=1\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The copilot-pull-request-reviewer check failed with \"Prompt too big after adding system message\" (custom_instructions_too_large, HTTP 422) on head 4651a6da.\n  WHY: It is a GitHub Copilot review-service limit on custom instructions, not caused by this diff, and no code change in this PR can fix it. Both reviewers rated it NIT.\n- changelog.d/wfopt-2026-12-31-checkout-credentials-test.md:1 | severity=low | confidence=1\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The changelog entry names tests/test_workflow_checkout_credentials.py as the guard, but that file does not exist on this ref.\n  WHY: The only guard is tests/test_workflow_checkout_token_persistence.py, so the folded CHANGELOG.md would point readers at a missing file. This was a hardening suggestion and carried no severity label; low is used here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- none (CI check-run copilot-pull-request-reviewer) | severity=NIT | confidence=1\n  PROBLEM: The check is red on head 4651a6da, with \"Error creating PR review request: Error: Prompt too big after adding system message\" (custom_instructions_too_large, 422).\n  WHY: The Copilot review service rejected the oversized custom instructions. This PR changes neither agents.md nor CLAUDE.md, and only the main-sync merge commit touched agents.md (2 lines). No code fix in this PR would clear it.\n- changelog.d/wfopt-2026-12-31-checkout-credentials-test.md (single bullet, first sentence) | hardening suggestion\n  PROBLEM: The entry names tests/test_workflow_checkout_credentials.py, which does not exist on this ref.\n  WHY: The only guard is tests/test_workflow_checkout_token_persistence.py. Suggested fix: replace the path in that sentence (about 1 line changed).\n- All other categories: NONE. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- none (CI check-run copilot-pull-request-reviewer; not a code finding) | severity=NIT | confidence=1\n  PROBLEM: The copilot-pull-request-reviewer check failed with \"Prompt too big after adding system message\" (custom_instructions_too_large, HTTP 422).\n  WHY: It is a Copilot review-service limit on custom instructions, not a defect in any changed file. All tests-system-python shards were still queued or in progress at collection time, so there is no failing test evidence.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1c575b9d3270c57d7dc3c8a346a79d4c23a9ef3bf97db1e04aa9798d2ef2e0d2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12722,
+    "run_id": "53068964505",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53068964505",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101014954_7db5bc80e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12722,
+    "run_id": "53068964505"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T01:49:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
