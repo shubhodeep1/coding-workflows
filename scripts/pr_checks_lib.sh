@@ -7335,7 +7335,7 @@ _claude_live_copy_premerge_hold_apply_mirror()
 	cm_release="an approving review on head \`${cm_head:0:12}\` from a maintainer, or a comment whose first line is \`/release-claude-live ${cm_head:0:12}\`"
 	while IFS= read -r cm_path; do
 		[ -n "${cm_path}" ] || continue
-		cm_lines+="- \`.claude/${cm_path}\` (mirrored from \`workflow-templates/.claude/${cm_path}\`)"$'\n'
+		cm_lines+="- \`.claude/${cm_path}\` (template: \`workflow-templates/.claude/${cm_path}\`)"$'\n'
 		cm_count=$((cm_count + 1))
 	done <<< "${CLAUDE_LIVE_COPY_HOLD_PATHS}"
 	if [[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED:-0}" =~ ^[1-9][0-9]*$ ]]; then
@@ -7344,7 +7344,7 @@ _claude_live_copy_premerge_hold_apply_mirror()
 	if [ "${cm_outcome}" = "applied" ]; then
 	cm_body="**\`.claude\` live copies written by the review loop: merge held for a person**
 
-The review loop mirrored these template edits to their \`.claude/\` live copies on head \`${cm_head:0:12}\` (a byte-for-byte copy of the reviewed template; no model wrote the live file). Live \`.claude/\` hooks and settings run in every session, so a person must approve or release this head before it merges. The merge lease is not granted and \`ai:needs-human\` is set until then:
+The review loop wrote these \`.claude/\` live copies on head \`${cm_head:0:12}\`: a copy of the reviewed template, or an editor edit to a live copy that differs from its template on purpose (listed in \`.github/ai/claude_template_divergence.json\`). Live \`.claude/\` hooks and settings run in every session, so a person must approve or release this head before it merges. The merge lease is not granted and \`ai:needs-human\` is set until then:
 
 ${cm_lines}
 To release this head: ${cm_release}. A new push needs a new release. Once released, the poller removes \`ai:needs-human\` and the merge path resumes on its own. Repo variable \`REVIEW_CLAUDE_TWIN_MIRROR_ENABLED=false\` stops the review loop from mirroring.

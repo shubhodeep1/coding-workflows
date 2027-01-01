@@ -814,3 +814,54 @@ def test_carried_over_unreachable_ledger_row_with_unrelated_open_block_is_stale(
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "review-autofix-failure:v1" not in body
 	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=1"]
+
+
+# Issue #12798: a follow-class live copy (`.claude/commands|docs/*.md`, not in
+# claude_template_divergence.json) that lags its template inside the PR follows
+# after the merge; a "sandbox-excluded path" decline naming only such paths is
+# covered (outcome=suppressed_follow) and writes no marker.
+FOLLOW_LIVE = ".claude/commands/implement-plan-ai.md"
+FOLLOW_DECLINE = f"- Sync `workflow-templates/{FOLLOW_LIVE}` to `{FOLLOW_LIVE}` — sandbox-excluded path"
+
+
+def _run_follow(tmp_path: Path, ignored: str, *, follow_file: str | None = None) -> tuple[subprocess.CompletedProcess[str], str, str]:
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir(exist_ok=True)
+	listed = runtime_dir / "review_claude_follow_paths.txt"
+	listed.write_text(FOLLOW_LIVE + "\n", encoding="utf-8")
+	return _run_step(
+		tmp_path, _summary(ignored=ignored), committed="- none\n",
+		extra_env={"REVIEW_CLAUDE_FOLLOW_PATHS_FILE": follow_file if follow_file is not None else str(listed)},
+	)
+
+
+def test_follow_covered_decline_writes_no_marker(tmp_path: Path) -> None:
+	result, body, github_env = _run_follow(tmp_path, FOLLOW_DECLINE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [
+		f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 mirrored_covered=0 follow_covered=1 outcome=suppressed_follow"
+	]
+	assert "AUTOFIX_FAILURE_REASON" not in github_env
+
+
+def test_follow_list_does_not_cover_another_declined_path(tmp_path: Path) -> None:
+	ignored = FOLLOW_DECLINE + "\n- .claude/hooks/other_guard.py differs — sandbox-excluded path"
+	result, body, _ = _run_follow(tmp_path, ignored)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"reason={REASON}" in body.rstrip().splitlines()[-1]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
+
+
+def test_follow_list_outside_the_runtime_dir_covers_nothing(tmp_path: Path) -> None:
+	outside = tmp_path / "elsewhere.txt"
+	outside.write_text(FOLLOW_LIVE + "\n", encoding="utf-8")
+	result, body, _ = _run_follow(tmp_path, FOLLOW_DECLINE, follow_file=str(outside))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"reason={REASON}" in body.rstrip().splitlines()[-1]
+
+
+def test_unreadable_follow_list_covers_nothing(tmp_path: Path) -> None:
+	result, body, _ = _run_follow(tmp_path, FOLLOW_DECLINE, follow_file=str(tmp_path / "runtime" / "missing.txt"))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"reason={REASON}" in body.rstrip().splitlines()[-1]
