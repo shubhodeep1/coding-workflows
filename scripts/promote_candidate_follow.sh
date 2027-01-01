@@ -360,7 +360,9 @@ follow_crash_save_progress()
 # Sets FOLLOW_CYCLE_RESULT=found|identity_unavailable|issues_unavailable|
 # comments_unavailable|issues_truncated|cycle_not_found|cycle_ambiguous, and
 # FOLLOW_CYCLE_LOGIN, FOLLOW_CYCLE_TRACKING, FOLLOW_CYCLE_COMMENTS (normalised
-# comments file), FOLLOW_CYCLE_FAIL_ISSUE, FOLLOW_CYCLE_ISSUE_TOTAL.
+# comments file), FOLLOW_CYCLE_FAIL_ISSUE, FOLLOW_CYCLE_ISSUE_TOTAL, and
+# FOLLOW_CYCLE_MATCHED_ISSUES (issue #12787: the comma-separated numbers of the
+# matching tracking issues, in loop order, at most 5; set on every read).
 FOLLOW_CYCLE_CANDIDATE=""
 FOLLOW_CYCLE_RESULT=""
 FOLLOW_CYCLE_LOGIN=""
@@ -368,6 +370,7 @@ FOLLOW_CYCLE_TRACKING=""
 FOLLOW_CYCLE_COMMENTS=""
 FOLLOW_CYCLE_FAIL_ISSUE=""
 FOLLOW_CYCLE_ISSUE_TOTAL=0
+FOLLOW_CYCLE_MATCHED_ISSUES=""
 follow_find_cycle()
 {
 	local candidate="$1"
@@ -380,6 +383,7 @@ follow_find_cycle()
 	FOLLOW_CYCLE_COMMENTS=""
 	FOLLOW_CYCLE_FAIL_ISSUE=""
 	FOLLOW_CYCLE_ISSUE_TOTAL=0
+	FOLLOW_CYCLE_MATCHED_ISSUES=""
 
 	# Identity: state comments count only from the token's own login.
 	local login
@@ -431,6 +435,7 @@ follow_find_cycle()
 			"${FOLLOW_TMP}/comments_${issue}.json" >/dev/null 2>&1; then
 			matches=$((matches + 1))
 			tracking="${issue}"
+			FOLLOW_CYCLE_MATCHED_ISSUES="${FOLLOW_CYCLE_MATCHED_ISSUES:+${FOLLOW_CYCLE_MATCHED_ISSUES},}${issue}"
 		fi
 	done
 	if [ "${matches}" -eq 0 ]; then
@@ -714,8 +719,13 @@ follow_infra_crash_check()
 			follow_crash_skip issues_truncated "candidate=${candidate}" "labelled_issues=${FOLLOW_CYCLE_ISSUE_TOTAL}"
 			return 0
 			;;
-		identity_unavailable|issues_unavailable|cycle_not_found|cycle_ambiguous)
+		identity_unavailable|issues_unavailable|cycle_not_found)
 			follow_crash_skip "${FOLLOW_CYCLE_RESULT}" "candidate=${candidate}"
+			return 0
+			;;
+		cycle_ambiguous)
+			# Issue #12787: name the competing tracking issues (log only).
+			follow_crash_skip cycle_ambiguous "candidate=${candidate}" "tracking_issues=${FOLLOW_CYCLE_MATCHED_ISSUES}"
 			return 0
 			;;
 		*)

@@ -11462,7 +11462,71 @@ def test_intake_compose_payload_keys_match_validation_failure_keys() -> None:
 	match = re.search(r"jq '\{([^}]*)\}", body)
 	assert match, body
 	keys = {key.strip() for key in match.group(1).split(",")}
-	assert keys == set(heal.VALIDATION_FAILURE_PAYLOAD_KEYS)
+	assert keys == set(heal.VALIDATION_FAILURE_PAYLOAD_KEYS | heal.VALIDATION_FAILURE_OPTIONAL_PAYLOAD_KEYS)
+
+
+# --- Harness family (issue #12802) ------------------------------------------
+# A diagnosis_harness validation report may name the harness family the
+# validate run rendered, so the heal scope can list that family's templates.
+
+
+def test_validation_payload_harness_family_only_for_diagnosis_harness_and_known_family() -> None:
+	built = _val_payload(stage="diagnose", reason="diagnosis_harness", harness_family="node-hardhat-solidity")
+	assert built["harness_family"] == "node-hardhat-solidity"
+	assert set(built) == heal.VALIDATION_FAILURE_PAYLOAD_KEYS | heal.VALIDATION_FAILURE_OPTIONAL_PAYLOAD_KEYS
+	assert heal.validate_payload(built)["harness_family"] == "node-hardhat-solidity"
+	# The fingerprint inputs are unchanged, so the same failure keeps its key.
+	plain = _val_payload(stage="diagnose", reason="diagnosis_harness")
+	assert set(plain) == heal.VALIDATION_FAILURE_PAYLOAD_KEYS
+	assert plain["validation_signature"] == built["validation_signature"]
+	for family in ("unknown-family", "../x", "_shared", "node-runtime/../x", ""):
+		assert "harness_family" not in _val_payload(stage="diagnose", reason="diagnosis_harness", harness_family=family), family
+	assert "harness_family" not in _val_payload(stage="diagnose", reason="owner_paths", harness_family="node-runtime")
+
+
+def test_validate_payload_drops_unknown_harness_family_without_raising() -> None:
+	base = _val_payload(stage="diagnose", reason="diagnosis_harness")
+	for bad in ("unknown", "../../scripts", "_shared", 7, None, ["node-runtime"]):
+		payload = dict(base, harness_family=bad)
+		assert heal.validate_payload(payload)["harness_family"] is None, bad
+	other_reason = dict(_val_payload(stage="diagnose", reason="owner_paths"), harness_family="node-runtime")
+	assert heal.validate_payload(other_reason)["harness_family"] is None
+	assert heal.validate_payload(base)["harness_family"] is None
+	# Any other extra key is still refused.
+	with pytest.raises(ValueError):
+		heal.validate_payload(dict(base, harness_paths=["x"]))
+
+
+def test_validation_issue_body_shows_harness_family_only_when_set() -> None:
+	with_family = heal.validate_payload(_val_payload(stage="diagnose", reason="diagnosis_harness", harness_family="node-hardhat-solidity"))
+	lines = heal._context_lines(with_family, run_summaries=[])
+	index = lines.index("- **Validation reason:** `diagnosis_harness`")
+	assert lines[index + 1] == "- **Harness family:** `node-hardhat-solidity`"
+	without = heal.validate_payload(_val_payload(stage="diagnose", reason="diagnosis_harness"))
+	assert not any("Harness family" in line for line in heal._context_lines(without, run_summaries=[]))
+
+
+def test_validation_cli_passes_harness_family(tmp_path: Path) -> None:
+	signature = tmp_path / "sig.txt"
+	signature.write_text("harness failed\n")
+	common = ["build-validation-payload", "--repo", CONSUMER_REPO, "--issue-number", str(_VAL_TRACKING), "--run-id", _VAL_RUN_ID,
+		"--wrapper-sha", SHA_A, "--stage", "diagnose", "--reason", "diagnosis_harness", "--signature-file", str(signature)]
+	built = json.loads(_val_cli(*common, "--harness-family", "node-hardhat-solidity").stdout)
+	assert built["harness_family"] == "node-hardhat-solidity"
+	assert "harness_family" not in json.loads(_val_cli(*common, "--harness-family", "../x").stdout)
+	assert "harness_family" not in json.loads(_val_cli(*common).stdout)
+
+
+def test_intake_freezes_harness_family_behind_default_on_switch() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED:-true' in text
+	assert '--arg harness_family "${HARNESS_FAMILY_SCOPE}"' in text
+	assert '+ (($ARGS.named.harness_family // "") as $hf | if $hf != "" then {harness_family: $hf} else {} end)' in text
+	assert '+ (if $key == "self_workflows" and ((.harness_family // "") != "") then {harness_family: .harness_family} else {} end)' in text
+	freeze = text.split("HARNESS_FAMILY_SCOPE=\"\"\n", 1)[1].split("\n# In the freeze program below", 1)[0]
+	assert '"${SOURCE_KIND:-}" = "validation_failure"' in freeze and '"${VALIDATION_REASON:-}" = "diagnosis_harness"' in freeze
+	workflow = (REPO_ROOT / ".github" / "workflows" / "workflow-failure-heal-intake.yml").read_text(encoding="utf-8")
+	assert "HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED: ${{ vars.HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED || 'true' }}" in workflow
 
 
 # --- Linked runs (issue #8248) ----------------------------------------------
@@ -16456,6 +16520,16 @@ def test_red_main_group_key_only_for_default_branch_push_ci() -> None:
 		assert heal.red_main_group_reason(*args, **facts) == reason, (args, facts)
 	assert heal.red_main_group_reason("CI", "tests", "main", **RED_MAIN_CI) == "ok"
 	assert "no API call" in (heal.red_main_group_key.__doc__ or "")
+	# #12803: a scheduled CI run on the default branch shares the push job key.
+	scheduled = {**RED_MAIN_CI, "event": "schedule"}
+	assert heal.red_main_group_reason("CI", "tests", "main", **scheduled) == "ok"
+	assert heal.red_main_group_key("CI", "tests", "main", **scheduled) == key
+	# The scheduled nightly self-test never gets the job key; off the default branch nothing does.
+	nightly = {**scheduled, "workflow_path": ".github/workflows/nightly-validation-selftest.yml"}
+	assert heal.red_main_group_reason("Nightly Validation Self-Test", "selftest", "main", **nightly) == "not_ci_workflow"
+	assert heal.red_main_group_key("Nightly Validation Self-Test", "selftest", "main", **nightly) == ""
+	assert heal.red_main_group_reason("CI", "tests", "feature/x", **scheduled) == "not_default_branch_push"
+	assert heal.red_main_group_key("CI", "tests", "feature/x", **scheduled) == ""
 
 
 def test_budget_decision_red_main_group_hit_miss_branch_and_switch_off(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -16634,12 +16708,15 @@ def _red_main_test_issue(number: int, *, fp: str, group: str, test_group: str, s
 	return issue
 
 
-def _red_main_key_cli(capsys: pytest.CaptureFixture[str], tmp_path: Path, job: str, log_text: str | None, *, test_grouping: str = "true") -> dict:
-	argv = ["red-main-group-key", "--workflow-name", "CI", "--failing-job", job, "--branch", "main",
-		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml",
+def _red_main_key_cli(
+	capsys: pytest.CaptureFixture[str], tmp_path: Path, job: str, log_text: str | None, *, test_grouping: str = "true",
+	workflow_name: str = "CI", event: str = "push", workflow_path: str = ".github/workflows/ci.yml", branch: str = "main",
+) -> dict:
+	argv = ["red-main-group-key", "--workflow-name", workflow_name, "--failing-job", job, "--branch", branch,
+		"--default-branch", "main", "--event", event, "--workflow-path", workflow_path,
 		"--test-grouping", test_grouping]
 	if log_text is not None:
-		tests_json = tmp_path / f"tests-{abs(hash(job + log_text))}.json"
+		tests_json = tmp_path / f"tests-{abs(hash(workflow_path + event + branch + job + log_text))}.json"
 		tests_json.write_text(json.dumps(heal.extract_failing_tests(log_text)), encoding="utf-8")
 		argv += ["--failing-tests-json", str(tests_json)]
 	assert heal.main(argv) == 0
@@ -16653,7 +16730,7 @@ def test_red_main_test_group_key_replays_10335_and_10340_into_one_heal(tmp_path:
 	assert delta["test_reason"] == shard["test_reason"] == "ok"
 	assert delta["key"] != shard["key"]
 	assert re.fullmatch(r"[0-9a-f]{64}", delta["test_key"]) and delta["test_key"] == shard["test_key"]
-	assert delta["test_key"] == hashlib.sha256(f"red-main-test|ci|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
+	assert delta["test_key"] == hashlib.sha256(f"red-main-test|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
 	assert delta["test_key"] == heal.red_main_test_group_key("CI [cycle:3]", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
 	# #10335 is open with run 1's keys; run 2 (another job, another fingerprint) records there.
 	first = _red_main_test_issue(10335, fp="1" * 64, group=delta["key"], test_group=delta["test_key"])
@@ -16671,6 +16748,91 @@ def test_red_main_test_group_key_replays_10335_and_10340_into_one_heal(tmp_path:
 	# Not a red-main run: no test key.
 	assert heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "feature/x", **RED_MAIN_CI) == ""
 	assert heal.red_main_test_group_key("CI", "not a node", "main", **RED_MAIN_CI) == ""
+
+
+RED_MAIN_NIGHTLY_CLI = {
+	"workflow_name": "Nightly Validation Self-Test",
+	"event": "schedule",
+	"workflow_path": ".github/workflows/nightly-validation-selftest.yml",
+}
+
+
+def test_red_main_test_group_key_matches_nightly_to_open_ci_heal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	# #12803 (#11425 duplicated #11292): a nightly self-test failure of the
+	# test an open CI heal carries records there instead of filing a heal.
+	ci = _red_main_key_cli(capsys, tmp_path, "tests-main-delta", _red_main_test_log())
+	assert ci["reason"] == ci["test_reason"] == "ok" and ci["key"] and ci["test_key"]
+	nightly = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log(), **RED_MAIN_NIGHTLY_CLI)
+	assert nightly == {"key": "", "reason": "not_ci_workflow", "test_key": ci["test_key"], "test_reason": "ok"}
+	open_ci_heal = _red_main_test_issue(11292, fp="1" * 64, group=ci["key"], test_group=ci["test_key"])
+	decision = heal.budget_decision([open_ci_heal], fp="2" * 64, now=P5_NOW, red_main_group=None, red_main_test_group=nightly["test_key"])
+	assert decision["action"] == "duplicate" and decision["match"] == "red_main_group"
+	assert decision["existing_issue"] == 11292 and decision["red_main_group_via"] == "test"
+	# A different failing test keeps its own heal.
+	other = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log("tests/test_alpha.py::test_first"), **RED_MAIN_NIGHTLY_CLI)
+	assert other["test_key"] and other["test_key"] != ci["test_key"]
+	assert heal.budget_decision([open_ci_heal], fp="2" * 64, now=P5_NOW, red_main_test_group=other["test_key"])["action"] == "open"
+
+
+def test_red_main_group_key_scheduled_ci_gets_both_keys(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	push = _red_main_key_cli(capsys, tmp_path, "tests-system-python (3)", _red_main_test_log())
+	scheduled = _red_main_key_cli(capsys, tmp_path, "tests-system-python (3)", _red_main_test_log(), event="schedule")
+	assert scheduled["reason"] == scheduled["test_reason"] == "ok"
+	assert re.fullmatch(r"[0-9a-f]{64}", scheduled["key"]) and re.fullmatch(r"[0-9a-f]{64}", scheduled["test_key"])
+	assert scheduled["key"] == push["key"] and scheduled["test_key"] == push["test_key"]
+
+
+def test_red_main_test_group_nightly_selftest_gets_test_key_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	nightly = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log(), **RED_MAIN_NIGHTLY_CLI)
+	assert nightly["key"] == "" and nightly["reason"] == "not_ci_workflow"
+	assert nightly["test_reason"] == "ok" and re.fullmatch(r"[0-9a-f]{64}", nightly["test_key"])
+	nightly_facts = {"default_branch": "main", "event": "schedule", "workflow_path": RED_MAIN_NIGHTLY_CLI["workflow_path"]}
+	assert heal.red_main_test_group_reason("Nightly Validation Self-Test", RED_MAIN_TEST_NODE, "main", **nightly_facts) == "ok"
+	assert heal.red_main_test_group_key("Nightly Validation Self-Test", RED_MAIN_TEST_NODE, "main", **nightly_facts) == nightly["test_key"]
+	assert heal.red_main_test_group_reason("", RED_MAIN_TEST_NODE, "main", **nightly_facts) == "no_job"
+	# A manually dispatched nightly run gets neither key.
+	dispatched = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log(), **{**RED_MAIN_NIGHTLY_CLI, "event": "workflow_dispatch"})
+	assert dispatched == {"key": "", "reason": "not_default_branch_push", "test_key": "", "test_reason": "not_default_branch_push"}
+	# The body carries only the test header line, and the validator accepts it.
+	body = _p5_body(cause=P5_CAUSE, red_main_test_group=nightly["test_key"])
+	assert f"<!-- {heal.MARKER_PREFIX}red-main-test-group={nightly['test_key']} -->" in body
+	assert f"{heal.MARKER_PREFIX}red-main-group=" not in body
+	assert heal.validate_heal_issue_body_routing(body, target_branch="main", integration_branch=None) == ""
+	assert heal.parse_red_main_test_group_marker(body) == nightly["test_key"]
+	assert heal.parse_red_main_group_marker(body) == ""
+
+
+def test_red_main_test_group_ineligible_runs_get_no_test_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	for extra in ({"branch": "feature/x"}, {**RED_MAIN_NIGHTLY_CLI, "branch": "feature/x"}, {"event": "pull_request"}):
+		out = _red_main_key_cli(capsys, tmp_path, "tests", _red_main_test_log(), **extra)
+		assert out == {"key": "", "reason": "not_default_branch_push", "test_key": "", "test_reason": "not_default_branch_push"}, extra
+	other_workflow = _red_main_key_cli(capsys, tmp_path, "implement", _red_main_test_log(), workflow_name="AI Implement", event="push", workflow_path=".github/workflows/implement.yml")
+	assert other_workflow == {"key": "", "reason": "not_ci_workflow", "test_key": "", "test_reason": "not_ci_workflow"}
+	scheduled_other = _red_main_key_cli(capsys, tmp_path, "implement", _red_main_test_log(), workflow_name="AI Implement", event="schedule", workflow_path=".github/workflows/implement.yml")
+	assert scheduled_other["test_key"] == "" and scheduled_other["test_reason"] == "not_ci_workflow"
+	# No valid node id in the logs: no test key, today's fingerprint/cause rules decide.
+	no_node_log = "2026-11-30T10:00:00.0000000Z FAILED src/x.py::test_y - boom\n"
+	no_test = _red_main_key_cli(capsys, tmp_path, "selftest", no_node_log, **RED_MAIN_NIGHTLY_CLI)
+	assert no_test == {"key": "", "reason": "not_ci_workflow", "test_key": "", "test_reason": "no_test"}
+	fp = "1" * 64
+	issues = [_red_main_issue(9801, fp=fp, group="e" * 64)]
+	baseline = heal.budget_decision(issues, fp=fp, now=P5_NOW)
+	assert heal.budget_decision(issues, fp=fp, now=P5_NOW, red_main_test_group=no_test["test_key"] or None) == baseline
+	assert baseline["action"] == "duplicate" and baseline["match"] == "fingerprint"
+
+
+def test_red_main_test_group_legacy_key_heal_does_not_match_new_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	# #12803 transition (documented): a heal opened before #12803 carries the
+	# old `red-main-test|<workflow>|<node>|<branch>` key, so a nightly failure
+	# of that test opens one more heal; later reports match the new heal.
+	legacy_key = hashlib.sha256(f"red-main-test|ci|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
+	nightly = _red_main_key_cli(capsys, tmp_path, "selftest", _red_main_test_log(), **RED_MAIN_NIGHTLY_CLI)
+	assert nightly["test_key"] and nightly["test_key"] != legacy_key
+	legacy_heal = _red_main_test_issue(11292, fp="1" * 64, group="e" * 64, test_group=legacy_key)
+	assert heal.budget_decision([legacy_heal], fp="2" * 64, now=P5_NOW, red_main_test_group=nightly["test_key"])["action"] == "open"
+	new_heal = _red_main_test_issue(11425, fp="3" * 64, group="f" * 64, test_group=nightly["test_key"])
+	decision = heal.budget_decision([legacy_heal, new_heal], fp="2" * 64, now=P5_NOW, red_main_test_group=nightly["test_key"])
+	assert decision["action"] == "duplicate" and decision["existing_issue"] == 11425 and decision["red_main_group_via"] == "test"
 
 
 def test_red_main_group_key_strips_matrix_suffix_only_with_test_grouping() -> None:

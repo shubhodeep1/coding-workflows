@@ -437,8 +437,23 @@ def _write_json(path: Path, payload: Any, *, sort_keys: bool = False) -> None:
 	)
 
 
-def run_extraction(repository_root: Path, source_output: Path, learning_output: Path) -> None:
-	"""Run all extraction stages, raising a stage-specific failure on error."""
+def run_extraction(
+	repository_root: Path,
+	source_output: Path,
+	learning_output: Path,
+	*,
+	prompt_root: Path | None = None,
+) -> None:
+	"""Run all extraction stages, raising a stage-specific failure on error.
+
+	``repository_root`` is the repository whose memory branch is read.
+	``prompt_root`` (default: ``repository_root``) is the checkout that holds
+	``scripts/render_prompt.sh`` and ``prompts/mode-extract-learnings.txt``.
+	They differ when the trusted workflow-source copy of this script runs for
+	a consumer (issue #12826): a consumer checkout has no prompt files, and
+	rendering from the trusted checkout keeps caller-controlled prompt files
+	out of the run.
+	"""
 	try:
 		_write_json(source_output, {"source_refs": [], "items": []}, sort_keys=True)
 		_write_json(learning_output, [])
@@ -452,7 +467,7 @@ def run_extraction(repository_root: Path, source_output: Path, learning_output: 
 		return
 
 	try:
-		prompt = render_extraction_prompt(repository_root, source_items)
+		prompt = render_extraction_prompt(prompt_root or repository_root, source_items)
 	except PromptRenderFailure:
 		raise
 	except Exception as exc:
@@ -475,10 +490,30 @@ def main() -> int:
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--source-output", required=True, type=Path)
 	parser.add_argument("--learning-output", required=True, type=Path)
+	# Optional caller repository (issue #12826): memory is read from this
+	# checkout's origin. Omitted, it is this script's own repository (today's
+	# behaviour). The prompt always renders from this script's repository.
+	parser.add_argument("--repo-root", type=Path, default=None)
 	args = parser.parse_args()
 
 	try:
-		run_extraction(resolve_repo_root(), args.source_output, args.learning_output)
+		script_repository_root = resolve_repo_root()
+		memory_repository_root = script_repository_root
+		if args.repo_root is not None:
+			try:
+				caller_repository_root = args.repo_root.resolve()
+			except (OSError, RuntimeError):
+				caller_repository_root = None
+			if caller_repository_root is None or not caller_repository_root.is_dir():
+				print("memory_maintenance_extract_learnings: repo_root_invalid", file=sys.stderr)
+				return DISCOVERY_FAILURE_EXIT
+			memory_repository_root = caller_repository_root
+		run_extraction(
+			memory_repository_root,
+			args.source_output,
+			args.learning_output,
+			prompt_root=script_repository_root,
+		)
 	except DiscoveryFailure:
 		print("memory_maintenance_extract_learnings: source_discovery_failed", file=sys.stderr)
 		return DISCOVERY_FAILURE_EXIT

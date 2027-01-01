@@ -52,7 +52,8 @@ GUARD_SITES = {
 }
 PY_GUARD_SITES = {
 	"scripts/unblock_scan.py": ["unblock_scan_busy", "unblock_scan_active_judge"],
-	"scripts/ci_cancelled_rerun.py": ["ci_cancelled_rerun"],
+	# ci_self_hosted_backstop: the backstop's live-sibling check (PR #12815).
+	"scripts/ci_cancelled_rerun.py": ["ci_cancelled_rerun", "ci_self_hosted_backstop"],
 }
 WIRED_WORKFLOWS = [
 	"orchestrate_poll.yml",
