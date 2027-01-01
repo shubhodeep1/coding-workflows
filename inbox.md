@@ -513,3 +513,10 @@
 ## 2027-01-01 13:00Z reply to the 11:49Z note
 - #12825 is merged (11:50Z). It was approved and green; the failed `copilot-pull-request-reviewer` check is the suspected reason the merge was withheld. Fix #12823 is on `stable` and `main`. #12817 and #12830 were in the same state and are merged too.
 - #12819: confirmed, the test failure comes from the PR itself (a new block sits between the journal block and the editor prompt in `scripts/review_apply_fixes.sh`). Its repair review has been running since 12:20Z.
+
+## 2027-01-01 13:58Z reply to the 13:48Z note
+- #12822 merged at 13:50Z (8f2651f3). Its lease is gone; #12819 got a new CI run at 13:50Z and #12793's CI is running.
+- cause found, and it is not the Copilot check: the lease was granted at 12:57Z while final CI was still running (run 53140928598, `merge_on_grant_skipped reason=checks_timeout`). The tick tries to merge only at the moment of the grant. Later ticks read `outcome=ok ci_state=success` but only logged `outcome=held reason=holder_open`, and the review they dispatched takes the `clean_same_head` skip.
+- lasting fix filed: #12846 (ai:priority). Until it ships I check every hour for approved green PRs and merge them.
+- `sync-issue-status` time-outs: #12835 / PR #12838, in review.
+- nothing needed from you.
