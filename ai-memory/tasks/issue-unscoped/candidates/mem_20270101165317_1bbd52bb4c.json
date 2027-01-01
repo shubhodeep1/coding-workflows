@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/cs_investigate.yml:308-324 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The \"Investigate the ticket\" step does not pass `CS_OVERSIZED_FILE_MAX_BYTES` or `CS_OVERSIZED_TOTAL_MAX_BYTES` to scripts/cs_investigate.sh:245-250, so production always uses the 16 MiB and 64 MiB defaults.\n  WHY: The caps are documented as settings, but they cannot be changed from the workflow. Reviewers rated this NIT, and all agreed it is not a defect for this hotfix. The defaults are safe and bounded.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The new cap env vars are documented as operator-tunable (agents.d/12814-cs-investigate-oversized-files.md; scripts/cs_investigate.sh:32-35), so the reusable workflow should pass them to the script.\n  expected_change_site: .github/workflows/cs_investigate.yml env block of the \"Investigate the ticket\" step (lines 308-319)\n  confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: The env block at .github/workflows/cs_investigate.yml:308-319 has no CS_OVERSIZED_FILE_MAX_BYTES or CS_OVERSIZED_TOTAL_MAX_BYTES entry, and the PR diff has no hunk touching that file. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/cs_investigate.yml:308-319 and scripts/cs_investigate.sh (section 2b defaults) | severity=low (source: NIT) | confidence=4\n  PROBLEM: The step's `env:` has `CS_PHOTO_MAX_BYTES` but no entry for `CS_OVERSIZED_FILE_MAX_BYTES` or `CS_OVERSIZED_TOTAL_MAX_BYTES`, so consumers cannot change the caps.\n  WHY: It does not fail at runtime. The 16 MiB and 64 MiB defaults are safe and bounded. The PR adds no setting, so exposing the caps belongs on main.\n- HARDENING: scripts/templates/cs_verdict.v1.schema.json, the `amount_fun` pattern \"^[0-9]+(\\\\.[0-9]+)?$\" (checked by `re.search` in `_schema_errors` in scripts/cs_verdict.py) | HARDENING_RISK_SCORE=1\n  PROBLEM: In Python, `$` matches before a final newline, so `amount_fun` \"12.5\\n\" passes the validators.\n  WHY: This is a money field. Suggested fix: add `(?!\\\\n)$` or `\\\\z` to the pattern and add an INVALID_CASES row for \"12.5\\n\". About 2 lines.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/cs_investigate.sh:245-250; .github/workflows/cs_investigate.yml:~315 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The workflow forwards `CS_PHOTO_MAX_BYTES` but not `CS_OVERSIZED_FILE_MAX_BYTES` or `CS_OVERSIZED_TOTAL_MAX_BYTES`.\n  WHY: Production uses the script defaults of 16 MiB per file and 64 MiB in total. This is a follow-up, not a gap in this PR.\n- HARDENING: scripts/templates/cs_verdict.v1.schema.json, the `amount_fun` pattern, checked by `re.search` in scripts/cs_verdict.py | HARDENING_RISK_SCORE=1\n  PROBLEM: `$` also matches before a trailing newline, so \"12.5\\n\" passes the stdlib validator.\n  WHY: This is a money field. Suggested fix: use `re.fullmatch`-style anchoring or a negative lookahead. About 1-2 lines.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/cs_investigate.yml:308-324; scripts/cs_investigate.sh:245-250 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The investigation step does not pass `CS_OVERSIZED_FILE_MAX_BYTES` or `CS_OVERSIZED_TOTAL_MAX_BYTES` to the script.\n  WHY: Production uses the 16 MiB and 64 MiB defaults. Setting repository variables with these names has no effect.\n- HARDENING: scripts/templates/cs_verdict.v1.schema.json:152; scripts/cs_verdict.py:326 | HARDENING_RISK_SCORE=1\n  PROBLEM: `re.search` with the `$`-anchored pattern accepts an `amount_fun` string with a final newline, such as \"12.5\\n\".\n  WHY: Suggested fix: require an absolute end-of-string match in the pattern. About 1 line.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: The new cap env vars are documented as operator-tunable (agents.d/12814-cs-investigate-oversized-files.md; scripts/cs_investigate.sh:32-35), but the production reusable workflow never passes them.\n  Expected change site: .github/workflows/cs_investigate.yml env block of the \"Investigate the ticket\" step (lines 308-319)\n  Evidence of absence: The env block at .github/workflows/cs_investigate.yml:308-319 has no CS_OVERSIZED_FILE_MAX_BYTES or CS_OVERSIZED_TOTAL_MAX_BYTES entry, and the PR diff has no hunk touching that file.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING: scripts/templates/cs_verdict.v1.schema.json:152, the `amount_fun` pattern in the balance_adjust oneOf branch, enforced via `re.search` at scripts/cs_verdict.py:326 | HARDENING_RISK_SCORE=2\n  PROBLEM: `$` also matches before a trailing newline, so \"12.5\\n\" passes both the stdlib validator and python-jsonschema.\n  WHY: A money amount with a trailing newline reaches the consumer. The reviewer notes that the two validators do not disagree here. Suggested fix: add `(?!\\\\n)$` to the pattern, or use `re.fullmatch` in scripts/cs_verdict.py:326. About 2 lines.\n- HARDENING: scripts/cs_investigate.sh:262-266, the `cs_py oversized-note ... 2>/dev/null` success branch | HARDENING_RISK_SCORE=2\n  PROBLEM: Any `oversized-note` failure is classified as `reason=manifest_invalid`, which misattributes non-manifest failures in the CS_OVERSIZED_EXPORT line.\n  WHY: Fail-open is already correct. Suggested fix: accept the collapse, or log a distinct reason. Low value. About 3 lines.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dc245c1062cf430d43f92a4106650f6fc974d7f8a7778300d3d9aa2f404de3cd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12854,
+    "run_id": "53165237201",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53165237201",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101165317_1bbd52bb4c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12854,
+    "run_id": "53165237201"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T16:53:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
