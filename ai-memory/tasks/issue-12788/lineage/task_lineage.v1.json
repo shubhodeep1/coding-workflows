@@ -7,7 +7,7 @@
   "prs": [
     {
       "pr_number": 12790,
-      "state": "in_progress",
+      "state": "merged",
       "url": "https://github.com/shubhodeep1/coding-workflows/pull/12790"
     }
   ],
@@ -18,9 +18,16 @@
       "status": "in_progress",
       "timestamp": "2027-01-01T05:25:25Z",
       "workflow": "implement"
+    },
+    {
+      "run_attempt": 1,
+      "run_id": "53119112715",
+      "status": "merged",
+      "timestamp": "2027-01-01T09:27:19Z",
+      "workflow": "Internal: Issue-PR Status Sync"
     }
   ],
   "schema_version": "task_lineage.v1",
-  "state": "in_progress",
-  "updated_at": "2027-01-01T05:25:25Z"
+  "state": "merged",
+  "updated_at": "2027-01-01T09:27:19Z"
 }
