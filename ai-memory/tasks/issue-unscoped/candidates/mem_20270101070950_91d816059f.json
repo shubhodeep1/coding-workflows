@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/lint_plan_activation_gates.py:~172-186 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"GFM: a delimiter row whose cell count differs from the header is not a table\" is inaccurate, because the code checks the delimiter row's cell count against the fixed len(EXPECTED_HEADER) (7), not against the header row's own width.\n  WHY: Nothing fails at runtime (the lint exits 1 in every mismatch case), but the error message can mislead when the header itself has the wrong width; the source rated it NIT, mapped here to low; it was already accepted as residual in a prior round.\n- scripts/lint_plan_activation_gates.py:~315-351 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: After the switch to errors=\"surrogateescape\" in collect_changed_plans, a plan filename that is not valid UTF-8 decodes to a str with lone surrogates; it still matches PLAN_PATH_RE, and when a finding is emitted, print in _emit cannot encode `_escape_property(path.as_posix())` to UTF-8 stdout, so it raises an uncaught UnicodeEncodeError.\n  WHY: The script crashes with a traceback instead of emitting the `::error file=...::` annotation and the `PLAN_ACTIVATION_GATES_LINT outcome=errors` summary line; it still exits non-zero (fails closed), but the structured error output the issue requires is lost; the source rated it NIT, mapped here to low; only glm raised it, and opus_5_5 and sonnet_5_5 treat it as an accepted residual.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/lint_plan_activation_gates.py:_lint_gates_section, delimiter_ok block (lines ~172-186) | severity=NIT | confidence=4\n  PROBLEM: The comment \"GFM: a delimiter row whose cell count differs from the header is not a table\" is inaccurate; the code compares the delimiter row's cell count against the fixed len(EXPECTED_HEADER) (7), not against the header row's own width. Accepted as residual in a prior round; no new evidence.\n  WHY: It does not fail at runtime; only the error message can mislead when the header itself has the wrong width.\n- scripts/lint_plan_activation_gates.py:collect_changed_plans (errors=\"surrogateescape\", lines ~315-330) and _emit print (lines ~323-351) | severity=NIT | confidence=3\n  PROBLEM: A plan filename with bytes that are not valid UTF-8 decodes to a str with lone surrogates and still matches PLAN_PATH_RE; when a finding is emitted, `_escape_property(path.as_posix())` produces a string that `print` cannot encode to UTF-8 stdout, raising an uncaught UnicodeEncodeError.\n  WHY: On a branch adding `docs/plans/<invalid-utf-8-byte>.md` with an ill-formed section, the script crashes with a traceback instead of emitting the `::error file=...::` annotation and the `PLAN_ACTIVATION_GATES_LINT outcome=errors` summary line. It still exits non-zero (fails closed), but the structured output is lost. The last run's diff newly enabled this crash path; prior rounds flagged the symptom and it is still unfixed.\n- scripts/lint_plan_activation_gates.py:collect_changed_plans, subprocess.run of git diff (lines ~312-327) | severity=NIT | confidence=1\n  PROBLEM: NONE. The subprocess is a fixed argument list with no shell, base_ref is a single argument and option-like refs are rejected, and -z and encoding add no new capability. Annotation messages stay escaped against workflow-command injection (test_annotation_message_escapes_newlines).\n  WHY: N/A\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d0932805af42f59155ae1d173cc137de305a15db2a027b1e8ca002ba98b42b98",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12784,
+    "run_id": "53103435869",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53103435869",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101070950_91d816059f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12784,
+    "run_id": "53103435869"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T07:09:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
