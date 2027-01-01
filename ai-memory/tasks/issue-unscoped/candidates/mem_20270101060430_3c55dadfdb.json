@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1369-1387 | severity=low | confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: `destroy_held_failures` is reset only in `_retire_idle` and by the stale-name cleanup in `reconcile`, so a droplet refused twice that stops being a retire candidate keeps its count of 2.\n  WHY: A later, unrelated refusal can then reach 3 without three consecutive refusals, which gives one early alert. The reviewer could not show the path is reachable, and rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1369-1387 | severity=NIT | confidence=1\n  PROBLEM: `destroy_held_failures` is reset only in `_retire_idle` and by the stale-name cleanup in `reconcile`, so a droplet refused twice that stops being a retire candidate keeps its count of 2.\n  WHY: A later, unrelated refusal can then reach 3 without three consecutive refusals, which gives one early alert. The reviewer could not show the path is reachable.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===",
+  "fingerprint": "d115ae9d671c78e108548d5bf384a3dbeacd18974932c13a2baf58a0a361b098",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12796,
+    "run_id": "53097113478",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53097113478",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101060430_3c55dadfdb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12796,
+    "run_id": "53097113478"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T06:04:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
