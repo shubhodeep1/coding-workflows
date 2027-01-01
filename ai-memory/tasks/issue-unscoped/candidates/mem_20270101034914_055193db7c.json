@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Prompt edits touch both the source template (prompts/_templates/mode-*.txt) and the rendered prompts/mode-*.txt, and both must change together.",
   "timestamps": {
     "created_at": "2027-01-01T03:49:14Z",
-    "promoted_at": null,
+    "promoted_at": "2027-01-01T03:49:58Z",
     "superseded_at": null
   }
 }
