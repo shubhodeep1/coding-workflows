@@ -29,12 +29,17 @@
 #                          the job's 60-minute timeout never cuts off the verdict
 #   CS_BRIDGE_URL          passed to cs_bridge_query.sh (its default when empty)
 #   CS_PHOTO_MAX_BYTES     per-photo cap (default 5242880)
+#   CS_OVERSIZED_FILE_MAX_BYTES   per-file cap for repository files over 2 MiB
+#                          exported as chunks (default 16777216, issue #12814)
+#   CS_OVERSIZED_TOTAL_MAX_BYTES  total cap for that export (default 67108864)
 #   CS_INVESTIGATE_MODEL   codex model (default openai/gpt-6-sol)
 #   TARGET_DIR             read-only checkout the agent reads (required)
 #   CLAUDE_ENGINE_SUPPORT_DIR  staged engine support root (ai_engine.sh)
 #   RUNTIME_DIR            scratch directory (default ${RUNNER_TEMP:-/tmp}/cs-investigate)
 #
-# Log lines: `CS_INVESTIGATE ticket= mode= attempt= round= outcome= reason=`.
+# Log lines: `CS_INVESTIGATE ticket= mode= attempt= round= outcome= reason=`,
+# and once per run `CS_OVERSIZED_EXPORT ticket= outcome=<ok|failed> exported=
+# omitted= reason=` (counts only; issue #12814).
 # Ticket, photo and bridge data are never logged (PII).
 
 set -uo pipefail
@@ -231,6 +236,74 @@ run_deadline="${CS_RUN_DEADLINE_SECS:-2700}"
 run_deadline=$((10#${run_deadline}))
 round_timeout="${engine_timeout}"
 
+# --- 2b. repository files over 2 MiB (issue #12814) ---------------------------------
+# The read-only snapshot skips every file over MAX_READONLY_FILE (2 MiB). Export
+# them as chunks, as scripts/security_audit.sh does (scope mode `all`, same
+# caps), into a folder the agent reads through the include path. The helper's
+# credential and hidden-path filters still apply. A failure fails open: the run
+# goes on without chunks and the prompt says those files are not available.
+oversized_file_max="${CS_OVERSIZED_FILE_MAX_BYTES:-16777216}"
+[[ "${oversized_file_max}" =~ ^[0-9]{1,10}$ ]] && [ "$((10#${oversized_file_max}))" -gt 0 ] || oversized_file_max=16777216
+oversized_file_max=$((10#${oversized_file_max}))
+oversized_total_max="${CS_OVERSIZED_TOTAL_MAX_BYTES:-67108864}"
+[[ "${oversized_total_max}" =~ ^[0-9]{1,10}$ ]] && [ "$((10#${oversized_total_max}))" -gt 0 ] || oversized_total_max=67108864
+oversized_total_max=$((10#${oversized_total_max}))
+oversized_dir="${runtime}/oversized"
+oversized_scope="${runtime}/oversized-scope"
+oversized_note="${runtime}/oversized-note.md"
+oversized_error="${runtime}/oversized-error.txt"
+oversized_exported=0
+oversized_omitted=0
+oversized_outcome="ok"
+oversized_reason="none"
+# The isolated launch hides CLAUDE.md when hide_claude_md is on; the chunks
+# honour the same filter (read as ai_engine.sh reads it, default false).
+oversized_hide=""
+if [ "$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${CS_SCRIPT_DIR}/claude_engine.py" config --key hide_claude_md 2>/dev/null || echo false)" = "true" ]; then
+	oversized_hide="CLAUDE.md"
+fi
+: > "${oversized_scope}"
+: > "${oversized_note}"
+oversized_rc=0
+timeout -k 10 300 env CODEX_ISOLATED_HIDE="${oversized_hide}" PYTHONDONTWRITEBYTECODE=1 \
+	python3 -I -B "${CS_SCRIPT_DIR}/codex_isolated_workspace.py" export-oversized \
+	"${TARGET_DIR}" "${oversized_scope}" "${oversized_dir}" "${oversized_file_max}" "${oversized_total_max}" all \
+	> /dev/null 2> "${oversized_error}" || oversized_rc=$?
+case "${oversized_rc}" in
+	0)
+		oversized_counts="$(cs_py oversized-note --manifest "${oversized_dir}/manifest.json" \
+			--export-dir "${oversized_dir}" --out "${oversized_note}" 2>/dev/null)" || oversized_counts=""
+		if [[ "${oversized_counts}" =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+			oversized_exported="${BASH_REMATCH[1]}"
+			oversized_omitted="${BASH_REMATCH[2]}"
+		else
+			oversized_outcome="failed"
+			oversized_reason="manifest_invalid"
+		fi
+		;;
+	124|137) oversized_outcome="failed"; oversized_reason="export_timeout" ;;
+	*) oversized_outcome="failed"; oversized_reason="export_failed" ;;
+esac
+if [ "${oversized_outcome}" != "ok" ]; then
+	rm -rf -- "${oversized_dir}"
+	oversized_exported=0
+	oversized_omitted=0
+	cs_py oversized-note --failed --out "${oversized_note}" > /dev/null 2>&1 || : > "${oversized_note}"
+fi
+# The helper's stderr names repository paths; it is never logged.
+rm -f -- "${oversized_error}" "${oversized_scope}"
+echo "CS_OVERSIZED_EXPORT ticket=${ticket_id} outcome=${oversized_outcome} exported=${oversized_exported} omitted=${oversized_omitted} reason=${oversized_reason}"
+cs_include_paths="${ticket_dir}"
+cs_codex_include_args=(--include "${ticket_dir}")
+if [ "${oversized_exported}" -gt 0 ]; then
+	cs_include_paths+=$'\n'"${oversized_dir}"
+	cs_codex_include_args+=(--include "${oversized_dir}")
+fi
+oversized_note_args=()
+if [ -s "${oversized_note}" ]; then
+	oversized_note_args=(--oversized-note "${oversized_note}")
+fi
+
 cs_run_engine()
 {
 	local prompt="$1" out="$2"
@@ -238,12 +311,12 @@ cs_run_engine()
 		# The agent never gets a GitHub token or the OIDC request variables.
 		unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 		export AI_ENGINE_READ_ONLY=true
-		export AI_ENGINE_INCLUDE_PATHS="${ticket_dir}"
+		export AI_ENGINE_INCLUDE_PATHS="${cs_include_paths}"
 		timeout -k 30 "${round_timeout}" \
 			bash -c 'source "$0" || exit 2; claude_run_selected "$@"' "${engine_root}/scripts/ai_engine.sh" \
 			CS_INVESTIGATE "${prompt}" "${out}" "${TARGET_DIR}" --codex-stdio -- \
 			bash "${engine_root}/scripts/codex_isolated_exec.sh" run --mode read-only \
-				--workdir "${TARGET_DIR}" --include "${ticket_dir}" -- \
+				--workdir "${TARGET_DIR}" "${cs_codex_include_args[@]}" -- \
 				--ask-for-approval never \
 				exec \
 				--skip-git-repo-check \
@@ -270,6 +343,7 @@ while :; do
 		--round "${round}" --max-rounds "${CS_MAX_ROUNDS}" \
 		--ticket-file "${runtime}/ticket.json" --results-dir "${runtime}/results" \
 		${photo_args[@]+"${photo_args[@]}"} ${note_args[@]+"${note_args[@]}"} \
+		${oversized_note_args[@]+"${oversized_note_args[@]}"} \
 		--out "${prompt_file}"; then
 		cs_invalid prompt_failed
 	fi

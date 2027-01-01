@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The runner scaler no longer sends a critical alert for one short GitHub outage.** When GitHub refused to delete an idle droplet's runner once, for example with a single HTTP 503, the scaler alerted at once although the next pass, seconds later, normally succeeds. It now alerts only after three refusals in a row for the same droplet. Each refusal is still logged as `outcome=destroy_held`, and the droplet is kept as before. There is nothing to configure.

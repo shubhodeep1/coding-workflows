@@ -122,6 +122,7 @@ Implicit-execution and trust-boundary lens:
   creates a declared-vs-effective capability gap across those surfaces.
 - Omit the issue when the diff does not touch those surfaces or when the
   touched surfaces are already properly gated and scoped.
+- In coding-workflows, a `.claude/commands/*.md` or `.claude/docs/*.md` live copy that lags its `workflow-templates/.claude/` template inside a PR is expected (it follows after the merge). It is not a finding and not an excluded path. Files listed in `.github/ai/claude_template_divergence.json`, `.claude/hooks/` and `.claude/settings.json` are not covered by this rule.
 
 Use these nine lenses exactly:
 1. SECURITY & INPUT VALIDATION

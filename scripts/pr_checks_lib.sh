@@ -90,7 +90,8 @@
 #                            run (or newer successful one when both are bound
 #                            CI runs, as in _bound_rerun_succeeded), or
 #                            completed cancelled and is the newest of its name
-#                            (self run, the #9212 gate drop and names starting
+#                            (self run, the #9212 gate drop, GitHub's
+#                            `copilot-pull-request-reviewer` and names starting
 #                            with the literal `review / ` left out), and the
 #                            first such name in sort order, cleaned to
 #                            [A-Za-z0-9._/()-] and cut to 100 characters. Same
@@ -313,18 +314,22 @@ _pr_required_check_names_and_source_for_base()
 	fi
 }
 
-# _pr_checks_blocking_detail <check_runs_json> <required_names_csv> <self_run> <gate_drop_id>
+# _pr_checks_blocking_detail <check_runs_json> <required_names_csv> <self_run> <gate_drop_id> [use_required_filter]
 # Issue #10137/#10368: fills PR_CHECKS_LAST_BLOCKING_NAMES and
 # PR_CHECKS_LAST_BLOCKING_RUN_IDS with the check-runs the blocking count in
 # _pr_checks_completed selects. The selection repeats that count's filters
 # (the "*" branch and the required-set branch, the shared supersede defs,
 # the self-run and the #9212 gate-drop exclusions); keep the two in step
 # (tests/test_pr_checks_lib_required_filter.py checks the line count equals
-# the blocking count). Reads only the listing passed in. Fails open: on any
+# the blocking count). The optional fifth argument is the count's
+# use_required_filter ("true" when omitted): "false" leaves out a completed
+# `copilot-pull-request-reviewer` run, as the count does for callers that
+# omit BASE_REF (#12790). Reads only the listing passed in. Fails open: on any
 # jq error both globals stay empty and it returns 0.
 _pr_checks_blocking_detail()
 {
 	local check_runs_json="${1:-}" names_csv="${2:-}" self_run="${3:-}" gate_drop_id="${4:-}"
+	local detail_use_filter="${5:-true}"
 	local detail_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" detail_prefix="" detail_selected="" detail_names="" detail_run_ids=""
 	local detail_job_ids=""
 	PR_CHECKS_LAST_BLOCKING_NAMES=""
@@ -333,8 +338,9 @@ _pr_checks_blocking_detail()
 	if [[ "${detail_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 		detail_prefix="${GITHUB_SERVER_URL:-https://github.com}/${detail_repo}/actions/runs/"
 	fi
-	detail_selected="$(printf '%s' "${check_runs_json}" | jq -c --arg names "${names_csv}" --arg self_run "${self_run}" --arg gate_drop_id "${gate_drop_id}" --arg prefix "${detail_prefix}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
+	detail_selected="$(printf '%s' "${check_runs_json}" | jq -c --arg names "${names_csv}" --arg use_filter "${detail_use_filter}" --arg self_run "${self_run}" --arg gate_drop_id "${gate_drop_id}" --arg prefix "${detail_prefix}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
 		def _is_self_check_run: ($self_run != "") and ((.details_url // "") | test("/actions/runs/" + $self_run + "(/|$)"));
+		def _is_failed_copilot_review: ($use_filter == "false") and (.status == "completed") and (((.name // "") | tostring) == "copilot-pull-request-reviewer");
 		def _is_pending: .status != "completed" or (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped" and (.conclusion != "cancelled" or (._superseded | not)) and (._bound_rerun_succeeded | not));
 		($names | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $required |
 		(
@@ -351,7 +357,7 @@ _pr_checks_blocking_detail()
 			[$runs | _mark_superseded | .[] | select(
 				(
 					if $names == "*" then
-						_is_pending
+						_is_pending and (_is_failed_copilot_review | not)
 					else
 						(.status != "completed")
 						or (
@@ -457,7 +463,8 @@ _pr_checks_blocking_detail()
 #   HEAD_SHA optional: when omitted, fetched from the PR.
 #   BASE_REF optional: callers that pass it (even as "") opt into the
 #   required-checks filter. Legacy callers that omit BASE_REF entirely
-#   keep the pre-filter "all check-runs must pass" behaviour.
+#   keep the pre-filter "all check-runs must pass" behaviour, except that
+#   a failed `copilot-pull-request-reviewer` run does not count.
 _pr_checks_completed()
 {
 	PR_CHECKS_LAST_REASON="query_failed"
@@ -805,8 +812,15 @@ _pr_checks_completed()
 	local incomplete
 	if [ "${required_names_csv}" = "*" ]; then
 		# Legacy fail-closed-on-any-failure behaviour (with self-run exclusion).
-		incomplete="$(printf '%s' "${check_runs_json}" | jq -r --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
+		# A failed `copilot-pull-request-reviewer` run does not count for
+		# callers that omit BASE_REF (use_required_filter=false; not the
+		# resolver's fail-closed slash-ref `legacy` path): it reviews a diff and
+		# checks nothing, and since 2027-01-01 it fails on every PR, so the
+		# poller never merged approved wave PRs (#12790, #12779). A running
+		# one still counts, and an operator's explicit "*" counts every run.
+		incomplete="$(printf '%s' "${check_runs_json}" | jq -r --arg use_filter "${use_required_filter}" --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
 			def _is_self_check_run: ($self_run != "") and ((.details_url // "") | test("/actions/runs/" + $self_run + "(/|$)"));
+			def _is_failed_copilot_review: ($use_filter == "false") and (.status == "completed") and (((.name // "") | tostring) == "copilot-pull-request-reviewer");
 			def _is_pending: .status != "completed" or (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped" and (.conclusion != "cancelled" or (._superseded | not)) and (._bound_rerun_succeeded | not));
 			(
 				if (type == "array") then
@@ -819,7 +833,7 @@ _pr_checks_completed()
 			) as $runs |
 			if ($runs == null) then empty
 			else
-				[$runs | _mark_superseded | .[] | select(_is_pending and (_is_self_check_run | not)) | select(($gate_drop_id == "") or (((.id // "") | tostring) != $gate_drop_id))] | length
+				[$runs | _mark_superseded | .[] | select(_is_pending and (_is_self_check_run | not)) | select(_is_failed_copilot_review | not) | select(($gate_drop_id == "") or (((.id // "") | tostring) != $gate_drop_id))] | length
 			end
 		' 2>/dev/null | tail -n1)"
 	else
@@ -901,7 +915,7 @@ _pr_checks_completed()
 		# Issue #10137/#10368: name the blocking runs for the review-blocked
 		# judge's settled-check diagnostics. Same listing, no API call;
 		# fails open (the globals stay empty).
-		_pr_checks_blocking_detail "${check_runs_json}" "${required_names_csv}" "${self_run}" "${gate_sup_drop_id}" || true
+		_pr_checks_blocking_detail "${check_runs_json}" "${required_names_csv}" "${self_run}" "${gate_sup_drop_id}" "${use_required_filter}" || true
 		PR_CHECKS_LAST_REASON="blocking"
 		return 1
 	fi
@@ -928,6 +942,10 @@ _pr_checks_completed()
 	# name when both are bound CI runs (PR_CHECKS_CI_RUN_IDS), so a newer
 	# same-name success from another workflow cannot hide it. Only a completed
 	# newer run supersedes; a queued or running one keeps the failure counted.
+	# GitHub's own Copilot reviewer (`copilot-pull-request-reviewer`) is left
+	# out: it comments on a diff and checks nothing. Since 2027-01-01 it fails
+	# on every PR with `custom_instructions_too_large`, which withheld the
+	# merge of approved, green PRs (#12790, #12779) on every such base.
 	if [ "${PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-false}" = "true" ] && [ "${required_names_source}" = "default" ]; then
 		local optional_failed_line="" optional_failed_count="" optional_failed_name=""
 		optional_failed_line="$(printf '%s' "${check_runs_json}" | jq -r --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" '
@@ -946,6 +964,7 @@ _pr_checks_completed()
 					| select((_is_self_check_run) | not)
 					| select(($gate_drop_id == "") or (((.id // "") | tostring) != $gate_drop_id))
 					| select(((.name // "") | tostring | startswith("review / ")) | not)
+					| select(((.name // "") | tostring) != "copilot-pull-request-reviewer")
 				] as $scan
 				| [$scan[]
 					| . as $r
@@ -7316,7 +7335,7 @@ _claude_live_copy_premerge_hold_apply_mirror()
 	cm_release="an approving review on head \`${cm_head:0:12}\` from a maintainer, or a comment whose first line is \`/release-claude-live ${cm_head:0:12}\`"
 	while IFS= read -r cm_path; do
 		[ -n "${cm_path}" ] || continue
-		cm_lines+="- \`.claude/${cm_path}\` (mirrored from \`workflow-templates/.claude/${cm_path}\`)"$'\n'
+		cm_lines+="- \`.claude/${cm_path}\` (template: \`workflow-templates/.claude/${cm_path}\`)"$'\n'
 		cm_count=$((cm_count + 1))
 	done <<< "${CLAUDE_LIVE_COPY_HOLD_PATHS}"
 	if [[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED:-0}" =~ ^[1-9][0-9]*$ ]]; then
@@ -7325,7 +7344,7 @@ _claude_live_copy_premerge_hold_apply_mirror()
 	if [ "${cm_outcome}" = "applied" ]; then
 	cm_body="**\`.claude\` live copies written by the review loop: merge held for a person**
 
-The review loop mirrored these template edits to their \`.claude/\` live copies on head \`${cm_head:0:12}\` (a byte-for-byte copy of the reviewed template; no model wrote the live file). Live \`.claude/\` hooks and settings run in every session, so a person must approve or release this head before it merges. The merge lease is not granted and \`ai:needs-human\` is set until then:
+The review loop wrote these \`.claude/\` live copies on head \`${cm_head:0:12}\`: a copy of the reviewed template, or an editor edit to a live copy that differs from its template on purpose (listed in \`.github/ai/claude_template_divergence.json\`). Live \`.claude/\` hooks and settings run in every session, so a person must approve or release this head before it merges. The merge lease is not granted and \`ai:needs-human\` is set until then:
 
 ${cm_lines}
 To release this head: ${cm_release}. A new push needs a new release. Once released, the poller removes \`ai:needs-human\` and the merge path resumes on its own. Repo variable \`REVIEW_CLAUDE_TWIN_MIRROR_ENABLED=false\` stops the review loop from mirroring.

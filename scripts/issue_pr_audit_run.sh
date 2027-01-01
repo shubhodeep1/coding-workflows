@@ -54,6 +54,7 @@
 #   ISSUE_PR_AUDIT_ACT_ENABLED (true)      act-issues kill switch; false makes no API call
 #   ISSUE_PR_AUDIT_ACT_MAX_ISSUES (10)     issues filed per run at most (0-50)
 #   ISSUE_PR_AUDIT_ACT_MAX_OPEN (10)       open ai:audit-fix issues at which filing stops (0-100, 0 = no limit)
+#   ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS (7)  plans of older reports expire unfiled (0-365, 0 = off)
 #                                          (ISSUE_PR_AUDIT_ACT_ENABLED=false also stops holds and resumes)
 #   ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS (10)   items act-items changes per run at most (0-50; resumes count)
 #   ISSUE_PR_AUDIT_ACT_MAX_CYCLES (2)      ended holds after which an item gets no new hold (1-5)

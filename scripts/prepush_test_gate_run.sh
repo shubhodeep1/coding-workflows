@@ -404,6 +404,24 @@ for overlay in Makefile .ai/validate.yml; do
 		mkdir -p "${root}/source/$(dirname "${overlay}")" && install -m 0644 "${worktree_real}/${overlay}" "${root}/source/${overlay}" || { synthetic_result snapshot_failed; exit 0; }
 	fi
 done
+# Issue #12798: follow-class `.claude` live copies (commands/ and docs/ `.md`
+# files not in claude_template_divergence.json) follow their template after
+# the merge, so the parity test would fail on this PR tree for an expected lag.
+# Copy only that class over its live copy in this throwaway PR tree (never the
+# worktree), as push CI on main does; hook and settings drift still fails. The
+# trusted helper next to this script only; it copies nothing unless the rule is
+# active for GITHUB_REPOSITORY (CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED, the
+# pre-merge hold switch and repository). Any failure leaves the tree as it is.
+if [ -f "${support}/sync_claude_live_copies.py" ] && [ ! -L "${support}/sync_claude_live_copies.py" ]; then
+	if PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 -I -B "${support}/sync_claude_live_copies.py" --root "${source_real}" \
+		sync --dry-run --follow-class-only --before HEAD --after HEAD >/dev/null 2>&1; then
+		gate_log "outcome=note reason=claude_follow_prepared"
+	else
+		gate_log "outcome=warning reason=claude_follow_prepare_failed"
+	fi
+else
+	gate_log "outcome=note reason=claude_follow_helper_absent"
+fi
 # The PR tree gets a fresh, local, one-commit Git repository, as the old
 # filtered snapshot had (review_untrusted_workspace.py snapshot): tests that
 # run git at /source keep passing there instead of failing on both trees and

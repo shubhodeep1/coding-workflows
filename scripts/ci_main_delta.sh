@@ -1195,6 +1195,20 @@ ci_main_delta_run_tests()
 		ci_main_delta_log run_tests fail list_missing
 		return 1
 	fi
+	# Issue #12798: follow-class `.claude` live copies (commands/ and docs/
+	# `.md` files not in claude_template_divergence.json) follow their template
+	# after the merge, so a selected parity test would see their pending sync.
+	# Prepare only that class in this job's own checkout, with no history
+	# (CLAUDE_LIVE_PREPARE_SCOPE=follow); hook and settings drift still fails.
+	# A failed preparation leaves the checkout as it is (the test decides).
+	if grep -Fxq 'tests/test_claude_template_live_parity.py' "${list_file}" 2>/dev/null \
+		&& [ -f scripts/ci_prepare_template_live_copies.sh ] && [ ! -L scripts/ci_prepare_template_live_copies.sh ]; then
+		if CLAUDE_LIVE_PREPARE_SCOPE=follow PYTHONDONTWRITEBYTECODE=1 bash scripts/ci_prepare_template_live_copies.sh; then
+			echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=claude_follow_prepared"
+		else
+			echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=claude_follow_prepare_failed"
+		fi
+	fi
 	# Issue #12259: shard legs only. Without xdist, or without a basetemp,
 	# the leg runs exactly as before after one note.
 	if [ -n "${shard_label}" ]; then

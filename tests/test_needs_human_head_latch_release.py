@@ -945,6 +945,57 @@ def test_mirror_latch_is_released_on_the_same_head_after_a_person_releases_it(tm
 		]
 
 
+def _heal_outcome_quoting(comment: dict, created_at: str = "2026-11-20T11:20:00Z", title: str = "") -> dict:
+	"""The heal intake's diagnosis comment, which quotes the hold it looked at.
+
+	``title`` puts a first line before the marker, as the pr-self-inflicted report does.
+	"""
+	return {
+		"user": {"login": "pipeline"},
+		"author_association": "OWNER",
+		"created_at": created_at,
+		"body": (
+			(f"{title}\n" if title else "")
+			+ "<!-- workflow-failure-heal:outcome -->\n"
+			"Workflow failure heal classified this escalation as `consumer-config`; no fix issue was opened.\n\n"
+			f"PR #5 carries `ai:needs-human`.\n\n```\n{comment['body']}\n```\n"
+		),
+	}
+
+
+def test_a_heal_outcome_quoting_the_hold_does_not_shadow_the_released_latch(tmp_path: Path) -> None:
+	# PR #12779: the quote was taken for a newer latch, so the label (added
+	# before it) bound to nothing and the person's release never took effect.
+	hold = _claude_mirror_hold_comment()
+	quote = _heal_outcome_quoting(hold)
+	result = _run(tmp_path / "before", comments=[hold, quote], prelude=_mirror_prelude(tmp_path, 0, "mirror_released_command"))
+	assert result["deleted"] == ["5 ai:needs-human"], result["stdout"]
+	assert "outcome=released latch=claude_live_copy_premerge_cleared" in result["stdout"]
+	# A quote that lands while the release runs changes nothing either.
+	late = _run(
+		tmp_path / "during", comments=[hold], refreshed_comments=[hold, quote], post_delete_comments=[hold, quote],
+		prelude=_mirror_prelude(tmp_path, 0, "mirror_released_command"),
+	)
+	assert late["deleted"] == ["5 ai:needs-human"] and late["added"] == [], late["stdout"]
+	# The pr-self-inflicted report puts a bold title before the marker.
+	titled = _heal_outcome_quoting(hold, title="**Workflow failure heal: this failure is caused by this pull request's own changes**")
+	own = _run(tmp_path / "titled", comments=[hold, titled], prelude=_mirror_prelude(tmp_path, 0, "mirror_released_command"))
+	assert own["deleted"] == ["5 ai:needs-human"], own["stdout"]
+
+
+def test_a_heal_outcome_neither_makes_nor_lifts_a_hold(tmp_path: Path) -> None:
+	hold = _claude_mirror_hold_comment()
+	alone = _run(tmp_path / "alone", comments=[_heal_outcome_quoting(hold)], prelude=_mirror_prelude(tmp_path, 0, "mirror_released_command"))
+	assert alone["deleted"] == [] and "reason=no_head_bound_latch" in alone["stdout"]
+	unreleased = _run(tmp_path / "unreleased", comments=[hold, _heal_outcome_quoting(hold)], prelude=_mirror_prelude(tmp_path, 1, "review_mirror_commit"))
+	assert unreleased["deleted"] == [] and "reason=claude_live_copy_mirror_unreleased" in unreleased["stdout"]
+	# A real hold that only mentions the heal marker further down still holds.
+	later = dict(_non_retryable_comment(head=NEW_HEAD, created_at="2026-11-20T14:00:00Z"))
+	later["body"] += "\n<!-- workflow-failure-heal:outcome -->"
+	kept = _run(tmp_path / "kept", comments=[hold, later], prelude=_mirror_prelude(tmp_path, 0, "mirror_released_command"))
+	assert kept["deleted"] == []
+
+
 def test_mirror_latch_stays_until_a_person_releases_the_head(tmp_path: Path) -> None:
 	for index, (rc, reason) in enumerate(((1, "review_mirror_commit"), (2, "mirror_release_unavailable"), (0, "no_pr_caused_drift"))):
 		case = tmp_path / f"case{index}"

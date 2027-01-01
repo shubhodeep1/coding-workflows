@@ -126,6 +126,7 @@ jobs:
           AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
           AI_ENGINE_MEMORY_LEARNINGS: ${{ vars.AI_ENGINE_MEMORY_LEARNINGS || '' }}
           MEMORY_LEARNINGS_EXTRACT_ENABLED: ${{ vars.MEMORY_LEARNINGS_EXTRACT_ENABLED || 'true' }}
+          WORKFLOW_SRC_OUTCOME: ${{ steps.checkout_workflow_src.outcome }}
           WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
         run: |
           set -uo pipefail
@@ -138,9 +139,14 @@ jobs:
               ;;
           esac
           engine_helper="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_engine.sh"
+          # Issue #12826: extraction runs the trusted support copies of the
+          # learnings scripts, so only those (never caller-checkout files)
+          # decide whether the engine is resolved.
+          engine_support_scripts="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts"
           if [ "${extraction_enabled}" = "true" ] \
-            && [ -f scripts/memory_helpers.sh ] \
-            && [ -f scripts/memory_maintenance_extract_learnings.py ] \
+            && [ "${WORKFLOW_SRC_OUTCOME:-}" = "success" ] \
+            && [ -f "${engine_support_scripts}/memory_helpers.sh" ] && [ ! -L "${engine_support_scripts}/memory_helpers.sh" ] \
+            && [ -f "${engine_support_scripts}/memory_maintenance_extract_learnings.py" ] && [ ! -L "${engine_support_scripts}/memory_maintenance_extract_learnings.py" ] \
             && [ -f "${engine_helper}" ] && [ ! -L "${engine_helper}" ]; then
             support_head="$(git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null || true)"
             if [[ "${WORKFLOW_SRC_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${support_head}" != "${WORKFLOW_SRC_REF}" ]; then
@@ -249,6 +255,12 @@ jobs:
           CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
           # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
           WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
+          # Issue #12826: the learnings scripts run from the trusted support checkout.
+          WORKFLOW_SRC_OUTCOME: ${{ steps.checkout_workflow_src.outcome }}
+          WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
+          # Backfills schemas and retrieval_profiles.v1.json missing from the
+          # caller's memory tree (ai_memory_lib._sync_memory_reference_files).
+          SUPPORT_AI_MEMORY_DIR: ${{ github.workspace }}/.codex-workflow-src/ai-memory
         run: |
           set -euo pipefail
 
@@ -260,7 +272,7 @@ jobs:
               rm -rf "${work_dir}"
             fi
             # Claude is not needed after extraction; drop the pool's token
-            # files before compaction runs caller-checkout code.
+            # files before later steps run.
             rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"
           }
           trap cleanup EXIT
@@ -274,17 +286,39 @@ jobs:
               ;;
           esac
 
+          # Issue #12826: consumers do not carry the learnings scripts, so the
+          # step sources memory_helpers.sh and runs the extractor from the
+          # trusted workflow-source checkout (.codex-workflow-src), never the
+          # caller checkout. It makes the checks "Run memory compaction" makes
+          # but fails open (one ::warning::, exit 0) so compaction still runs.
+          # The working directory stays the caller checkout and the extractor
+          # gets --repo-root "${GITHUB_WORKSPACE}", so memory is read from and
+          # written to the caller's repository.
+          learnings_support_dir="${GITHUB_WORKSPACE}/.codex-workflow-src"
+          learnings_support_scripts="${learnings_support_dir}/scripts"
+          if [ "${WORKFLOW_SRC_OUTCOME:-}" != "success" ] || [ ! -d "${learnings_support_dir}" ] || [ -L "${learnings_support_dir}" ]; then
+            echo "::warning::Repository learnings extraction in ${GITHUB_REPOSITORY:-}: trusted workflow support checkout missing; extraction skipped (reason=support_checkout_missing)"
+            exit 0
+          fi
+          for learnings_support_file in memory_helpers.sh memory_maintenance_extract_learnings.py; do
+            if [ ! -f "${learnings_support_scripts}/${learnings_support_file}" ] || [ -L "${learnings_support_scripts}/${learnings_support_file}" ]; then
+              echo "::warning::Repository learnings extraction in ${GITHUB_REPOSITORY:-}: scripts/${learnings_support_file} is missing or not a regular file in the trusted workflow support checkout; extraction skipped (reason=script_unavailable)"
+              exit 0
+            fi
+          done
+          learnings_support_head="$(git -C "${learnings_support_dir}" rev-parse HEAD 2>/dev/null || true)"
+          if [[ "${WORKFLOW_SRC_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${learnings_support_head}" != "${WORKFLOW_SRC_REF}" ]; then
+            echo "::warning::Repository learnings extraction in ${GITHUB_REPOSITORY:-}: trusted workflow support checkout is not at ${WORKFLOW_SRC_REF}; extraction skipped (reason=support_commit_mismatch)"
+            exit 0
+          fi
+
           if [ "${AI_ENGINE_RESOLVED_MEMORY_LEARNINGS:-}" != "claude" ] && [ -z "${OPENROUTER_API_KEY:-}" ]; then
             echo "::warning::OPENROUTER_API_KEY unavailable; skipping repository learnings extraction"
             exit 0
           fi
 
-          if ! [ -f scripts/memory_helpers.sh ]; then
-            echo "::warning::memory_helpers.sh unavailable; skipping repository learnings extraction"
-            exit 0
-          fi
-
-          source scripts/memory_helpers.sh
+          # shellcheck source=/dev/null
+          source "${learnings_support_scripts}/memory_helpers.sh"
           if ! declare -F memory_bootstrap >/dev/null 2>&1 \
             || ! declare -F memory_record_candidate >/dev/null 2>&1 \
             || ! declare -F memory_promote >/dev/null 2>&1; then
@@ -297,7 +331,8 @@ jobs:
           work_dir="$(mktemp -d)"
 
           set +e
-          python3 scripts/memory_maintenance_extract_learnings.py \
+          python3 "${learnings_support_scripts}/memory_maintenance_extract_learnings.py" \
+            --repo-root "${GITHUB_WORKSPACE}" \
             --source-output "${work_dir}/merged_learnings_source.json" \
             --learning-output "${work_dir}/repo_learnings.json"
           extract_status=$?
@@ -385,13 +420,21 @@ jobs:
           echo "::notice::Repository learnings extraction complete; promoted_count=${promoted_count}"
 
       # A step-timeout kill of the extract step can skip its EXIT trap, so the
-      # pool's token files are dropped again before compaction runs
-      # caller-checkout code.
+      # pool's token files are dropped again before the later steps run.
       - name: Drop Claude pool tokens
         if: always()
         run: |
           rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"
 
+      # Issue #12777: consumers do not carry scripts/ai_memory.py, so the
+      # compaction runs the script from the trusted workflow-source checkout
+      # (.codex-workflow-src) with the checks "Prepare ai-memory history trim"
+      # makes, but failing closed. The working directory stays the caller
+      # checkout and no --repo-root is passed, so the memory clone still comes
+      # from the caller checkout's origin (set by "Configure git auth for
+      # memory helper clones"). A failure sends one Telegram ERROR through the
+      # trusted tg_helpers.sh; the alert never changes the step result, and a
+      # missing support checkout only logs ::error:: (no helper to send with).
       - name: Run memory compaction
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -400,6 +443,11 @@ jobs:
           BATCH_API_POLL_TIMEOUT_HOURS: ${{ vars.BATCH_API_POLL_TIMEOUT_HOURS || '24' }}
           AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED: ${{ vars.AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED || '' }}
           PYTHONDONTWRITEBYTECODE: "1"
+          WORKFLOW_SRC_OUTCOME: ${{ steps.checkout_workflow_src.outcome }}
+          WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
         run: |
           set -euo pipefail
 
@@ -414,9 +462,58 @@ jobs:
           # are therefore intentionally no-op unless Codex execution is added.
           echo "INFO: {\"event\":\"codex_contract_noop\",\"workflow\":\"memory_maintenance\",\"reason\":\"no_codex_execution_path\"}"
 
-          python3 scripts/ai_memory.py compact \
+          run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}"
+          support_dir="${GITHUB_WORKSPACE}/.codex-workflow-src"
+          compact_script="${support_dir}/scripts/ai_memory.py"
+          compaction_tg_helpers="${support_dir}/scripts/tg_helpers.sh"
+
+          # One alert through the trusted helper; a helper that is missing,
+          # fails to source or fails to send never changes the step result.
+          compaction_alert() {
+            local alert_reason
+            alert_reason="$(printf '%s' "${1:-unknown}" | tr -cd 'a-z_' | cut -c1-40)"
+            if [ -f "${compaction_tg_helpers}" ] && [ ! -L "${compaction_tg_helpers}" ]; then
+              (
+                set +e
+                # tg_helpers.sh loads gh_helpers.sh from SUPPORT_SCRIPTS_DIR,
+                # else cwd-relative scripts/; pin both to the trusted checkout
+                # so no caller-checkout code runs with this step's secrets.
+                export SUPPORT_SCRIPTS_DIR="${support_dir}/scripts"
+                cd "${support_dir}" \
+                  && source "${compaction_tg_helpers}" \
+                  && tg_send_msg "ai-memory compaction failed in ${GITHUB_REPOSITORY:-}: reason=${alert_reason:-unknown} month=${ARCHIVE_MONTH} (run ${run_url})" "ERROR"
+              ) || true
+            fi
+            return 0
+          }
+
+          if [ "${WORKFLOW_SRC_OUTCOME:-}" != "success" ] || [ ! -d "${support_dir}" ] || [ -L "${support_dir}" ]; then
+            echo "::error::ai-memory compaction in ${GITHUB_REPOSITORY:-}: trusted workflow support checkout missing; compaction not run (reason=support_checkout_missing, run ${run_url})"
+            exit 1
+          fi
+          if [ ! -f "${compact_script}" ] || [ -L "${compact_script}" ]; then
+            echo "::error::ai-memory compaction in ${GITHUB_REPOSITORY:-}: scripts/ai_memory.py is missing or not a regular file in the trusted workflow support checkout; compaction not run (reason=script_unavailable, run ${run_url})"
+            compaction_alert script_unavailable
+            exit 1
+          fi
+          support_head="$(git -C "${support_dir}" rev-parse HEAD 2>/dev/null || true)"
+          if [[ "${WORKFLOW_SRC_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${support_head}" != "${WORKFLOW_SRC_REF}" ]; then
+            echo "::error::ai-memory compaction in ${GITHUB_REPOSITORY:-}: trusted workflow support checkout is not at ${WORKFLOW_SRC_REF}; compaction not run (reason=support_commit_mismatch, run ${run_url})"
+            compaction_alert support_commit_mismatch
+            exit 1
+          fi
+
+          compact_status=0
+          # The Telegram values are only for the alert; compaction needs GH_TOKEN.
+          env -u TG_BOT_SECRET -u TG_CHAT_ID -u TG_ADMIN_CHAT_ID \
+            python3 "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_memory.py" compact \
             --month "${ARCHIVE_MONTH}" \
-            --prune true
+            --prune true || compact_status=$?
+          if [ "${compact_status}" -ne 0 ]; then
+            echo "::error::ai-memory compaction in ${GITHUB_REPOSITORY:-} failed with exit code ${compact_status} (reason=compact_failed, run ${run_url})"
+            compaction_alert compact_failed
+            exit "${compact_status}"
+          fi
 
       # ai-memory history trim (issue #11767). Off by default
       # (AI_MEMORY_HISTORY_TRIM_MODE=off logs one disabled line and makes no

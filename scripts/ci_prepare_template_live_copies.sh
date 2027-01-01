@@ -18,6 +18,18 @@ set -euo pipefail
 # the merge-base with main. Pull-request CI runs for every base
 # since #7283, so a fix PR routed to a failing PR's ai/issue-* head
 # is prepared too; only PRs into stable check the committed tree.
+# Issue #12798: push-to-main CI and the release gates ("Claude asset tests")
+# run with CLAUDE_LIVE_PREPARE_SCOPE=follow. Their checkouts are depth 1, so
+# this copies, with no history and no fetch, only the follow class (`.md`
+# files under commands/ and docs/ not in claude_template_divergence.json)
+# template over live in the job's own checkout while the post-merge sync PR
+# is pending. Hooks, settings.json and other drift still fail the parity test.
+# CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED=false copies nothing. Default `all`
+# keeps the history-based preparation below unchanged.
+if [ "${CLAUDE_LIVE_PREPARE_SCOPE:-all}" = "follow" ]; then
+  python3 scripts/sync_claude_live_copies.py sync --dry-run --follow-class-only --before HEAD --after HEAD
+  exit 0
+fi
 before="${PR_BASE_SHA:-${PUSH_BEFORE_SHA}}"
 if [ -z "${before//0/}" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
   fallback="$(git merge-base HEAD origin/main 2>/dev/null || true)"

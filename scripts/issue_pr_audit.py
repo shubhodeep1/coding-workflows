@@ -210,6 +210,9 @@ UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 #   ci-budget-watch              scripts/ci_budget_watch.py
 #   security-audit               scripts/security_audit.sh and the review
 #                                security pass advisories (same marker)
+#   issue-pr-audit-fix           scripts/issue_pr_audit_act.py (first line,
+#                                build_issue); fields copy AUDIT_FIX_MARKER_RE
+#                                (AUD-002, #12800)
 # Body text is untrusted, so creating_automation() honours these only for a
 # trusted author (is_trusted_author). normalize_item matches them against the
 # uncut body and keeps the first match in ``body_marker_automation``, because the
@@ -221,6 +224,7 @@ AUTOMATION_BODY_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
 	("check-triage", re.compile(r"^<!-- check-failure-triage:fp=[0-9a-f]{64} -->[ \t]*\r?$", re.MULTILINE)),
 	("ci-budget-watch", re.compile(r"^<!-- ai:ci-budget:v1 kind=[^\r\n<>]{1,500} -->[ \t]*\r?$", re.MULTILINE)),
 	("security-audit", re.compile(r"^<!-- ai:security-finding:[A-Za-z0-9][A-Za-z0-9._:-]{0,119} -->[ \t]*\r?$", re.MULTILINE)),
+	("issue-pr-audit-fix", re.compile(r"^<!-- ai:audit-fix:v1 fp=[0-9a-f]{12} report=[0-9]{4}-[0-9]{2}-[0-9]{2} aud=AUD-[0-9]{3} -->[ \t]*\r?$", re.MULTILINE)),
 )
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 # AUD-005 (#12468): the ai/plan-autopilot-<YYYYMMDD>-<sha7>[-2|-3] part copies
@@ -1096,8 +1100,10 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 	pipeline login or a TRUSTED_ASSOCIATIONS association), because body text is
 	untrusted. Branch, orchestrator and heal attribution are checked first.
 
-	``body_markers=False`` skips the pipeline producer body markers (#12099), so
-	a redacted item's body cannot shape its public signals or clean category (D7).
+	``body_markers=False`` skips the pipeline producer body markers (#12099) and
+	the ``ai-orchestrator-provenance`` body text (AUD-003 #12807), so a redacted
+	item's body cannot shape its public signals, clean category or automation
+	category (D7).
 	"""
 	head = (detail or {}).get("head_ref") or item.get("head_ref") or ""
 	labels = set(item.get("labels") or [])
@@ -1109,7 +1115,7 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 		return f"auto:{match.group(1) if match else 'branch'}"
 	if ORCHESTRATOR_PROJECT_HEAD_RE.fullmatch(head):
 		return "orchestrator"
-	if "ai-orchestrator-provenance" in body or "ai:orchestrator-managed" in labels or "ai:orchestrator-tracking" in labels:
+	if (body_markers and "ai-orchestrator-provenance" in body) or "ai:orchestrator-managed" in labels or "ai:orchestrator-tracking" in labels:
 		return "orchestrator"
 	if "ai:workflow-heal" in labels:
 		heal = re.search(r"source=([a-z0-9_-]{1,40})", body)
@@ -1132,6 +1138,29 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 		if UNBLOCK_FOLLOWUP_FIRST_LINE_RE.match(first_line):
 			return "unblock-judge"
 	return ""
+
+
+# AUD-003 (#12807): the only creating-automation values a redacted (private)
+# item shows in a public report. ``unknown`` is the fail-closed fallback, so no
+# branch slug, heal source, bot login or body-marker name leaves the redaction.
+REDACTED_AUTOMATION_CATEGORIES = ("ai-implement", "orchestrator", "workflow-heal", "auto", "bot", "person", "unknown")
+
+
+def redacted_automation_category(automation: str) -> str:
+	"""Map a ``creating_automation`` value onto REDACTED_AUTOMATION_CATEGORIES (AUD-003 #12807)."""
+	if not isinstance(automation, str):
+		return "unknown"
+	if automation == "":
+		return "person"
+	if automation in ("ai-implement", "orchestrator"):
+		return automation
+	if automation == "workflow-heal" or automation.startswith("workflow-heal:"):
+		return "workflow-heal"
+	if automation.startswith("auto:"):
+		return "auto"
+	if automation.endswith("[bot]"):
+		return "bot"
+	return "unknown"
 
 
 def normalize_title(title: str) -> str:
@@ -1466,8 +1495,13 @@ def _acceptance_unmet_exempt(item: dict[str, Any], detail: dict[str, Any] | None
 	return isinstance(count, int) and not isinstance(count, bool) and count == 0
 
 
-def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: list[dict[str, Any]], settings: dict[str, Any]) -> list[str]:
-	"""Tier-1 waste signals of one in-window item (see the issue's list)."""
+def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: list[dict[str, Any]], settings: dict[str, Any], *, duplicate_match: dict[str, int] | None = None) -> list[str]:
+	"""Tier-1 waste signals of one in-window item (see the issue's list).
+
+	``duplicate_match`` (AUD-003 #12807), when given, receives ``number``: the
+	listed same-repository peer that matched ``duplicate_title``. State peers
+	(no ``repo``) and peers of another repository record nothing.
+	"""
 	signals: list[str] = []
 	detail = detail or {}
 	events = detail.get("events") or []
@@ -1568,6 +1602,10 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				same = False
 			if same:
 				signals.append("duplicate_title")
+				peer_number = peer.get("number")
+				if duplicate_match is not None and isinstance(peer_number, int) and not isinstance(peer_number, bool) \
+					and isinstance(peer.get("repo"), str) and peer.get("repo") == item.get("repo"):
+					duplicate_match["number"] = peer_number
 				break
 	if any(event.get("type") == "ReopenedEvent" for event in events):
 		signals.append("reopened")
@@ -2370,12 +2408,16 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			detail = details.get(key)
 			if not in_window(item, cursor) and not reopened_since(detail, cursor):
 				continue
-			signals = waste_signals(item, detail, peers, repo_signal_settings)
+			peer_match: dict[str, int] = {}
+			signals = waste_signals(item, detail, peers, repo_signal_settings, duplicate_match=peer_match)
 			if redacted:
 				# nonactionable_followup is derived from the body; keep body-derived
 				# facts about a private item out of the public report (D7).
 				signals = [signal for signal in signals if signal != "nonactionable_followup"]
 			entry = _digest_item(item, detail, redacted, raw, settings, now=now)
+			# AUD-003 (#12807): the matched twin, rendered for redacted entries.
+			if "duplicate_title" in signals and "number" in peer_match:
+				entry["duplicate_peer"] = peer_match["number"]
 			# Window items are not blocked entries: validate_actions accepts only
 			# digest["blocked"], so they never carry the actionable marker (#10515).
 			entry["actionable"] = False
@@ -2530,6 +2572,11 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		for comment in detail.get("comments") or []
 		if is_trusted_author(comment.get("author", ""), comment.get("association", ""), raw.get("pipeline_login") or "")
 	]
+	# AUD-003 (#12807): public metadata for redacted entries. The category is
+	# worked out without body markers (D7, #12099) and mapped onto a fixed
+	# vocabulary; times are normalised so no raw string passes the redaction.
+	created_parsed = parse_time(item.get("created_at"))
+	closed_parsed = parse_time(item.get("closed_at"))
 	return {
 		"key": item_key(item["repo"], item["number"]),
 		"repo": item["repo"],
@@ -2543,7 +2590,12 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		"state_reason": item.get("state_reason"),
 		"author": item.get("author", ""),
 		"author_association": item.get("author_association", ""),
-		"automation": creating_automation(item, detail, str(raw.get("pipeline_login") or "")),
+		# D7: a redacted item's body markers never shape its reported automation,
+		# matching waste_signals and clean_category.
+		"automation": creating_automation(item, detail, str(raw.get("pipeline_login") or ""), body_markers=not redacted),
+		"automation_category": redacted_automation_category(creating_automation(item, detail, str(raw.get("pipeline_login") or ""), body_markers=False)),
+		"created_display": fmt_time(created_parsed) if created_parsed is not None else "?",
+		"closed_display": fmt_time(closed_parsed) if closed_parsed is not None else "-",
 		"created_at": item.get("created_at"),
 		"closed_at": item.get("closed_at"),
 		"merged_at": item.get("merged_at"),
@@ -2578,6 +2630,19 @@ def _render_entry(entry: dict[str, Any], lines: list[str]) -> None:
 	if entry["redacted"]:
 		lines.append(f"- kind: {'pull request' if entry['is_pr'] else 'issue'}; state: {entry['state']} {entry.get('state_reason') or ''}".rstrip())
 		lines.append("- private repository item: metadata only, never expand this label")
+		# AUD-003 (#12807): fixed-vocabulary category and normalised times only;
+		# an unexpected value (hand-built or carried entry) renders ``unknown``.
+		category = entry.get("automation_category")
+		if category not in REDACTED_AUTOMATION_CATEGORIES:
+			category = "unknown"
+		lines.append(f"- creating automation: {category}")
+		created_display = entry.get("created_display")
+		closed_display = entry.get("closed_display")
+		if not (isinstance(created_display, str) and parse_time(created_display) is not None):
+			created_display = "?"
+		if not (isinstance(closed_display, str) and parse_time(closed_display) is not None):
+			closed_display = "-"
+		lines.append(f"- created {created_display}; closed {closed_display}")
 	else:
 		lines.append(f"- kind: {'pull request' if entry['is_pr'] else 'issue'}; state: {entry['state']} {entry.get('state_reason') or ''}".rstrip())
 		lines.append(f"- author: {entry['author']} ({entry['author_association']}); creating automation: {entry['automation'] or 'none (person)'}")
@@ -2588,6 +2653,10 @@ def _render_entry(entry: dict[str, Any], lines: list[str]) -> None:
 		lines.append("- stats: " + ", ".join(f"{key}={value}" for key, value in entry["stats"].items()))
 	if entry.get("signals"):
 		lines.append("- tier-1 signals: " + ", ".join(entry["signals"]))
+		duplicate_peer = entry.get("duplicate_peer")
+		if entry["redacted"] and "duplicate_title" in entry["signals"] and isinstance(duplicate_peer, int) \
+			and not isinstance(duplicate_peer, bool) and isinstance(entry.get("repo"), str):
+			lines.append(f"- duplicate_title peer: {repo_display(entry['repo'], True)}#{duplicate_peer}")
 	if entry.get("latch"):
 		lines.append(f"- blocked since {entry['since']}; latch:")
 		lines.append(wrap_untrusted(entry["latch"], "latch"))
