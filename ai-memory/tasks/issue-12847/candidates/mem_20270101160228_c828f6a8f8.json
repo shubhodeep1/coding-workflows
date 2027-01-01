@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue improve?\nChoices:\nA) The issue-to-PR pipeline phases (clarify, plan, implement, review/autofix). Please name the phase and describe the problem in a reply. (RECOMMENDED)\nB) The orchestrator (poller, project waves, integration sync). Please name the behaviour you want improved.\nC) The docs (README.md, docs/how-it-works.md). Please say which section is unclear.\nD) Something else. Please give the file, workflow or feature by name.\nE) Build nothing; close this issue as not planned. It was filed without a concrete goal.\nQ2: What does \"better\" mean for the part you picked in Q1?\nChoices:\nA) A bug. Please describe what happens now, what you expected, and a failing run or issue link if you have one. (RECOMMENDED)\nB) Speed or cost: fewer runner minutes, fewer API calls or fewer model tokens. Please say which measure matters most.\nC) Reliability: fewer stalls, failures or manual steps. Please cite an incident or run if you can.\nD) Usability or clarity: messages, logs or docs. Please say who is confused and by what.\nQ3: How will we know the issue is done?\nChoices:\nA) A concrete acceptance criterion you state in your reply, such as a test, a metric threshold or a behaviour. (RECOMMENDED)\nB) Fixing the specific bug or run you gave in Q2 is enough.\nC) No measurable criterion; a best-effort small improvement is acceptable.",
+  "fingerprint": "14d091375b968ad27cc7782964b7c9582383386b602ea530f46a1c555f09a0ef",
+  "lineage": {
+    "issue_number": 12847,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53162333112",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53162333112",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20270101160228_c828f6a8f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12847,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53162333112"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12847 needs clarification",
+  "timestamps": {
+    "created_at": "2027-01-01T16:02:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
