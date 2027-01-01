@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The registry says PAT-budget report archives are marked `skipped_budget_reserve`, but `build_pat_budget_report` (scripts/collect_workflow_logs.py:5259-5263) only increments `missing` and sets no row status.\n  WHY: Consumers who follow the contractual registry will look for a status this path never emits. All four reviewers rated it NIT (mapped to low), and the changelog fragment words it correctly.\n- changelog.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The sentence \"Failed and cancelled runs keep their jobs and log fetches.\" overstates the behavior. `export_categorized_logs` (scripts/collect_workflow_logs.py:5431-5436) skips `not_selected` runs below the reserve, and that includes failed runs the notable-log pass did not select.\n  WHY: The code is correct but the release note misleads. All three reviewers rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=NIT | confidence=4\n  PROBLEM: The registry says PAT-budget report archives are \"marked `skipped_budget_reserve`\", but `build_pat_budget_report` (scripts/collect_workflow_logs.py:5259-5263) only does `missing += 1` and `continue`.\n  WHY: The code runs correctly but the registry text is wrong, and the \"N archives unavailable\" count is the only signal.\n- changelog.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=NIT | confidence=4\n  PROBLEM: \"Failed and cancelled runs keep their jobs and log fetches.\" overstates the behavior. `export_categorized_logs` (scripts/collect_workflow_logs.py:5431-5436) skips `not_selected` runs, including failed runs past the notable-log cap.\n  WHY: The code is correct but the release note is not.\n- HARDENING: scripts/collect_workflow_logs.py PRIMARY_RATE_LIMIT_MARKER (line 129) and _is_primary_rate_limit_text. The literal \"api rate limit exceeded\" does not match \"API rate limit already exceeded\". The suggested fix is `re.search(r\"api rate limit (?:already )?exceeded\", lowered)`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=NIT | confidence=4\n  PROBLEM: `export_categorized_logs` (scripts/collect_workflow_logs.py:5426-5436) skips `not_selected` runs below the reserve, so the claim that failed and cancelled runs keep their log fetches is overstated.\n  WHY: Nothing breaks at runtime, but the release note overstates the guarantee.\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=NIT | confidence=4\n  PROBLEM: `build_pat_budget_report` (scripts/collect_workflow_logs.py:5259-5263) only increments `missing` and sets no row status.\n  WHY: The contractual prefix registry is slightly imprecise.\n- HARDENING: scripts/collect_workflow_logs.py PRIMARY_RATE_LIMIT_MARKER / _is_primary_rate_limit_text. The marker would miss \"API rate limit already exceeded\". This is unverified. The suggested fix is `re.search(r\"api rate limit (?:already )?exceeded\", lowered)`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=NIT | confidence=5\n  PROBLEM: The registry says PAT-budget report archives are marked `skipped_budget_reserve`, but scripts/collect_workflow_logs.py, build_pat_budget_report, lines 5259-5263 only increments `missing`.\n  WHY: Consumers following the registry will look for a status this path never emits.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=NIT | confidence=4\n  PROBLEM: The log half of \"Failed and cancelled runs keep their jobs and log fetches.\" is inaccurate. The export gate (scripts/collect_workflow_logs.py:5431-5436) skips failed runs that carry the `not_selected` status. The notable selection (scripts/collect_workflow_logs.py:3168-3181) and the export ranking (scripts/collect_workflow_logs.py:3285-3294, 3328-3332) can differ.\n  WHY: The documentation misstates runtime behavior, because such failed runs are marked `skipped_budget_reserve` instead of fetched.\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=NIT | confidence=4\n  PROBLEM: `build_pat_budget_report` (scripts/collect_workflow_logs.py:5259-5263) only does `missing += 1`, so the registry claims a row status this path never sets.\n  WHY: A reader auditing `skipped_budget_reserve` rows against the PAT-budget pass will find none.\n- HARDENING: scripts/collect_workflow_logs.py PRIMARY_RATE_LIMIT_MARKER (line 129) / _is_primary_rate_limit_text (~line 1667). The marker would miss \"API rate limit already exceeded for user ID <n>\". The suggested fix is `re.search(r\"api rate limit (?:already )?exceeded\", lowered)`. This is advisory only. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2fcd38a68e5b346eb81021c39ac8fe522dcb02e1506c0db16857652b79321ebe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12845,
+    "run_id": "53149281925",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53149281925",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101142811_fb2cb9e79c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12845,
+    "run_id": "53149281925"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T14:28:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
