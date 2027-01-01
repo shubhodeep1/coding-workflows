@@ -2705,6 +2705,11 @@ def test_backstop_rerun_blocker_reads_the_heads_runs_again(newer, others, return
 	({"status": "in_progress", "display_title": "CI [pr:7] [delta]"}, False, "active_run_on_head"),
 	({"status": "queued"}, True, ""),
 	({"status": "completed", "conclusion": "failure"}, False, ""),
+	({"status": "completed", "conclusion": "cancelled"}, False, ""),
+	({"status": "completed", "conclusion": "success"}, False, "passed_run_on_head"),
+	({"status": "completed", "conclusion": "success", "display_title": "CI [pr:7] [delta]"}, False, "passed_run_on_head"),
+	({"status": "completed", "conclusion": "success", "display_title": "CI [pr:8]"}, False, ""),
+	({"status": "completed", "conclusion": "success", "head_sha": "d" * 40}, False, ""),
 	({"status": "in_progress", "display_title": "CI [pr:8]"}, False, ""),
 	({"status": "in_progress", "head_sha": "d" * 40}, False, ""),
 ])
