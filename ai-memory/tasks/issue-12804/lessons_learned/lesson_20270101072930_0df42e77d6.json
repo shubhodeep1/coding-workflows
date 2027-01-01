@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2027-01-01T07:29:30Z",
+  "issue_number": 12804,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_render_prompt_review_judge_modes.py:246; cited_path=PR body Acceptance table (not a repository file); files_touched=changelog.d/12804-stall-judge-acceptance-unmet-advisory.md, prompts/_templates/mode-judge-stall-recovery.txt, prompts/mode-judge-stall-recovery.txt, tests/test_render_prompt_review_judge_modes.py.",
+  "phase": "review_autofix",
+  "pr_number": 12812,
+  "record_id": "lesson_20270101072930_0df42e77d6",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR body Acceptance table (not a repository file)",
+    "tests/test_render_prompt_review_judge_modes.py",
+    "changelog.d/12804-stall-judge-acceptance-unmet-advisory.md",
+    "prompts/_templates/mode-judge-stall-recovery.txt",
+    "prompts/mode-judge-stall-recovery.txt"
+  ]
+}
