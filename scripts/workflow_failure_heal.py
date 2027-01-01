@@ -197,6 +197,20 @@ VALIDATION_FAILURE_PAYLOAD_KEYS = frozenset({
 	"reporter_run_url",
 	"reported_at",
 })
+# Harness families (issue #12802): mirrors FAMILY_REGISTRY in
+# scripts/render_validation_templates.py (a parity test pins it). A
+# diagnosis_harness report may name the family the validate run rendered, so
+# the heal scope can list that family's templates.
+VALIDATION_HARNESS_FAMILIES: tuple[str, ...] = (
+	"python-mongo-flask",
+	"python-repo-checks",
+	"node-hardhat-solidity",
+	"node-runtime",
+	"python-mongo-repo-checks",
+)
+# Optional validation_failure payload fields: accepted, never required; an
+# unknown or malformed value is dropped (normalised to None), never rejected.
+VALIDATION_FAILURE_OPTIONAL_PAYLOAD_KEYS = frozenset({"harness_family"})
 # The consumer validation wrapper (and this repository's internal one).
 VALIDATION_WRAPPER_WORKFLOW_FILES: tuple[str, ...] = ("ai-validate.yml", "internal-validate.yml")
 # The poller dispatches every project validation run.
@@ -2942,12 +2956,15 @@ def build_validation_failure_payload(
 	workflow_name: str | None,
 	reporter_run_url: str | None,
 	now: datetime | None = None,
+	harness_family: str | None = None,
 ) -> dict[str, Any]:
 	"""Build the dispatch payload for a harness-owned validation failure.
 
 	Exactly the VALIDATION_FAILURE_PAYLOAD_KEYS fields: the failed run is the
 	only run reference, and the error signature is normalised (no repo name,
-	no SHA, at most 200 characters).
+	no SHA, at most 200 characters). ``harness_family`` (issue #12802) is added
+	only for a diagnosis_harness report naming a known family; otherwise the
+	payload is unchanged. It is not a fingerprint input.
 	"""
 	now = now or _utc_now()
 	if not is_valid_repo_slug(repo):
@@ -2966,7 +2983,7 @@ def build_validation_failure_payload(
 		raise ValueError("validation reason must be one of " + ", ".join(VALIDATION_REASONS))
 	if VALIDATION_REASON_STAGES[reason] != stage:
 		raise ValueError(f"validation reason {reason} belongs to stage {VALIDATION_REASON_STAGES[reason]}")
-	return {
+	validation_payload: dict[str, Any] = {
 		"schema_version": SCHEMA_VERSION,
 		"source_repo": repo,
 		"source_kind": "validation_failure",
@@ -2982,6 +2999,9 @@ def build_validation_failure_payload(
 		"reporter_run_url": sanitize_text(reporter_run_url, 300) or f"https://github.com/{repo}/actions/runs/{run_number}",
 		"reported_at": _iso(now),
 	}
+	if reason == "diagnosis_harness" and isinstance(harness_family, str) and harness_family in VALIDATION_HARNESS_FAMILIES:
+		validation_payload["harness_family"] = harness_family
+	return validation_payload
 
 
 def _engine_reporter_run(value: Any) -> dict[str, str] | None:
@@ -3607,7 +3627,7 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 		failure_streak = 1
 		failure_fingerprint = None
 	elif kind == "validation_failure":
-		extra_keys = sorted(key for key in payload if key not in VALIDATION_FAILURE_PAYLOAD_KEYS)
+		extra_keys = sorted(key for key in payload if key not in VALIDATION_FAILURE_PAYLOAD_KEYS and key not in VALIDATION_FAILURE_OPTIONAL_PAYLOAD_KEYS)
 		if extra_keys:
 			raise ValueError("validation_failure reports carry no other fields: " + ", ".join(safe_token(key, 40) or "?" for key in extra_keys[:5]))
 		if issue_number is None:
@@ -3889,6 +3909,10 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 			"validation_stage": payload["validation_stage"],
 			"validation_reason": payload["validation_reason"],
 			"validation_signature": normalize_validation_signature(payload["validation_signature"], source_repo=repo),
+			# Issue #12802: a known family of a diagnosis_harness report, else None.
+			"harness_family": (payload.get("harness_family")
+				if isinstance(payload.get("harness_family"), str) and payload.get("harness_family") in VALIDATION_HARNESS_FAMILIES
+				and payload["validation_reason"] == "diagnosis_harness" else None),
 		})
 	if label == _SCOPE_AUTHOR_LABEL and kind != "workflow_run":
 		normalized["issue_author_login"] = _scope_author_login(payload.get("issue_author_login"))
@@ -5649,9 +5673,58 @@ HEAL_SCOPE_CLOSURE_TRUSTED_BRANCHES = ("stable", "promote-candidate")
 HEAL_LINKED_SCOPE_SCHEMA = "heal_linked_scope.v1"
 HEAL_LINKED_SCOPE_CONCLUSIONS = ("failure", "cancelled", "timed_out")
 HEAL_LINKED_SCOPE_MAX_RUNS = 3
+# Harness templates (issue #12802; heal_scope_harness_template_paths): for a
+# diagnosis_harness validation heal, the rendered family's templates under
+# HEAL_SCOPE_HARNESS_TEMPLATES_ROOT/<family>/ plus every _shared template, as
+# exact paths. The largest family has 11 files and _shared has 4.
+HEAL_SCOPE_HARNESS_TEMPLATES_MAX = 16
+HEAL_SCOPE_HARNESS_TEMPLATES_ROOT = "workflow-templates/validation-harness"
 
 
-def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable[str] = (), workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = (), step_scripts: Iterable[str] = (), closure_paths: Iterable[str] = (), closure_reserve: int = 0) -> str:
+def heal_scope_harness_template_paths(checkout: str, ref: str | None, family: Any) -> list[str]:
+	"""Regular template files of one known harness family plus ``_shared``.
+
+	Only an exact VALIDATION_HARNESS_FAMILIES name is accepted, so a token such
+	as ``../x`` or ``_shared`` lists nothing. With ``ref`` the files are read
+	from the tree at that commit (mode 100644 / 100755 blobs only: symlinks and
+	submodules are skipped); without it from the checkout (regular, non-symlink
+	files). Family files come first, then ``_shared``, each sorted, capped at
+	HEAL_SCOPE_HARNESS_TEMPLATES_MAX. Fails open: any error lists nothing.
+	"""
+	if not isinstance(family, str) or family not in VALIDATION_HARNESS_FAMILIES:
+		return []
+	found: list[str] = []
+	try:
+		for directory in (f"{HEAL_SCOPE_HARNESS_TEMPLATES_ROOT}/{family}", f"{HEAL_SCOPE_HARNESS_TEMPLATES_ROOT}/_shared"):
+			listed: list[str] = []
+			if ref:
+				result = subprocess.run(["git", "ls-tree", "-r", "-z", ref, "--", directory + "/"], cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+				if result.returncode != 0:
+					return []
+				for entry in result.stdout.split(b"\0"):
+					if not entry or b"\t" not in entry:
+						continue
+					meta, raw_path = entry.split(b"\t", 1)
+					if not meta.startswith((b"100644 blob ", b"100755 blob ")):
+						continue
+					try:
+						listed.append(raw_path.decode("ascii"))
+					except UnicodeDecodeError:
+						continue
+			else:
+				base = Path(checkout)
+				root = base / directory
+				if root.is_dir() and not root.is_symlink():
+					for candidate in root.rglob("*"):
+						if candidate.is_file() and not candidate.is_symlink():
+							listed.append(candidate.relative_to(base).as_posix())
+			found.extend(path for path in sorted(listed) if path.startswith(directory + "/") and _safe_heal_path(path) and path not in found)
+	except (OSError, ValueError):
+		return []
+	return found[:HEAL_SCOPE_HARNESS_TEMPLATES_MAX]
+
+
+def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable[str] = (), workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = (), step_scripts: Iterable[str] = (), closure_paths: Iterable[str] = (), closure_reserve: int = 0, harness_template_paths: Iterable[str] = ()) -> str:
 	paths = []
 	dropped = 0
 	# Test files are already covered by the trailing ``tests/**`` glob, so only
@@ -5684,7 +5757,18 @@ def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable
 	# Only the capped closure counts as derived, so a promoted path is always
 	# one the same render without priority_paths could also list.
 	closure = [path for path in closure_source if isinstance(path, str)][:HEAL_SCOPE_CLOSURE_MAX_PATHS]
-	derived_paths = {path for path in (*workflow_list, *steps, *closure, *subjects, *suspects, *changed_list) if isinstance(path, str)}
+	# Harness templates (issue #12802) follow the closure head and precede the
+	# subject reserve. One is kept only while fewer than
+	# 20 - min(len(subjects), HEAL_SCOPE_SUBJECT_RESERVE) paths are kept, so the
+	# reserve holds whenever real subjects exist; a skipped one is not counted
+	# as dropped (one heal_scope_harness_templates_truncated warning instead).
+	# They are never step globs, and an empty list leaves the order, and so the
+	# marker, byte-identical.
+	templates = [] if isinstance(harness_template_paths, (str, bytes)) else [path for path in harness_template_paths if isinstance(path, str)][:HEAL_SCOPE_HARNESS_TEMPLATES_MAX]
+	templates_limit = 20 - min(len(subjects), HEAL_SCOPE_SUBJECT_RESERVE)
+	templates_kept = 0
+	templates_skipped = 0
+	derived_paths = {path for path in (*workflow_list, *steps, *closure, *templates, *subjects, *suspects, *changed_list) if isinstance(path, str)}
 	priority: list[str] = []
 	for path in () if isinstance(priority_paths, (str, bytes)) else priority_paths:
 		if (isinstance(path, str) and path in derived_paths and path not in priority and len(priority) < HEAL_RESCOPE_MAX_PATHS
@@ -5704,7 +5788,8 @@ def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable
 	reserve = min(max(reserve, 0), HEAL_SCOPE_CLOSURE_MAX_PATHS)
 	closure_head_end = step_end + len(closure)
 	closure_head_kept = 0
-	ordered = [crash_file, *priority, *workflow_list, *steps, *closure, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_list, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
+	templates_end = closure_head_end + len(templates)
+	ordered = [crash_file, *priority, *workflow_list, *steps, *closure, *templates, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_list, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
 	closure_tail_start = len(ordered)
 	ordered += closure
 	for index, path in enumerate(ordered):
@@ -5712,8 +5797,9 @@ def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable
 			continue
 		is_step_script = step_start <= index < step_end
 		is_closure_head = step_end <= index < closure_head_end
+		is_template = closure_head_end <= index < templates_end
 		is_closure_tail = index >= closure_tail_start
-		step_glob = not (is_step_script or is_closure_head or is_closure_tail) and bool(_HEAL_SCOPE_STEP_GLOB_RE.fullmatch(path)) and path in subjects
+		step_glob = not (is_step_script or is_closure_head or is_template or is_closure_tail) and bool(_HEAL_SCOPE_STEP_GLOB_RE.fullmatch(path)) and path in subjects
 		if not step_glob and not _safe_heal_path(path):
 			continue
 		if is_step_script:
@@ -5725,6 +5811,13 @@ def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable
 			if len(paths) < 20 - HEAL_SCOPE_SUBJECT_RESERVE and closure_head_kept < max(reserve - steps_kept, 0) and exists(path):
 				paths.append(path)
 				closure_head_kept += 1
+			continue
+		if is_template:
+			if len(paths) >= templates_limit:
+				templates_skipped += 1
+			elif exists(path):
+				paths.append(path)
+				templates_kept += 1
 			continue
 		if is_closure_tail:
 			if len(paths) < 20 and exists(path):
@@ -5739,6 +5832,8 @@ def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable
 			paths.append(path)
 	if dropped:
 		print(f"WORKFLOW_HEAL warn heal_scope_truncated kept={len(paths)} dropped_candidates={dropped}", file=sys.stderr)
+	if templates_skipped:
+		print(f"WORKFLOW_HEAL warn heal_scope_harness_templates_truncated kept={templates_kept} skipped={templates_skipped}", file=sys.stderr)
 	if not paths:
 		return ""
 	refs = list(runs)
@@ -9127,6 +9222,8 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 			signature = neutralize_untrusted_routing(single_line(payload.get("validation_signature"), VALIDATION_SIGNATURE_CHAR_LIMIT))[0].replace("`", "'")
 			lines.append(f"- **Validation stage:** `{safe_token(payload.get('validation_stage'), 40)}`")
 			lines.append(f"- **Validation reason:** `{safe_token(payload.get('validation_reason'), 40)}`")
+			if payload.get("harness_family"):
+				lines.append(f"- **Harness family:** `{safe_token(payload.get('harness_family'), 40)}`")
 			lines.append(f"- **Normalised error signature:** `{signature or 'no-error-lines'}`")
 		elif kind == "unblock_harness":
 			lines.append("- **Reporter:** the unblock judge found this item's block harness-owned; the item has no escalation label")
@@ -12911,6 +13008,7 @@ def _cmd_build_validation_payload(args: argparse.Namespace) -> int:
 		signature=_read_bounded_text(args.signature_file),
 		workflow_name=args.workflow_name or None,
 		reporter_run_url=args.reporter_run_url or None,
+		harness_family=args.harness_family or None,
 	)
 	validate_payload(payload)
 	_write_json(payload)
@@ -14692,7 +14790,12 @@ def _cmd_heal_scope(args: argparse.Namespace) -> int:
 		# priority_paths (P3 rescope, Refs #12667) is present only in a rescope_scan
 		# intake's inputs; render_heal_scope_marker keeps only derived paths.
 		priority_paths = [path for path in (data.get("priority_paths") or []) if isinstance(path, str)][:HEAL_RESCOPE_MAX_PATHS]
-		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), priority_paths=priority_paths, workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts, closure_paths=closure_paths, closure_reserve=closure_reserve)
+		# harness_family (issue #12802) is present only in a diagnosis_harness
+		# validation heal's frozen inputs; the template paths come from the tree
+		# at the scope commit, never from the report.
+		harness_family = data.get("harness_family")
+		harness_template_paths = heal_scope_harness_template_paths(args.checkout, args.ref, harness_family) if isinstance(harness_family, str) else []
+		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), priority_paths=priority_paths, workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts, closure_paths=closure_paths, closure_reserve=closure_reserve, harness_template_paths=harness_template_paths)
 		sys.stdout.write(marker + "\n")
 	elif args.operation == "failing-tests":
 		merged: dict[str, list[str]] = {"names": [], "files": [], "pairs": [], "nodes": []}
@@ -16946,6 +17049,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--signature-file", default="")
 	p.add_argument("--workflow-name", default="")
 	p.add_argument("--reporter-run-url", default="")
+	p.add_argument("--harness-family", default="")
 	p.set_defaults(func=_cmd_build_validation_payload)
 
 	p = sub.add_parser("validation-failure-fingerprint", help="Print the dedup fingerprint of a harness-owned validation failure (stage, reason, signature)")
