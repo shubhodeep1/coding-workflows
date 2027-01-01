@@ -1018,7 +1018,8 @@ implement_prepush_test_gate_main()
 	git -c core.quotePath=false diff --name-only --no-renames HEAD > "${RUNTIME_DIR}/prepush_gate_changed_norenames.txt" 2>/dev/null \
 		|| rm -f "${RUNTIME_DIR}/prepush_gate_changed_norenames.txt"
 	# Issue #12875: name-status lines (untracked files as A, as the gate run feeds them) for the precheck's selection.
-	{ git diff --name-status --no-renames HEAD && git ls-files --others --exclude-standard "${gate_untracked_excludes[@]}" | sed 's/^/A\t/'; } \
+	# pipefail in the subshell: a failed ls-files removes the file, so the precheck fails open (list_failed).
+	( set -o pipefail; git diff --name-status --no-renames HEAD && git ls-files --others --exclude-standard "${gate_untracked_excludes[@]}" | sed 's/^/A\t/' ) \
 		> "${RUNTIME_DIR}/prepush_gate_changed_status.txt" 2>/dev/null || rm -f "${RUNTIME_DIR}/prepush_gate_changed_status.txt"
 	implement_prepush_test_gate_staged_workspace reinstall
 	if [ ! -s "${gate_changed_file}" ]; then
