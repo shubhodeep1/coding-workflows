@@ -365,7 +365,8 @@ def test_check_triage_uses_the_isolated_helpers_claude_branch() -> None:
 	text = CHECK_TRIAGE.read_text(encoding="utf-8")
 	assert 'triage_engine_helper="${TRUSTED_SUPPORT_DIR}/scripts/ai_engine.sh"' in text
 	assert "ai_engine_for_role CHECK_TRIAGE" in text
-	assert '"${RUNTIME_DIR}/codex_log.txt" claude CHECK_TRIAGE) || triage_rc=$?' in text
+	# Issue #12874: stderr is captured (and replayed) to read the prompt_too_long outcome token.
+	assert '"${RUNTIME_DIR}/codex_log.txt" claude CHECK_TRIAGE) 2>"${triage_engine_stderr_file}" || triage_rc=$?' in text
 	assert 'if [ "${triage_rc}" -eq 75 ]; then' in text
 	# The unchanged three-argument codex call still runs on codex and after exit 75.
 	assert 'bash "${ISOLATED_HELPER}" "${PROMPT_FILE}" "${DIAG_FILE}" "${RUNTIME_DIR}/codex_log.txt") || triage_rc=$?' in text

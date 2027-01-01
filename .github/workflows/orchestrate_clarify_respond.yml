@@ -1111,8 +1111,18 @@ jobs:
             fi
             if [ -n "${clarify_respond_agents_file}" ] && [ "${clarify_respond_agents_indexed}" != true ]; then
               echo "=== AGENTS.MD ==="
+              # Issue #12874: a file over 262144 bytes is trimmed (agents-trim), never inlined whole.
+              clarify_respond_agents_bytes="$(wc -c < "${clarify_respond_agents_file}" 2>/dev/null | tr -d '[:space:]')" || clarify_respond_agents_bytes=""
+              if [[ "${clarify_respond_agents_bytes}" =~ ^[0-9]+$ ]] && [ "${clarify_respond_agents_bytes}" -gt 262144 ]; then
+                clarify_respond_agents_trim_tmp="$(mktemp "${RUNNER_TEMP}/clarify-respond-agents-trim.XXXXXX" 2>/dev/null)" || clarify_respond_agents_trim_tmp=""
+                if [ -n "${clarify_respond_agents_trim_tmp}" ] && bash "${SUPPORT_SCRIPTS_DIR:-scripts}/build_static_context.sh" agents-trim "${clarify_respond_agents_trim_tmp}" "${clarify_respond_agents_file}" 262144 && [ -s "${clarify_respond_agents_trim_tmp}" ]; then
+                  cat "${clarify_respond_agents_trim_tmp}"
+                else
+                  echo "::warning::Static context agents file over 262144 bytes and trim unavailable; omitted." >&2
+                fi
+                [ -z "${clarify_respond_agents_trim_tmp}" ] || rm -f "${clarify_respond_agents_trim_tmp}"
               # CLAUDE.md §30: fold pending agents.d/ fragments in; plain file on any failure.
-              if [ -d agents.d ] && [ ! -L agents.d ] && clarify_respond_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${SUPPORT_SCRIPTS_DIR:-scripts}/assemble_agents.py" render --repo-root . --agents-file "${clarify_respond_agents_file}" 2>/dev/null)"; then
+              elif [ -d agents.d ] && [ ! -L agents.d ] && clarify_respond_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${SUPPORT_SCRIPTS_DIR:-scripts}/assemble_agents.py" render --repo-root . --agents-file "${clarify_respond_agents_file}" 2>/dev/null)"; then
                 printf '%s\n' "${clarify_respond_agents_render}"
               else
                 cat "${clarify_respond_agents_file}"

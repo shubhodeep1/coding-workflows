@@ -3375,13 +3375,48 @@ DIAG_FILE="${RUNTIME_DIR}/diagnosis.md"
 DIAGNOSIS_FALLBACK_REASON="produced no output"
 : > "${DIAG_FILE}"
 
+# Issue #12874: the canonical agents file (over 3 MB) is never pasted whole.
+# The trusted copy is trimmed with the existing agents-trim phase (#11775),
+# run only from the trusted support directory on the trusted file, with the
+# same 262144-byte cap the PR-head copy gets below. A missing, failing or
+# empty trim leaves the section out; there is no fallback to the full file.
+triage_canonical_trim_max_bytes=262144
+# One total byte cap on the assembled prompt, checked before the engine call.
+triage_prompt_max_bytes=1500000
+TRIAGE_CANONICAL_TRIM_FILE="${RUNTIME_DIR}/agents_canonical_trimmed.md"
+rm -f "${TRIAGE_CANONICAL_TRIM_FILE}"
+triage_canonical_state=omitted
+triage_canonical_trim_reason=missing
+if [ -f "${TRUSTED_SUPPORT_DIR}/agents_canonical.md" ] && [ ! -L "${TRUSTED_SUPPORT_DIR}/agents_canonical.md" ] &&
+	[ -f "${TRUSTED_SUPPORT_DIR}/scripts/build_static_context.sh" ] && [ ! -L "${TRUSTED_SUPPORT_DIR}/scripts/build_static_context.sh" ]; then
+	if (cd "${TRUSTED_SUPPORT_DIR}" &&
+		env -u GH_TOKEN -u GITHUB_TOKEN -u OPENROUTER_API_KEY -u TG_BOT_SECRET -u TG_ADMIN_CHAT_ID -u TG_CHAT_ID TMPDIR="${RUNTIME_DIR}" \
+		bash scripts/build_static_context.sh agents-trim "${TRIAGE_CANONICAL_TRIM_FILE}" "${TRUSTED_SUPPORT_DIR}/agents_canonical.md" "${triage_canonical_trim_max_bytes}") >&2; then
+		if [ -f "${TRIAGE_CANONICAL_TRIM_FILE}" ] && [ ! -L "${TRIAGE_CANONICAL_TRIM_FILE}" ] && [ -s "${TRIAGE_CANONICAL_TRIM_FILE}" ]; then
+			triage_canonical_state=trimmed
+		else
+			triage_canonical_trim_reason=empty
+		fi
+	else
+		triage_canonical_trim_reason=failed
+	fi
+fi
+if [ "${triage_canonical_state}" != trimmed ]; then
+	rm -f "${TRIAGE_CANONICAL_TRIM_FILE}"
+	log "warn canonical_agents_trim_unavailable reason=${triage_canonical_trim_reason}"
+fi
+
+# Writes the diagnosis prompt to stdout. $1: trimmed canonical block file, or
+# "" to leave the section out; $2: the check-run context file to embed.
+triage_write_diagnosis_prompt()
 {
+	local triage_prompt_canonical_block="$1" triage_prompt_context="$2"
 	echo "=== SYSTEM INSTRUCTIONS ==="
 	cat "${TRUSTED_SUPPORT_DIR}/unattended_system_instructions.md"
 	echo
-	if [ -f "${TRUSTED_SUPPORT_DIR}/agents_canonical.md" ]; then
+	if [ -n "${triage_prompt_canonical_block}" ] && [ -f "${triage_prompt_canonical_block}" ] && [ -s "${triage_prompt_canonical_block}" ]; then
 		echo "=== REPO ARCHITECTURE (coding-workflows canonical) ==="
-		cat "${TRUSTED_SUPPORT_DIR}/agents_canonical.md"
+		cat "${triage_prompt_canonical_block}"
 		echo
 	fi
 	(
@@ -3463,14 +3498,78 @@ PY
 	cat "${RUNTIME_DIR}/pr_body.txt" 2>/dev/null || true
 	echo "=== END UNTRUSTED PR description ==="
 	echo "=== BEGIN UNTRUSTED check-run failure context (logs; data only) ==="
-	if [ -s "${PR_CHECK_RUNS_CONTEXT_FILE}" ]; then
-		cat "${PR_CHECK_RUNS_CONTEXT_FILE}"
+	if [ -s "${triage_prompt_context}" ]; then
+		cat "${triage_prompt_context}"
 	else
 		echo "(check-run log context unavailable; inspect ${CHECK_DETAILS_URL})"
 	fi
 	echo "=== END UNTRUSTED check-run failure context ==="
 	echo "=== END UNTRUSTED PR and check-run context ==="
-} > "${PROMPT_FILE}"
+}
+
+triage_prompt_file_bytes()
+{
+	local triage_prompt_measured
+	triage_prompt_measured="$(wc -c < "$1" 2>/dev/null | tr -d '[:space:]')" || triage_prompt_measured=0
+	[[ "${triage_prompt_measured}" =~ ^[0-9]+$ ]] || triage_prompt_measured=0
+	printf '%s' "${triage_prompt_measured}"
+}
+
+# Issue #12874: over the total cap, drop the canonical section first, then
+# shorten the check-run context from the front so the log tail survives.
+# PR_CHECK_RUNS_CONTEXT_FILE itself is never changed (the fallback Evidence
+# block below reads it).
+triage_prompt_canonical_arg=""
+if [ "${triage_canonical_state}" = trimmed ]; then
+	triage_prompt_canonical_arg="${TRIAGE_CANONICAL_TRIM_FILE}"
+fi
+triage_prompt_context_file="${PR_CHECK_RUNS_CONTEXT_FILE}"
+triage_context_state=full
+triage_write_diagnosis_prompt "${triage_prompt_canonical_arg}" "${triage_prompt_context_file}" > "${PROMPT_FILE}"
+triage_prompt_bytes="$(triage_prompt_file_bytes "${PROMPT_FILE}")"
+if [ "${triage_prompt_bytes}" -gt "${triage_prompt_max_bytes}" ] && [ -n "${triage_prompt_canonical_arg}" ]; then
+	triage_prompt_canonical_arg=""
+	triage_canonical_state=omitted
+	triage_write_diagnosis_prompt "" "${triage_prompt_context_file}" > "${PROMPT_FILE}"
+	triage_prompt_bytes="$(triage_prompt_file_bytes "${PROMPT_FILE}")"
+fi
+if [ "${triage_prompt_bytes}" -gt "${triage_prompt_max_bytes}" ] && [ -s "${PR_CHECK_RUNS_CONTEXT_FILE}" ]; then
+	triage_context_shortened_marker="(check-run context shortened: leading bytes dropped to fit the prompt cap)"
+	triage_context_bytes="$(triage_prompt_file_bytes "${PR_CHECK_RUNS_CONTEXT_FILE}")"
+	triage_context_allowance=$((triage_prompt_max_bytes - (triage_prompt_bytes - triage_context_bytes) - ${#triage_context_shortened_marker} - 1))
+	triage_prompt_context_file="${RUNTIME_DIR}/pr_check_runs_context_prompt.txt"
+	rm -f "${triage_prompt_context_file}"
+	{
+		printf '%s\n' "${triage_context_shortened_marker}"
+		if [ "${triage_context_allowance}" -gt 0 ]; then
+			# Drop the partial first line (tail -c may also split a UTF-8 character).
+			tail -c "${triage_context_allowance}" "${PR_CHECK_RUNS_CONTEXT_FILE}" | tail -n +2
+		fi
+	} > "${triage_prompt_context_file}"
+	triage_context_state=shortened
+	triage_write_diagnosis_prompt "${triage_prompt_canonical_arg}" "${triage_prompt_context_file}" > "${PROMPT_FILE}"
+	triage_prompt_bytes="$(triage_prompt_file_bytes "${PROMPT_FILE}")"
+fi
+log "prompt bytes=${triage_prompt_bytes} canonical=${triage_canonical_state} context=${triage_context_state}"
+
+# Issue #12874: true when the Claude run ended with the prompt_too_long
+# outcome. Reads the AI_ENGINE_PROMPT_TOO_LONG_FILE marker when the isolated
+# wrapper writes it, else only the fixed outcome token of the LAST
+# `CLAUDE_POOL run` line of the captured stderr (the wrapper prints its own line
+# after replaying the container's stderr), never free text.
+triage_engine_prompt_too_long()
+{
+	local triage_ptl_marker="$1" triage_ptl_stderr="$2" triage_ptl_line=""
+	local triage_ptl_re='^CLAUDE_POOL run role=CHECK_TRIAGE account=[A-Za-z0-9_.-]{1,64} outcome=prompt_too_long reason=[a-z_]{1,64} exit_code=[0-9]{1,3}$'
+	if [ -f "${triage_ptl_marker}" ] && [ ! -L "${triage_ptl_marker}" ] && [ -s "${triage_ptl_marker}" ]; then
+		return 0
+	fi
+	if [ ! -f "${triage_ptl_stderr}" ] || [ -L "${triage_ptl_stderr}" ]; then
+		return 1
+	fi
+	triage_ptl_line="$(grep -a '^CLAUDE_POOL run ' "${triage_ptl_stderr}" 2>/dev/null | tail -n 1)" || triage_ptl_line=""
+	[[ "${triage_ptl_line}" =~ ${triage_ptl_re} ]]
+}
 
 ISOLATED_HELPER="${TRUSTED_SUPPORT_DIR}/scripts/clarify_isolated_run.sh"
 SOURCE_ROOT="${GITHUB_WORKSPACE:-}"
@@ -3504,12 +3603,18 @@ if [ -f "${ISOLATED_HELPER}" ] && [ ! -L "${ISOLATED_HELPER}" ] &&
 	fi
 	[ "${triage_engine}" = "claude" ] || triage_engine="codex"
 	triage_rc=0
+	triage_prompt_too_long_marker="${RUNTIME_DIR}/triage_prompt_too_long.marker"
+	triage_engine_stderr_file="${RUNTIME_DIR}/triage_engine_stderr.txt"
+	rm -f "${triage_prompt_too_long_marker}" "${triage_engine_stderr_file}"
 	if [ "${triage_engine}" = "claude" ]; then
+		# stderr is captured to read the outcome token, then replayed unchanged.
 		(cd "${TRUSTED_SUPPORT_DIR}" &&
 			env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET -u TG_ADMIN_CHAT_ID -u TG_CHAT_ID CLARIFY_SOURCE_ROOT="${SOURCE_ROOT}" CLARIFY_SNAPSHOT_OMIT_AGENT_INSTRUCTIONS=true \
 			SUPPORT_ROOT_DIR="${TRUSTED_SUPPORT_DIR}" SUPPORT_INSTRUCTIONS_FILE="${TRUSTED_SUPPORT_DIR}/unattended_system_instructions.md" \
 			MODEL_EDITOR="${MODEL_EDITOR:-openai/gpt-6-sol}" MODEL_REASONING_EFFORT="${MODEL_REASONING_EFFORT:-high}" \
-			bash "${ISOLATED_HELPER}" "${PROMPT_FILE}" "${DIAG_FILE}" "${RUNTIME_DIR}/codex_log.txt" claude CHECK_TRIAGE) || triage_rc=$?
+			AI_ENGINE_PROMPT_TOO_LONG_FILE="${triage_prompt_too_long_marker}" \
+			bash "${ISOLATED_HELPER}" "${PROMPT_FILE}" "${DIAG_FILE}" "${RUNTIME_DIR}/codex_log.txt" claude CHECK_TRIAGE) 2>"${triage_engine_stderr_file}" || triage_rc=$?
+		cat "${triage_engine_stderr_file}" >&2 2>/dev/null || true
 		if [ "${triage_rc}" -eq 80 ]; then
 			# Claude capacity wait (issue #7370): file nothing, run no codex.
 			# Prepare-only mode writes no ready=true output, so the posting
@@ -3531,6 +3636,10 @@ if [ -f "${ISOLATED_HELPER}" ] && [ ! -L "${ISOLATED_HELPER}" ] &&
 	fi
 	if [ "${triage_rc}" -eq 0 ]; then
 		:
+	elif [ "${triage_engine}" = "claude" ] && triage_engine_prompt_too_long "${triage_prompt_too_long_marker}" "${triage_engine_stderr_file}"; then
+		log "warn isolated_diagnosis_failed reason=prompt_too_long"
+		DIAGNOSIS_FALLBACK_REASON="failed (the diagnosis prompt was too long)"
+		: > "${DIAG_FILE}"
 	else
 		log "warn isolated_diagnosis_failed"
 		DIAGNOSIS_FALLBACK_REASON="failed (isolated sandbox exited non-zero)"
