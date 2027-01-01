@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/templates/cs_verdict.v1.schema.json:152 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The pattern `^[0-9]+(\\.[0-9]+)?(?!\\n)$` closes the trailing \"\\n\" case but still accepts \"12.5\\r\\n\" (or \"12\\r\\n\"). The lookahead sees \"\\r\" and passes, and `$` matches just before the final \"\\n\". The check runs at scripts/cs_verdict.py:326 via re.search.\n  WHY: A balance_adjust amount_fun carrying a newline still passes schema validation, and the new INVALID_CASES test at tests/test_cs_investigate.py:172 does not cover \"\\r\\n\". The source rated this MAJOR, which maps to high here. Only this reviewer reported it. The other two reviewers found no issues.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/templates/cs_verdict.v1.schema.json:152 | severity=high | confidence=4\n  PROBLEM: The pattern `^[0-9]+(\\.[0-9]+)?(?!\\n)$` rejects \"12.5\\n\" but accepts \"12.5\\r\\n\" (or \"12\\r\\n\"). The lookahead sees \"\\r\" and passes, and `$` matches before the final \"\\n\". The check runs at scripts/cs_verdict.py:326 via re.search.\n  WHY: A newline-carrying money-amount string still passes validation, and the added INVALID_CASES test does not cover \"\\r\\n\". The reviewer suggested `(?!\\r?\\n)` plus a \"12.5\\r\\n\" test case. The source rated this MAJOR.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9e6e7c6452722aedf3fc3d4c5f4337f6311da75e2049e5c3e83f0add3bd5ab21",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12862,
+    "run_id": "53183812610",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53183812610",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101191534_2d2aa72417",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12862,
+    "run_id": "53183812610"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T19:15:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
