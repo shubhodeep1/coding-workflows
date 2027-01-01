@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12777,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12777\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12789\",\"pr_number\":12789,\"branch\":\"ai/issue-12777\",\"run_id\":\"53087933136\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53087933136\",\"changed_files\":[\".github/workflows/memory_maintenance.yml\",\"README.md\",\"agents.d/12777-memory-compaction-trusted-checkout.md\",\"changelog.d/12777-memory-compaction-trusted-checkout.md\",\"tests/test_memory_learnings_claude_engine.py\",\"tests/test_memory_maintenance_contract_noop.py\"]}",
+  "fingerprint": "7cf33621441b14a189049dbb9ab8d109e6fd9c125d55dc130ceed1dc6057283c",
+  "lineage": {
+    "issue_number": 12777,
+    "parent_ids": [],
+    "pr_number": 12789,
+    "run_id": "53087933136",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53087933136",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12789"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270101050721_3e69f4bfdb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12777,
+    "level": "run",
+    "pr_number": 12789,
+    "run_id": "53087933136"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12777: https://github.com/shubhodeep1/coding-workflows/pull/12789",
+  "timestamps": {
+    "created_at": "2027-01-01T05:07:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
