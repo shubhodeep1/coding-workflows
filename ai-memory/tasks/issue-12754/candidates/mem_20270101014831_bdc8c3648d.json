@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which validation-harness templates should move from the hard-coded Node 20 base to a Node 22 default?\nChoices:\n- A: Both `node-hardhat-solidity` and `node-runtime`. Both hard-code `node:20-bookworm`, and the documented plan default (Q-OQ4 in `docs/completed/orchestrator-validation-resilience-plan.md`) is Node 22. (RECOMMENDED)\n- B: Only `node-hardhat-solidity`, the template that failed here. `node-runtime` stays on Node 20 until a consumer fails on it.\n- C: Build nothing; close this issue as not planned. The failure was caused by the consumer's toolchain choice, not by the shared harness.\nQ2: Besides raising the default base image to Node 22, what else should this change include?\nChoices:\n- A: Only the default bump to `node:22-bookworm`, plus regression tests that check the rendered `FROM` line. No new manifest slot and no preflight.\n- B: The default bump plus an optional `slots.node_version` override. The renderer checks it strictly against a pattern in `enforce_shell_safe_manifest`, reports only the JSON pointer on rejection, and documents it in `slot_manifest.schema.json`. It comes with regression tests for the default, an override and injection attempts.\n- C: Everything in B, plus a build-time `RUN` in the hardhat Dockerfile. When `node_modules/@nomicfoundation/edr` exists, it loads the module and fails the image build with a `harness_error:` message if the native binding does not load, plus a test that checks for this guard. (RECOMMENDED)\n**Note:** if Q1 is B, the `node_version` slot in B or C applies only to the `node-hardhat-solidity` template.",
+  "fingerprint": "dfb81617fbfa6e357dbc720299835d7eef24da742bf3670afa8381365bf18363",
+  "lineage": {
+    "issue_number": 12754,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53071111887",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53071111887",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20270101014831_bdc8c3648d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12754,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53071111887"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12754 needs clarification",
+  "timestamps": {
+    "created_at": "2027-01-01T01:48:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
