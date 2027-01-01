@@ -3075,11 +3075,13 @@ def _fetch_jobs_for_slow_successful_runs(
         run_id = _to_int(row.get("run_id"), 0)
         live_run = live_runs[(repository, run_id, max(1, _to_int(row.get("run_attempt"), 1)))]
         if reserve_guard is not None:
+            # Tick first so a periodic re-read also runs on skip paths and
+            # its fresh balance gates this row.
+            reserve_guard.tick()
             if reserve_guard.below_reserve():
                 row["jobs_fetch_status"] = JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE
                 _set_diagnostic_failure_reason(row, "jobs", None)
                 continue
-            reserve_guard.tick()
         try:
             jobs = list_jobs_for_run(
                 repository,
@@ -3355,6 +3357,10 @@ def _classify_log_download_exception(exc: Exception) -> str:
     if error_text.startswith(f"{MISSING_LOG_ARCHIVE_MARKER} "):
         return "missing_archive"
     if _is_retryable_log_archive_exception(exc):
+        return "transient_failure"
+    # The primary limit is no longer retried, but it resets hourly, so the
+    # reported status stays "transient_failure" as before (Refs #12791).
+    if _is_primary_rate_limit_text(error_text):
         return "transient_failure"
     return "failure"
 
@@ -5207,6 +5213,7 @@ def build_pat_budget_report(
     runs: list[dict[str, Any]], day: datetime, token: str,
     archive_cache: dict[tuple[str, int], bytes | Exception] | None,
     *, incomplete_listing: bool = False,
+    reserve_guard: _CollectorReserveGuard | None = None,
 ) -> str:
     """Rank yesterday's job-end quota deltas using the existing run listing.
 
@@ -5214,6 +5221,8 @@ def build_pat_budget_report(
     report. Fetch at most one log archive per eligible run (up to 1500 API
     reads), reusing already-fetched archives; missing logs/partial listings
     produce a labelled partial report rather than an invented total.
+    With reserve_guard below the PAT reserve floor, an archive not already
+    fetched is skipped and counted as unavailable (Refs #12791).
     """
     day_end = day + timedelta(days=1)
     eligible = [
@@ -5247,6 +5256,11 @@ def build_pat_budget_report(
         run_id = _to_int(run.get("run_id"), 0)
         filename = str(run.get("workflow_path") or "").split("@", 1)[0].rsplit("/", 1)[-1]
         identity = (repository, run_id)
+        if reserve_guard is not None and (archive_cache is None or identity not in archive_cache):
+            reserve_guard.tick()
+            if reserve_guard.below_reserve():
+                missing += 1
+                continue
         try:
             archive = _fetch_run_log_archive(
                 repository, run_id, token=token,
@@ -5410,13 +5424,16 @@ def export_categorized_logs(
         if not repository or run_id <= 0:
             continue
         if reserve_guard is not None and (log_archive_cache is None or identity not in log_archive_cache):
-            # PAT reserve floor: a download the notable-log loop did not
-            # already fetch is optional; skip it below the reserve.
-            if reserve_guard.below_reserve():
-                if run.get("log_download_status") == "not_selected":
-                    run["log_download_status"] = JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE
-                continue
+            # PAT reserve floor: only a download for a run the notable-log
+            # loop did not select is optional; selected runs (for example
+            # memory-cached failures) are still fetched.
             reserve_guard.tick()
+            if reserve_guard.below_reserve() and run.get("log_download_status") in {
+                "not_selected",
+                JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE,
+            }:
+                run["log_download_status"] = JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE
+                continue
         try:
             payload = _fetch_run_log_archive(
                 repository,
@@ -6138,6 +6155,8 @@ def main(argv: list[str] | None = None) -> int:
                         _set_diagnostic_failure_reason(canonical, "logs", None)
                     continue
 
+        # Tick first so a periodic re-read's fresh balance gates this run.
+        reserve_guard.tick()
         if run.get("_success_sampled"):
             if reserve_guard.below_reserve():
                 # Optional sampled-success download skipped under the PAT
@@ -6150,7 +6169,6 @@ def main(argv: list[str] | None = None) -> int:
                     skipped_canonical["log_download_status"] = JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE
                     _set_diagnostic_failure_reason(skipped_canonical, "logs", None)
                 continue
-        reserve_guard.tick()
         try:
             payload = _fetch_run_log_archive(repository, run_id, token=token, cache=log_archive_cache)
             full_logs = _extract_full_logs_with_diagnostics(run, payload)
@@ -6332,6 +6350,7 @@ def main(argv: list[str] | None = None) -> int:
         budget_report = build_pat_budget_report(
             run_rows, pat_budget_day_utc, token, log_archive_cache,
             incomplete_listing=pat_budget_listing_incomplete,
+            reserve_guard=reserve_guard,
         )
         Path(args.pat_budget_output).write_text(budget_report, encoding="utf-8")
     if args.log_output_dir:

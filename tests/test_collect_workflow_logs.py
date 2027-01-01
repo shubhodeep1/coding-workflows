@@ -9923,6 +9923,50 @@ def test_gh_api_secondary_rate_limit_still_retried():
 	assert collector._is_retryable_log_archive_exception(RuntimeError("gh api failed (exit=1): HTTP 502")) is True
 
 
+def test_primary_rate_limit_log_failure_still_classified_transient():
+	exc = RuntimeError("HTTP 403: API rate limit exceeded for user ID 1.")
+	assert collector._classify_log_download_exception(exc) == "transient_failure"
+	assert collector._classify_log_download_exception(RuntimeError("HTTP 404: Not Found")) == "failure"
+
+
+def test_collector_gh_reserve_gates_pat_budget_archives():
+	day = datetime(2026, 10, 5, tzinfo=timezone.utc)
+	rows = [
+		{
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"run_attempt": 1,
+			"workflow_path": ".github/workflows/review_autofix.yml",
+			"created_at": "2026-10-05T12:00:00Z",
+			"updated_at": "2026-10-05T12:30:00Z",
+			"origin_trust": "trusted",
+		}
+		for run_id in (41, 42)
+	]
+	guard = collector._CollectorReserveGuard("", 1000)
+	guard.remaining = 5
+	with patch.object(collector, "_fetch_run_log_archive") as archives:
+		report = collector.build_pat_budget_report(rows, day, "token", None, reserve_guard=guard)
+	assert archives.call_count == 0
+	assert "2 archives unavailable" in report
+	assert "Partial" in report
+	# An archive already fetched this run is reused even below the reserve.
+	buffer = io.BytesIO()
+	with zipfile.ZipFile(buffer, "w") as archive:
+		archive.writestr("1_build.txt", "no budget lines\n")
+	cache = {("owner/repo", 41): buffer.getvalue()}
+	with patch.object(collector, "_fetch_run_log_archive", return_value=buffer.getvalue()) as archives:
+		report = collector.build_pat_budget_report(rows, day, "token", cache, reserve_guard=guard)
+	assert archives.call_count == 1
+	assert "1 archives unavailable" in report
+	# At a healthy budget both archives are fetched.
+	guard.remaining = 5000
+	with patch.object(collector, "_fetch_run_log_archive", return_value=buffer.getvalue()) as archives:
+		report = collector.build_pat_budget_report(rows, day, "token", None, reserve_guard=guard)
+	assert archives.call_count == 2
+	assert "0 archives unavailable" in report
+
+
 def main() -> int:
 	# Same isolation as the autouse fixture, for this non-pytest runner.
 	os.environ.setdefault("COLLECTOR_GH_RESERVE_CALLS", "0")
