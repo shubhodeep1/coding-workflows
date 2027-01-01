@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:2815-2816 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The absent-CI streak guard `[ \"${PR_CHECKS_RUNS_READ:-}\" != \"false\" ]` also accepts `PR_CHECKS_RUNS_READ=disabled` (and `\"\"`), which is the state when AUTO_MERGE_WAIT_WORKFLOWS is empty/none/off and no runs listing is read (set at scripts/pr_checks_lib.sh:1667). The hand-off can therefore fire while a CI run is queued or running.\n  WHY: README.md:3612 and changelog.d/wfopt-2027-01-01-absent-ci-handoff.md promise \"no CI run queued or running\" and \"a readable runs listing\", so the code contradicts the docs. The terminal contract is unchanged (timeout outcome plus the final-CI-merge-pending mark), so this is not a merge-safety defect. All four reviewers rated it NIT (mapped to low). Suggested fix: use `= \"true\"`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Where README already describes the `AUTOFIX_AUTO_MERGE_CHECKS` line or its reasons, add the new reason tokens.\" (issue #12792, Changes step 4)\n  expected_change_site: README.md line 261, the AUTO_MERGE_CHECKS_WAIT_MINUTES row of the \"#### Variables\" table\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: No diff hunk touches README.md line 261, which still says `outcome=failed|timeout` with no mention of reason=budget_exhausted, reason=budget_exhausted_state or reason=ci_absent_handoff, or of the early hand-off, although the tokens were added to the AUTO_MERGE_REQUIRED_CI_CHECK row (line 263) and the Required Variables row (line 3612). Severity NIT, partly covered.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pr_checks_lib.sh:2815-2816 | severity=low (NIT) | confidence=4\n  PROBLEM: The guard `!= \"false\"` accepts PR_CHECKS_RUNS_READ=\"disabled\" when AUTO_MERGE_WAIT_WORKFLOWS is empty/none/off, so the absent-CI streak builds without any runs listing having been read.\n  WHY: README.md:3612 and the changelog promise a readable runs listing and no queued or running CI run. A consumer with a CI run queued more than 15 minutes can hit reason=ci_absent_handoff early. The result is still a marked timeout and not a merge-safety defect. Fix: `= \"true\"` or change the docs.\n- TASK_GAP: Requirement: \"Where README already describes the `AUTOFIX_AUTO_MERGE_CHECKS` line or its reasons, add the new reason tokens.\" (issue #12792, Changes step 4)\n  Expected change site: README.md line 261 (AUTO_MERGE_CHECKS_WAIT_MINUTES row)\n  Evidence of absence: No hunk touches line 261, and the new tokens appear only at lines 263 and 3612. Severity NIT, confidence 2.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/pr_checks_lib.sh:2815-2816 | severity=low (NIT) | confidence=4\n  PROBLEM: `_pr_head_ci_runs_pending` sets PR_CHECKS_RUNS_READ=\"disabled\" (line 1667) for AUTO_MERGE_WAIT_WORKFLOWS none/off/empty, and the guard lets that value through, so queued or running CI runs are invisible and the hand-off can fire.\n  WHY: The code comment, README line 3612 and the changelog require a readable runs listing. This is a doc/behavior mismatch, not a merge-safety defect. Fix: `= \"true\"`.\n- TASK_GAP: Requirement: \"Where README already describes the AUTOFIX_AUTO_MERGE_CHECKS line or its reasons, add the new reason tokens.\" (issue #12792, Changes step 4)\n  Expected change site: README.md line 261 (AUTO_MERGE_CHECKS_WAIT_MINUTES row), possibly a new row next to it\n  Evidence of absence: The tokens are only at lines 263 and 3612, and line 261 has no hunk. Mild gap. Severity NIT, confidence 2.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:1665-1668, 2815-2816 | severity=low (NIT) | confidence=4\n  PROBLEM: The absent-CI streak treats a disabled runs listing as evidence that no workflow run is pending.\n  WHY: With AUTO_MERGE_WAIT_WORKFLOWS=none no listing is read and PR_CHECKS_RUNS_PENDING stays 0, so the hand-off can fire while CI is queued or running, contrary to README.md:3612 and the changelog. The merge-pending resume still checks required CI before merging. Fix: `= \"true\"`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:2816 (also 1658/1662/1667; README.md:3612; changelog.d/wfopt-2027-01-01-absent-ci-handoff.md line 2) | severity=low (NIT) | confidence=4\n  PROBLEM: The guard `!= \"false\"` admits PR_CHECKS_RUNS_READ=disabled and \"\" (the value orchestrate_poll_process.sh resets it to at lines 4507/59131), so the hand-off fires with no readable runs listing.\n  WHY: README.md:3612 and the changelog contradict the implemented condition. The terminal contract is unchanged (timeout outcome, final-CI-merge-pending mark, return 1), so this is a documentation-accuracy gap, not a merge-safety defect. Fix: `= \"true\"`.\n- TASK_GAP: Requirement: \"Where README already describes the `AUTOFIX_AUTO_MERGE_CHECKS` line or its reasons, add the new reason tokens.\" (issue #12792, Changes step 4)\n  Expected change site: README.md line 261 (AUTO_MERGE_CHECKS_WAIT_MINUTES row)\n  Evidence of absence: Line 261 has no diff hunk and mentions none of the three new reasons or the early hand-off. Only line 263 was updated, and the variable row at line 3612 is correct. Severity NIT, confidence 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fbf131342f06c9a5d3cdd9c1a064b2ee9ffc474a7699b51327a1d37e4d2e5455",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12815,
+    "run_id": "53105777962",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53105777962",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101073738_51db425136",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12815,
+    "run_id": "53105777962"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T07:37:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
