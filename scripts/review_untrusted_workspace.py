@@ -622,6 +622,68 @@ def hidden_build_note(manifest):
 	return "\n".join(lines)
 
 
+# allowed() also refuses every path with "secret" or "credential" in a
+# component, which hides ordinary committed files (a contract test, a
+# changelog fragment). The project judge read that absence as "missing from
+# the branch" and filed a fix-up for merged work (coding-workflows #12741).
+MAX_HIDDEN_NAMED_NOTE_FILES = 40
+
+
+def hidden_named_files_path(manifest):
+	return manifest.with_name(manifest.name + ".hidden_named_files.json")
+
+
+def _reportable_hidden_named_file(name):
+	"""True for a plain path that only its "secret"/"credential" name hides."""
+	if not isinstance(name, str) or len(name) > MAX_HIDDEN_BUILD_NOTE_KEY_LEN or not re.fullmatch(r"[A-Za-z0-9._/-]+", name):
+		return False
+	parts = PurePosixPath(name).parts
+	if not parts or name.startswith("/") or "." in parts or ".." in parts:
+		return False
+	if not any("secret" in part.lower() or "credential" in part.lower() for part in parts):
+		return False
+	admitted_dot = len(parts) >= 3 and parts[:2] in ((".github", "workflows"), (".github", "actions"))
+	return not any((part.startswith(".") and not (admitted_dot and position == 0)) or part.lower() in EXCLUDED
+		or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) or _key_material_template_name(part) for position, part in enumerate(parts))
+
+
+def hidden_named_files(tracked):
+	"""Sorted committed files the snapshot hides for a secret-like name.
+
+	Paths only; file contents are never read.
+	"""
+	return sorted({name for name in tracked if _reportable_hidden_named_file(name)})
+
+
+def hidden_named_files_note(manifest):
+	"""Return the prompt note for files hidden for their name, or ""."""
+	try:
+		data = json.loads(hidden_named_files_path(manifest).read_text(encoding="utf-8"))
+	except (OSError, ValueError, UnicodeError):
+		return ""
+	if not isinstance(data, list):
+		return ""
+	entries = hidden_named_files(data)
+	if not entries:
+		return ""
+	lines = [
+		"## Files left out of this sandbox copy because of their name",
+		"",
+		("This sandbox's copy of the repository leaves out every file whose path contains `secret` or `credential`, even ordinary committed files. "
+			"These files are committed at this commit but are not visible to you here:"),
+		"",
+	]
+	lines += [f"- `{name}`" for name in entries[:MAX_HIDDEN_NAMED_NOTE_FILES]]
+	if len(entries) > MAX_HIDDEN_NAMED_NOTE_FILES:
+		lines.append(f"- ...and {len(entries) - MAX_HIDDEN_NAMED_NOTE_FILES} more")
+	lines += [
+		"",
+		("Their absence from your copy is not evidence that they are missing from the branch, and you cannot check their contents. "
+			"Do not report them as missing and do not create work to restore them on that basis."),
+	]
+	return "\n".join(lines)
+
+
 def synthetic_git_config_path(manifest):
 	return manifest.with_name(manifest.name + ".git_config.sha256")
 
@@ -838,11 +900,17 @@ def snapshot(host, workspace, manifest, host_git_dir=None, skip_oversized=False,
 		granted_paths_path(manifest).write_text(json.dumps(sorted(effective_granted)), encoding="utf-8")
 	# Count only tracked files still present in the worktree (an unstaged
 	# deletion was not hidden by the snapshot, it was absent).
-	hidden_dirs = hidden_build_output_dirs({name for name in tracked if os.path.lexists(host / name)})
+	present_tracked = {name for name in tracked if os.path.lexists(host / name)}
+	hidden_dirs = hidden_build_output_dirs(present_tracked)
 	hidden_build_dirs_path(manifest).write_text(json.dumps(hidden_dirs, sort_keys=True), encoding="utf-8")
 	if hidden_dirs:
 		# A count only: paths are PR-controlled and stay out of workflow logs.
 		print(f"REVIEW_ISOLATION_SNAPSHOT hidden_build_dirs={len(hidden_dirs)}", file=sys.stderr)
+	hidden_named = hidden_named_files(present_tracked)
+	hidden_named_files_path(manifest).write_text(json.dumps(hidden_named), encoding="utf-8")
+	if hidden_named:
+		# A count only, for the same reason.
+		print(f"REVIEW_ISOLATION_SNAPSHOT hidden_named_files={len(hidden_named)}", file=sys.stderr)
 	manifest.write_text(json.dumps(baseline), encoding="utf-8")
 	# A local, unauthenticated Git database supports editor diff commands.
 	# It is synthetic, and is never copied back to the host.
@@ -1420,10 +1488,14 @@ def main():
 	if sys.argv[1:2] == ["hidden-note"]:
 		if len(sys.argv) != 3:
 			raise SystemExit(2)
-		try:
-			note = hidden_build_note(Path(sys.argv[2]))
-		except Exception:  # noqa: BLE001 - the note is advisory; never fail the run
-			note = ""
+		# Each note fails open on its own, so one cannot drop the other.
+		note_parts = []
+		for note_builder in (hidden_build_note, hidden_named_files_note):
+			try:
+				note_parts.append(note_builder(Path(sys.argv[2])))
+			except Exception:  # noqa: BLE001 - the note is advisory; never fail the run
+				pass
+		note = "\n\n".join(part for part in note_parts if part)
 		if note:
 			print(note)
 		return
