@@ -1,0 +1,76 @@
+{
+  "deferred": [],
+  "running": [
+    {
+      "github_issue": 12868,
+      "head_branch": "ai/issue-12868",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53194695551",
+      "issue_status": "review-blocked",
+      "local_id": "test-issue",
+      "phase": "ai:review-blocked",
+      "run_id": 53194695551,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T20:24:37Z",
+      "substate": "Succeeded",
+      "tracking_issue": 12876,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    }
+  ],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2027-01-01T20:43:46Z",
+  "totals": {
+    "deferred": 0,
+    "running": 1,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0
+    },
+    "tracking_issues": 2
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 4,
+      "integration_ahead_by": "6",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 1,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12791,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2027-01-01.md",
+      "total_waves": 5,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "0",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 1,
+        "skipped": 0
+      },
+      "number": 12876,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[E2E Smoke Test] Review-Blocked Simulation (run 53180218556)",
+      "total_waves": 1,
+      "wave_complete": false
+    }
+  ]
+}
