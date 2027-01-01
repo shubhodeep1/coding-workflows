@@ -1252,8 +1252,13 @@ def test_wrapper_runs_an_isolated_container_and_copies_back_only_results(tmp_pat
 	proc, out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
 	assert proc.returncode == 0, proc.stderr
 	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
-	for flag in ("--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges", "--rm", "--init"):
+	for flag in ("--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges", "--init",
+			"--pids-limit 512", "--memory 4g"):
 		assert flag in run_line
+	# Issue #12882: no --rm, so `docker inspect` can say why a container died;
+	# the wrapper removes it itself.
+	assert "--rm" not in run_line.split()
+	assert any(line.startswith("rm -f prepush-gate-") for line in log.read_text(encoding="utf-8").splitlines())
 	# Docker's --tmpfs defaults to noexec; tests that run a stub script from
 	# a temp dir need exec (PR #8371 loop).
 	assert "--tmpfs /tmp:rw,exec,nosuid,nodev,size=512m" in run_line
@@ -3726,6 +3731,192 @@ def test_wrapper_prints_no_container_log_tail_on_zero_exit(tmp_path):
 	assert proc.returncode == 0, proc.stderr
 	assert "phase=container_log" not in proc.stderr
 	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
+
+
+# --- killed containers: inspect, one retry, cleanup (issue #12882) ------------------
+
+KILL_DOCKER = r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "__LOG__"
+case "$1" in
+	run)
+		n=$(( $(cat "__LOG__.runs" 2>/dev/null || echo 0) + 1 ))
+		echo "$n" > "__LOG__.runs"
+		results=""
+		for arg in "$@"; do
+			case "$arg" in
+				type=bind,src=*,dst=/results) results="${arg#type=bind,src=}"; results="${results%,dst=/results}" ;;
+			esac
+		done
+		[ -z "__SLEEP__" ] || { : > "__LOG__.started"; exec sleep __SLEEP__; }
+		if [ "$n" -le __KILLS__ ]; then
+			echo "Killed"
+			exit __RC__
+		fi
+		printf '{"schema": "prepush_test_gate.v1", "status": "pass", "ran": ["x"]}\n' > "$results/result.json"
+		printf '## Pre-push test gate\n' > "$results/summary.md"
+		;;
+	inspect) printf '%s\n' "__STATE__" ;;
+esac
+exit 0
+'''
+
+
+def _kill_env(tmp_path: Path, kills: int = 99, rc: int = 137, state: str = "false 137", sleep: str = "") -> tuple[dict[str, str], Path]:
+	env, log = _wrapper_env(tmp_path)
+	fake = tmp_path / "bin" / "docker"
+	fake.write_text(KILL_DOCKER.replace("__LOG__", str(log)).replace("__KILLS__", str(kills)).replace("__RC__", str(rc))
+		.replace("__STATE__", state).replace("__SLEEP__", sleep), encoding="utf-8")
+	return env, log
+
+
+def _fake_clock(bin_dir: Path, step: int) -> None:
+	"""A `date` whose every call is <step> seconds after the previous one."""
+	date = bin_dir / "date"
+	date.unlink()
+	counter = bin_dir.parent / "clock.count"
+	date.write_text(f'''#!/bin/sh
+n=$(( $(cat "{counter}" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "{counter}"
+echo $(( 1800000000 + n * {step} ))
+''', encoding="utf-8")
+	date.chmod(0o755)
+
+
+def _run_lines(log: Path) -> list[str]:
+	return [line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run ")]
+
+
+def _run_wrapper_minutes(tmp_path: Path, worktree: Path, env: dict[str, str], minutes: str = "2", *extra: str):
+	out = tmp_path / "out"
+	base = _git(worktree, "rev-parse", "HEAD~1")
+	proc = subprocess.run(["bash", str(WRAPPER), "--worktree", str(worktree), "--module", str(MODULE_PATH), "--image", "gate-image:test",
+		"--base", base, "--out-dir", str(out), "--timeout-minutes", minutes, *extra], capture_output=True, text=True, env=env, timeout=120)
+	return proc, out
+
+
+@pytest.mark.parametrize("state, reason, oom", [
+	("true 137", "container_oom", "true"),
+	("false 137", "container_rc_137", "false"),
+	("", "container_rc_137", "unknown"),
+	("forged; rm -rf / 137", "container_rc_137", "unknown"),
+])
+def test_wrapper_reports_container_oom_from_docker_inspect(tmp_path, state, reason, oom):
+	worktree = _worktree(tmp_path)
+	env, log = _kill_env(tmp_path, state=state)
+	proc, out = _run_wrapper_minutes(tmp_path, worktree, env)
+	assert proc.returncode == 0, proc.stderr
+	result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+	assert result["status"] == "unverified" and result["reason"] == reason
+	exit_code = "137" if oom != "unknown" else "unknown"
+	assert f"PREPUSH_TEST_GATE phase=wrapper outcome=container_state oom={oom} exit_code={exit_code} rc=137" in proc.stderr
+	inspects = [line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("inspect ")]
+	assert inspects and all("{{.State.OOMKilled}} {{.State.ExitCode}}" in line for line in inspects)
+
+
+def test_wrapper_retries_a_killed_container_once_with_one_shard(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _kill_env(tmp_path, kills=1, state="true 137")
+	# The first call takes 60 s of its 420 s wall (3 * 60 + 240).
+	_fake_clock(tmp_path / "bin", 60)
+	proc, out = _run_wrapper_minutes(tmp_path, worktree, env, "3", "--shards", "4")
+	assert proc.returncode == 0, proc.stderr
+	assert "PREPUSH_TEST_GATE phase=wrapper outcome=retry reason=container_oom shards=1" in proc.stderr
+	runs = _run_lines(log)
+	assert len(runs) == 2
+	assert "--shards 4" in runs[0] and "--timeout-minutes 3" in runs[0]
+	assert "--shards 1" in runs[1] and "--shards 4" not in runs[1]
+	# The retry fits inside the first call's wall: (420 - 60 - 240) / 60 minutes.
+	assert "--timeout-minutes 2 " in runs[1]
+	walls = [int(m) for m in gate.re.findall(r"PREPUSH_TEST_GATE_WALL_END_EPOCH=([0-9]+)", "\n".join(runs))]
+	assert walls == [1800000000 + 60 + 420, 1800000000 + 180 + 360]
+	for flag in ("--network none", "--read-only", "--cap-drop ALL", "--memory 4g"):
+		assert flag in runs[1]
+	result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+	assert result["status"] == "pass"
+	# A second kill stops: never a third run.
+	(tmp_path / "again").mkdir()
+	env, log = _kill_env(tmp_path / "again", kills=99, state="false 137")
+	proc, out = _run_wrapper_minutes(tmp_path / "again", worktree, env, "3")
+	assert len(_run_lines(log)) == 2 and proc.stderr.count("outcome=retry ") == 1
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["reason"] == "container_rc_137"
+
+
+@pytest.mark.parametrize("rc", [1, 124, 139])
+def test_wrapper_does_not_retry_other_exit_codes(tmp_path, rc):
+	worktree = _worktree(tmp_path)
+	env, log = _kill_env(tmp_path, rc=rc, state=f"false {rc}")
+	proc, out = _run_wrapper_minutes(tmp_path, worktree, env)
+	assert len(_run_lines(log)) == 1 and "outcome=retry" not in proc.stderr
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["reason"] == f"container_rc_{rc}"
+
+
+def test_wrapper_skips_the_retry_without_time_left_or_a_clock(tmp_path):
+	worktree = _worktree(tmp_path)
+	# --timeout-minutes 1: after 200 s of the 300 s wall no module minute is left.
+	env, log = _kill_env(tmp_path, state="true 137")
+	_fake_clock(tmp_path / "bin", 200)
+	proc, out = _run_wrapper_minutes(tmp_path, worktree, env, "1")
+	assert len(_run_lines(log)) == 1
+	assert "outcome=retry_skipped reason=container_oom detail=no_time" in proc.stderr
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["reason"] == "container_oom"
+	(tmp_path / "clock").mkdir()
+	env, log = _kill_env(tmp_path / "clock", state="false 137")
+	(tmp_path / "clock" / "bin" / "date").unlink()
+	(tmp_path / "clock" / "bin" / "date").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+	(tmp_path / "clock" / "bin" / "date").chmod(0o755)
+	proc, out = _run_wrapper_minutes(tmp_path / "clock", worktree, env, "3")
+	assert len(_run_lines(log)) == 1
+	assert "outcome=retry_skipped reason=container_rc_137 detail=clock_unavailable" in proc.stderr
+
+
+def test_wrapper_does_not_retry_a_surviving_container(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _kill_env(tmp_path, state="true 137")
+	fake = tmp_path / "bin" / "docker"
+	fake.write_text(fake.read_text(encoding="utf-8").replace('\tinspect)', '\tps) echo deadbeef ;;\n\tinspect)'), encoding="utf-8")
+	proc, out = _run_wrapper_minutes(tmp_path, worktree, env, "3")
+	assert len(_run_lines(log)) == 1 and "outcome=retry" not in proc.stderr
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["reason"] == "container_survived"
+
+
+def _removals(log: Path) -> int:
+	return sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("rm -f prepush-gate-"))
+
+
+def test_wrapper_removes_the_container_on_every_exit_path(tmp_path):
+	worktree = _worktree(tmp_path)
+	# Success and a failed run.
+	for label, kills in (("ok", 0), ("fail", 99)):
+		(tmp_path / label).mkdir()
+		env, log = _kill_env(tmp_path / label, kills=kills, rc=1, state="false 1")
+		proc, _out = _run_wrapper_minutes(tmp_path / label, worktree, env)
+		assert proc.returncode == 0, proc.stderr
+		assert _removals(log) >= 1, label
+	# The wrapper's own timeout fired (a fake `timeout` that returns 124).
+	(tmp_path / "timeout").mkdir()
+	env, log = _kill_env(tmp_path / "timeout")
+	fake_timeout = tmp_path / "timeout" / "bin" / "timeout"
+	fake_timeout.unlink()
+	fake_timeout.write_text("#!/bin/sh\nexit 124\n", encoding="utf-8")
+	fake_timeout.chmod(0o755)
+	proc, out = _run_wrapper_minutes(tmp_path / "timeout", worktree, env)
+	assert _removals(log) >= 1
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["reason"] == "container_rc_124"
+	# The wrapper stopped by its caller (SIGTERM) while the container runs.
+	(tmp_path / "term").mkdir()
+	env, log = _kill_env(tmp_path / "term", sleep="60")
+	base = _git(worktree, "rev-parse", "HEAD~1")
+	wrapper = subprocess.Popen(["bash", str(WRAPPER), "--worktree", str(worktree), "--module", str(MODULE_PATH), "--image", "gate-image:test",
+		"--base", base, "--out-dir", str(tmp_path / "term" / "out"), "--timeout-minutes", "2"], env=env,
+		stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+	started = Path(str(log) + ".started")
+	deadline = time.time() + 60
+	while not started.exists() and time.time() < deadline and wrapper.poll() is None:
+		time.sleep(0.1)
+	assert started.exists()
+	wrapper.send_signal(signal.SIGTERM)
+	assert wrapper.wait(timeout=30) == 143
+	assert _removals(log) >= 1
 
 
 def test_hard_end_while_planning_the_baseline_target_rerun_keeps_collected_results(tmp_path, monkeypatch):

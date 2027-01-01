@@ -1281,12 +1281,16 @@ def test_final_ci_repair_runs_named_tests_the_gate_did_not_select(tmp_path):
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	assert _named_list(tmp_path) == NAMED + "\n"
 	docker_log = (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
-	assert docker_log.count("--tests-file /inputs/tests.txt") == 2
+	# Issue #12882: named1 and named2 run the named tests alone (one shard);
+	# the wider run1 is skipped, run2 keeps the --tests-file selection.
+	assert docker_log.count("--tests-only /gate/tests.txt") == 2
+	assert docker_log.count("--tests-file /inputs/tests.txt") == 1
 	assert "phase=integration outcome=final_ci_tests named=1" in proc.stderr
 	assert "outcome=final_ci_named named=1 failed=1 not_run=0 promoted=1" in proc.stderr
+	assert "outcome=final_ci_named_first failed=1 wider=skipped" in proc.stderr
 	resolver = (_work(tmp_path) / "resolver.log").read_text(encoding="utf-8").splitlines()
-	assert len(resolver) == 1 and resolver[0].endswith("/run1/result.json --final-ci")
-	result = json.loads((tmp_path / "runtime" / "prepush_gate_integration" / "run1" / "result.json").read_text(encoding="utf-8"))
+	assert len(resolver) == 1 and resolver[0].endswith("/named1/result.json --final-ci")
+	result = json.loads((tmp_path / "runtime" / "prepush_gate_integration" / "named1" / "result.json").read_text(encoding="utf-8"))
 	assert result["status"] == "fail"
 	assert [(f["file"], f["names"]) for f in result["failures"]] == [(NAMED_FILE, [NAMED.split("::")[1]])]
 	assert "merge-base: not_run" in result["failures"][0]["tail"]
@@ -1300,7 +1304,7 @@ def test_final_ci_repair_runs_named_tests_the_gate_did_not_select(tmp_path):
 	# The resolver's allow-list accepts the named file only through the named list.
 	changed = tmp_path / "changed.txt"
 	changed.write_text("lib/a.py\n", encoding="utf-8")
-	run1 = tmp_path / "runtime" / "prepush_gate_integration" / "run1" / "result.json"
+	run1 = tmp_path / "runtime" / "prepush_gate_integration" / "named1" / "result.json"
 	step = tmp_path / "support" / "scripts" / STEP_SCRIPT.name
 	listed = {}
 	for label, named in (("off", ""), ("on", str(tmp_path / "runtime" / "prepush_gate_integration" / "final_ci_tests.txt"))):
@@ -1317,8 +1321,8 @@ def test_final_ci_repair_promotes_a_named_inherited_failure(tmp_path):
 	proc = _run_step(tmp_path, repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	resolver = (_work(tmp_path) / "resolver.log").read_text(encoding="utf-8").splitlines()
-	assert len(resolver) == 1 and resolver[0].endswith("/run1/result.json --final-ci")
-	result = json.loads((tmp_path / "runtime" / "prepush_gate_integration" / "run1" / "result.json").read_text(encoding="utf-8"))
+	assert len(resolver) == 1 and resolver[0].endswith("/named1/result.json --final-ci")
+	result = json.loads((tmp_path / "runtime" / "prepush_gate_integration" / "named1" / "result.json").read_text(encoding="utf-8"))
 	assert result["status"] == "fail" and result["inherited"] == []
 	assert result["failures"][0]["file"] == NAMED_FILE
 	assert result["failures"][0]["names"] == ["test_other", "test_workflows_do_not_interpolate_secrets_into_remote_urls"]
@@ -1399,6 +1403,9 @@ def test_final_ci_repair_without_check_run_context_keeps_the_gate_selection(tmp_
 	assert "::warning::PREPUSH_TEST_GATE final-CI repair could not read the tests" in proc.stderr
 	assert "--tests-file" not in (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
 	assert "outcome=final_ci_named" not in proc.stderr
+	# No named list: exactly one wrapper call, no named-first run (issue #12882).
+	assert _docker_runs(tmp_path) == 1
+	assert not (tmp_path / "runtime" / "prepush_gate_integration" / "named1").exists()
 	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=not_reproduced marker=posted" in proc.stdout
 
 
@@ -1419,6 +1426,89 @@ def test_final_ci_repair_resolves_a_unique_bare_test_name(tmp_path):
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	assert _named_list(tmp_path) == "tests/test_b.py::test_unique_name\n"
 	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=not_reproduced marker=posted" in proc.stdout
+
+
+# --- issue #12882: named tests first; a killed container is not the attempt -----
+
+KILLED = dict(_result("unverified", unverified=[{"item": "gate", "reason": "container_oom"}]), reason="container_oom")
+
+
+def test_final_ci_repair_runs_named_tests_first_when_the_wider_run_is_killed(tmp_path):
+	# PR #12793 replay: the wider selection's container is killed (code 137),
+	# but the named test alone fails on the head, so the repair runs at once.
+	killed_137 = dict(_result("unverified", unverified=[{"item": "gate", "reason": "container_rc_137"}]), reason="container_rc_137")
+	queue = [_named_result("pass", "fail"), _named_result("pass", "pass"), _named_result("pass", "pass"), killed_137]
+	repo, env, github_env, head = _setup_named(tmp_path, queue)
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	gate_dir = tmp_path / "runtime" / "prepush_gate_integration"
+	assert "outcome=final_ci_named_first failed=1 wider=skipped" in proc.stderr
+	resolver = (_work(tmp_path) / "resolver.log").read_text(encoding="utf-8").splitlines()
+	assert len(resolver) == 1 and resolver[0].endswith("/named1/result.json --final-ci")
+	assert not (gate_dir / "run1").exists()
+	runs = [line for line in (_work(tmp_path) / "docker.log").read_text(encoding="utf-8").splitlines() if line.startswith("run ")]
+	# named1, named2 (both one shard, the named tests only), then the wider run2.
+	assert len(runs) == 3
+	assert all("--tests-only /gate/tests.txt" in line and "--shards 1" in line for line in runs[:2])
+	assert "--tests-only" not in runs[2] and "--tests-file /inputs/tests.txt" in runs[2]
+	repair = _git(repo, "rev-parse", "HEAD").strip()
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=committed repair={repair} attempt=2 marker=posted" in proc.stdout
+
+
+def test_final_ci_repair_infrastructure_fallback_counts_the_second_time(tmp_path):
+	repo, env, github_env, head = _setup_named(tmp_path, [KILLED])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _docker_runs(tmp_path) == 2
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=infrastructure marker=posted" in proc.stdout
+	gh_log = (_work(tmp_path) / "gh.log").read_text(encoding="utf-8")
+	assert gh_log.count("api -X POST ") == 1 and "**Final CI repair not applied** (`infrastructure`)" in gh_log
+	assert "(`container_oom`)" in gh_log
+	assert gh_log.rstrip("\n").endswith(f"<!-- ai:final-ci-repair:v1 pr=7 from={head} repair=infrastructure attempt=2 -->")
+	assert _env_lines(github_env, "INTEGRATION_TEST_REPAIR_ACTIVE")[-1] == "false"
+	assert not (_work(tmp_path) / "resolver.log").exists()
+	# The same head killed again: the marker already exists, so this counts.
+	comments = Path(env["PR_ISSUE_COMMENTS_FILE"])
+	data = json.loads(comments.read_text(encoding="utf-8"))
+	data.append({"id": 3, "user": {"login": "pipeline", "type": "User"}, "created_at": "2026-11-06T12:30:00Z",
+		"body": f"x\n\n<!-- ai:final-ci-repair:v1 pr=7 from={head} repair=infrastructure attempt=2 -->"})
+	comments.write_text(json.dumps(data), encoding="utf-8")
+	(_work(tmp_path) / "gh.log").write_text("", encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=unverified marker=posted" in proc.stdout
+	gh_log = (_work(tmp_path) / "gh.log").read_text(encoding="utf-8")
+	assert gh_log.count("api -X POST ") == 1 and "killed again" in gh_log
+	assert gh_log.rstrip("\n").endswith(f"<!-- ai:final-ci-repair:v1 pr=7 from={head} repair=none attempt=2 -->")
+
+
+def test_final_ci_repair_infrastructure_needs_a_readable_comments_snapshot(tmp_path):
+	repo, env, github_env, head = _setup_named(tmp_path, [KILLED])
+	env["PR_ISSUE_COMMENTS_FILE"] = str(tmp_path / "missing.json")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=unverified marker=posted" in proc.stdout
+	assert (_work(tmp_path) / "gh.log").read_text(encoding="utf-8").rstrip("\n").endswith(
+		f"<!-- ai:final-ci-repair:v1 pr=7 from={head} repair=none attempt=2 -->")
+
+
+def test_final_ci_repair_named_tests_that_ran_are_not_infrastructure(tmp_path):
+	# named1 ran and passed the named test; the wider run1 was killed: the
+	# named tests ran, so the outcome stays unverified (the attempt counts).
+	repo, env, github_env, head = _setup_named(tmp_path, [_named_result("pass", "pass"), KILLED])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=unverified marker=posted" in proc.stdout
+	assert "reason=infrastructure" not in proc.stdout
+
+
+def test_gate_subcommand_passes_tests_only_and_shards(tmp_path):
+	text = STEP_SCRIPT.read_text(encoding="utf-8")
+	assert '--tests-only) rpg_acceptance_tests="${2:-}"; rpg_donecheck_only=true; shift 2 ;;' in text
+	assert '--shards) gate_shards="${2:-}"; shift 2 ;;' in text
+	# The override applies after review_prepush_test_gate_mode resets rpg_shards.
+	gate = text[text.index("review_prepush_test_gate_cmd_gate()"):]
+	assert gate.index("review_prepush_test_gate_mode\n") < gate.index("rpg_shards=$((10#${gate_shards}))")
 
 
 # --- issue #10023: ci/final turned green before the push --------------------------

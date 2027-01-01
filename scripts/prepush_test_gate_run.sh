@@ -88,6 +88,24 @@
 # the fixed literal `false`, when it is false/0/no/off; any other value
 # forwards nothing and the module keeps its default (head re-run on).
 #
+# Container death (issue #12882): the container no longer runs with --rm, so
+# after each call the wrapper reads `docker inspect` (State.OOMKilled,
+# State.ExitCode; only output matching `^(true|false) -?[0-9]{1,5}$` counts,
+# anything else is `unknown`), then removes it with `docker rm -f` as before.
+# A non-zero exit logs `outcome=container_state oom=<true|false|unknown>
+# exit_code=<n|unknown> rc=<rc>`, and the reason is `container_oom` when
+# OOMKilled is true, otherwise `container_rc_<rc>` as before. On
+# `container_oom` or `container_rc_137` (and a container that did not
+# survive) the same selection runs once more with --shards 1, inside the time
+# the first call left: retry wall = wall - elapsed, module minutes =
+# (retry wall - 240) / 60, at least 1, so callers' wall + 60 s reservation
+# still holds. Logs `outcome=retry reason=<reason> shards=1`, or
+# `outcome=retry_skipped reason=<reason> detail=no_time|clock_unavailable`.
+# Never a second retry. The EXIT trap removes the container and the temp root
+# on every path; TERM, INT and HUP exit through it (143, 130, 129), and the
+# container call runs in the background under `wait` so a signal is handled
+# at once.
+#
 # Always exits 0: the outcome is in <out-dir>/result.json (schema
 # prepush_test_gate.v1). Failures of the wrapper itself produce a synthetic
 # {"status": "unverified", "reason": ...} result. Log prefix PREPUSH_TEST_GATE.
@@ -224,12 +242,20 @@ fi
 
 root="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/prepush-gate.XXXXXXXX")" || { synthetic_result tmpdir_failed; exit 0; }
 container="prepush-gate-${GITHUB_RUN_ID:-local}-$$"
+# call_pid: the running container call (issue #12882), stopped on exit.
+call_pid=""
 cleanup()
 {
+	[ -z "${call_pid}" ] || kill "${call_pid}" 2>/dev/null || true
 	env -i PATH="${PATH}" docker rm -f "${container}" >/dev/null 2>&1 || true
 	rm -rf -- "${root}"
 }
 trap cleanup EXIT
+# Without --rm the daemon keeps the container: a wrapper stopped by its
+# caller's timeout still removes it through the EXIT trap (issue #12882).
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 mkdir -m 0700 "${root}/results" "${root}/baseline"
 mkdir -m 0755 "${root}/source"
 # Copy the test list into the private root: the content is frozen after
@@ -517,7 +543,7 @@ head_rerun_switch="${head_rerun_switch%"${head_rerun_switch##*[![:space:]]}"}"
 case "${head_rerun_switch,,}" in
 	false|0|no|off) extra_env+=(--env PREPUSH_HEAD_RERUN_ENABLED=false) ;;
 esac
-[ -z "${shards}" ] || run_extra+=(--shards "${shards}")
+# --shards is added per container call (the retry runs with one shard).
 if [ -n "${tests_file_real}" ]; then
 	mounts+=(--mount "type=bind,src=${root}/tests.txt,dst=/gate/tests.txt,readonly")
 	run_extra+=(--tests-only /gate/tests.txt)
@@ -546,35 +572,6 @@ if [ "${diff_file_ready}" = true ]; then
 fi
 [ "${inputs_used}" != true ] || mounts+=(--mount "type=bind,src=${root}/inputs,dst=/inputs,readonly")
 
-# 240 s past the budget (issue #11785): the module's own 120 s grace
-# (WRAPPER_GRACE_SECS) plus 120 s for the 90 s baseline floor and container
-# start-up. Callers reserve this wall plus 60 s (timeout * 60 + 300).
-wall=$(( timeout_minutes * 60 + 240 ))
-# The module caps every deadline at this wall minus a result-write margin, so
-# a run that uses its whole budget still writes result.json (issue #11635).
-# Without a readable clock the variable is left out and the module derives
-# the same end from its budget, instead of getting a wall in 1970.
-wall_now_epoch="$(date +%s 2>/dev/null || true)"
-if [[ "${wall_now_epoch}" =~ ^[0-9]+$ ]]; then
-	extra_env+=(--env "PREPUSH_TEST_GATE_WALL_END_EPOCH=$(( wall_now_epoch + wall ))")
-else
-	gate_log "outcome=warning reason=wall_end_unavailable"
-fi
-rc=0
-# /tmp is mounted `exec`: Docker's --tmpfs defaults to noexec, and many shell
-# tests write a stub script to a temp dir and run it. Under noexec those tests
-# failed or hung on both trees, so the gate reported noise (PR #8371 loop).
-# The tests already run arbitrary code here; exec adds no capability.
-env -i PATH="${PATH}" timeout --kill-after=30s "${wall}" docker run --rm --init --name "${container}" \
-	--user "$(id -u):$(id -g)" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-	--pids-limit 512 --memory 4g --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m \
-	"${mounts[@]}" ${extra_env[@]+"${extra_env[@]}"} \
-	--workdir /source "${image}" \
-	python3 /gate/prepush_affected_tests.py run --repo-root /source \
-	--changed-files-file /results/changed.txt --baseline-tree /baseline \
-	--timeout-minutes "${timeout_minutes}" ${run_extra[@]+"${run_extra[@]}"} --out /results/result.json --summary /results/summary.md \
-	> "${root}/container.log" 2>&1 || rc=$?
-env -i PATH="${PATH}" docker rm -f "${container}" >/dev/null 2>&1 || true
 # The container's own log when it crashed, was killed or overran (issues
 # #11821, #12219): without it an overrun leaves no evidence of the slow step.
 # Printed before the container_survived check, because a container killed by
@@ -583,8 +580,9 @@ env -i PATH="${PATH}" docker rm -f "${container}" >/dev/null 2>&1 || true
 # (defence in depth: the container runs under `env -i` with no secrets), each
 # line is cleaned like the baseline lines below (control characters dropped,
 # whitespace as `_`, cut to 200 characters) and starts with the prefix, so no
-# line can start with `::`. Any error prints nothing (fail-open).
-if [ "${rc}" -ne 0 ]; then
+# line can start with `::`. Any error prints nothing (fail-open). Arg: RC.
+gate_print_container_log()
+{
 	python3 -I -c '
 import os, re, sys
 MAX_BYTES = 65536
@@ -610,9 +608,108 @@ try:
 	sys.stdout.write("".join(line + "\n" for line in out))
 except Exception:
 	pass
-' "${root}/container.log" "${rc}" >&2 2>/dev/null || true
+' "${root}/container.log" "$1" >&2 2>/dev/null || true
+}
+
+# One container call (issue #12882). Args: MODULE_MINUTES WALL_SECS SHARDS
+# (empty: the module default). Sets call_rc, call_started (epoch or empty),
+# call_oom (true|false|unknown), call_exit_code (n|unknown) and call_survived.
+# /tmp is mounted `exec`: Docker's --tmpfs defaults to noexec, and many shell
+# tests write a stub script to a temp dir and run it. Under noexec those tests
+# failed or hung on both trees, so the gate reported noise (PR #8371 loop).
+# The tests already run arbitrary code here; exec adds no capability.
+# No --rm: the state is read with `docker inspect` first, then the container
+# is removed here and by the EXIT trap.
+gate_container_call()
+{
+	local call_minutes="$1" call_wall="$2" call_shards="$3" call_state=""
+	local call_env=() call_args=()
+	call_rc=0 call_oom=unknown call_exit_code=unknown call_survived=false
+	[ -z "${call_shards}" ] || call_args+=(--shards "${call_shards}")
+	# The module caps every deadline at this wall minus a result-write margin, so
+	# a run that uses its whole budget still writes result.json (issue #11635).
+	# Without a readable clock the variable is left out and the module derives
+	# the same end from its budget, instead of getting a wall in 1970.
+	call_started="$(date +%s 2>/dev/null || true)"
+	if [[ "${call_started}" =~ ^[0-9]+$ ]]; then
+		call_env+=(--env "PREPUSH_TEST_GATE_WALL_END_EPOCH=$(( call_started + call_wall ))")
+	else
+		call_started=""
+		gate_log "outcome=warning reason=wall_end_unavailable"
+	fi
+	env -i PATH="${PATH}" timeout --kill-after=30s "${call_wall}" docker run --init --name "${container}" \
+		--user "$(id -u):$(id -g)" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+		--pids-limit 512 --memory 4g --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m \
+		"${mounts[@]}" ${extra_env[@]+"${extra_env[@]}"} ${call_env[@]+"${call_env[@]}"} \
+		--workdir /source "${image}" \
+		python3 /gate/prepush_affected_tests.py run --repo-root /source \
+		--changed-files-file /results/changed.txt --baseline-tree /baseline \
+		--timeout-minutes "${call_minutes}" ${call_args[@]+"${call_args[@]}"} ${run_extra[@]+"${run_extra[@]}"} \
+		--out /results/result.json --summary /results/summary.md \
+		> "${root}/container.log" 2>&1 < /dev/null &
+	call_pid=$!
+	wait "${call_pid}" || call_rc=$?
+	call_pid=""
+	# The daemon's view, never the tests' output: a strict pattern or unknown.
+	call_state="$(env -i PATH="${PATH}" timeout 30 docker inspect --type container \
+		--format '{{.State.OOMKilled}} {{.State.ExitCode}}' "${container}" 2>/dev/null)" || call_state=""
+	if [[ "${call_state}" =~ ^(true|false)\ (-?[0-9]{1,5})$ ]]; then
+		call_oom="${BASH_REMATCH[1]}" call_exit_code="${BASH_REMATCH[2]}"
+	fi
+	env -i PATH="${PATH}" docker rm -f "${container}" >/dev/null 2>&1 || true
+	if [ "${call_rc}" -ne 0 ]; then
+		gate_log "outcome=container_state oom=${call_oom} exit_code=${call_exit_code} rc=${call_rc}"
+		gate_print_container_log "${call_rc}"
+	fi
+	if [ -n "$(env -i PATH="${PATH}" docker ps -aq --filter "name=^/${container}$" 2>/dev/null)" ]; then
+		call_survived=true
+	fi
+	return 0
+}
+
+# Synthetic reason of a failed call: container_oom when the daemon says the
+# container was killed for memory, else container_rc_<rc> (issue #12882).
+gate_call_reason()
+{
+	if [ "${call_oom}" = true ]; then
+		echo container_oom
+	else
+		echo "container_rc_${call_rc}"
+	fi
+}
+
+# 240 s past the budget (issue #11785): the module's own 120 s grace
+# (WRAPPER_GRACE_SECS) plus 120 s for the 90 s baseline floor and container
+# start-up. Callers reserve this wall plus 60 s (timeout * 60 + 300).
+wall=$(( timeout_minutes * 60 + 240 ))
+rc=0
+call_rc=0 call_started="" call_oom=unknown call_exit_code=unknown call_survived=false
+gate_container_call "${timeout_minutes}" "${wall}" "${shards}"
+rc="${call_rc}"
+if [ "${rc}" -ne 0 ] && [ "${call_survived}" != true ]; then
+	call_reason="$(gate_call_reason)"
+	case "${call_reason}" in
+		container_oom|container_rc_137)
+			# One retry with one shard, inside the first call's wall (issue #12882).
+			call_ended="$(date +%s 2>/dev/null || true)"
+			if [[ "${call_started}" =~ ^[0-9]+$ ]] && [[ "${call_ended}" =~ ^[0-9]+$ ]]; then
+				retry_wall=$(( wall - (call_ended - call_started) ))
+				retry_minutes=$(( (retry_wall - 240) / 60 ))
+				if [ "${retry_wall}" -gt 240 ] && [ "${retry_minutes}" -ge 1 ]; then
+					gate_log "outcome=retry reason=${call_reason} shards=1"
+					rm -f -- "${root}/results/result.json" "${root}/results/summary.md" "${root}/container.log"
+					gate_container_call "${retry_minutes}" "${retry_wall}" 1
+					rc="${call_rc}"
+				else
+					gate_log "outcome=retry_skipped reason=${call_reason} detail=no_time"
+				fi
+			else
+				gate_log "outcome=retry_skipped reason=${call_reason} detail=clock_unavailable"
+			fi
+			;;
+	esac
 fi
-if [ -n "$(env -i PATH="${PATH}" docker ps -aq --filter "name=^/${container}$" 2>/dev/null)" ]; then
+if [ "${call_survived}" = true ]; then
 	synthetic_result container_survived
 	exit 0
 fi
@@ -621,7 +718,7 @@ fi
 # exit means it crashed or was killed, for example because a test made
 # /results/result.json unwritable after forging it, so never trust the file.
 if [ "${rc}" -ne 0 ]; then
-	synthetic_result "container_rc_${rc}"
+	synthetic_result "$(gate_call_reason)"
 	exit 0
 fi
 copied=0

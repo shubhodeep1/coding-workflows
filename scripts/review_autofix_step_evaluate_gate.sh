@@ -3040,8 +3040,11 @@ marker_res = (
     ("judge", re.compile("<!-- ai:final-ci-repair-request:v1 pr=" + re.escape(pr) + " head=" + re.escape(head) + r" -->\s*$")),
 )
 # repair=none records a fallback (no repair pushed): it uses up the head's
-# one attempt but not one of the PR's two repairs.
-repair_re = re.compile(r"<!-- ai:final-ci-repair:v1 pr=" + re.escape(pr) + r" from=([0-9a-f]{40}) repair=([0-9a-f]{40}|none) attempt=([1-9][0-9]*) -->\s*$")
+# one attempt but not one of the PR's two repairs. repair=infrastructure
+# (issue #12882) records a fallback whose test container was killed before
+# the named tests ran: it uses up neither. Its writer posts it at most once
+# per head; a second kill on that head posts repair=none.
+repair_re = re.compile(r"<!-- ai:final-ci-repair:v1 pr=" + re.escape(pr) + r" from=([0-9a-f]{40}) repair=([0-9a-f]{40}|none|infrastructure) attempt=([1-9][0-9]*) -->\s*$")
 # A GH_PAT-login comment with one of these ends a review round (a provider
 # pause notice does not: no review ran).
 OUTPUT_TOKENS = ("<!-- review-autofix-clean:v1 ", "<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->", "review-autofix-failure:v1",
@@ -3073,9 +3076,11 @@ for comment in comments:
         continue
     match = repair_re.search(body)
     if match:
-        # Distinct heads: a retried marker POST must not count twice.
-        tried.add(match.group(1))
-        if match.group(2) != "none":
+        # Distinct heads: a retried marker POST must not count twice. An
+        # infrastructure fallback counts as neither tried nor repaired.
+        if match.group(2) != "infrastructure":
+            tried.add(match.group(1))
+        if match.group(2) not in ("none", "infrastructure"):
             repaired.add(match.group(1))
     elif any(token in body for token in OUTPUT_TOKENS):
         output_at = max(output_at, created_at)

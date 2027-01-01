@@ -145,9 +145,26 @@
 # and passed; an unverified gate, or a named test that did not run, gives
 # reason=unverified (it uses up the attempt exactly as not_reproduced does).
 # No readable list: warning, and the gate runs its own selection as before.
+# Named tests first (issue #12882): with a named list the gate first runs
+# only those tests (wrapper --tests-only, --shards 1, out named1/). A named
+# failure the head caused goes to the resolver with named1/result.json and
+# the wider selection (run1) is skipped; otherwise run1 runs as before when
+# the step budget still holds a wall (else `outcome=warning
+# reason=step_budget wider=skipped` and the gate counts as unverified). After
+# a committed repair named2 runs first; a named test that fails or did not
+# run withholds the repair before run2 starts. When no named test ran and
+# the container of named1 or run1 was killed (result reason container_oom,
+# container_rc_137 or container_survived), the reason is `infrastructure`:
+# the marker then says `repair=infrastructure`, which the gate and the judge
+# do not count as the head's attempt. Only once per head: when
+# PR_ISSUE_COMMENTS_FILE already holds an infrastructure marker for the head
+# (any author), or cannot be read, the fallback is reason=unverified with
+# repair=none as before.
 # Logs: `PREPUSH_TEST_GATE phase=integration outcome=final_ci_tests named=<n>`,
-# `outcome=warning reason=final_ci_tests_unavailable detail=no_context|head_mismatch|no_log_tail|no_tests|helper_failed`
-# and `outcome=final_ci_named named= failed= not_run= promoted=`.
+# `outcome=warning reason=final_ci_tests_unavailable detail=no_context|head_mismatch|no_log_tail|no_tests|helper_failed`,
+# `outcome=final_ci_named named= failed= not_run= promoted=`,
+# `outcome=final_ci_named_first failed=<n> wider=skipped` and
+# `FINAL_CI_REPAIR pr= head= outcome=fallback reason=infrastructure marker=posted|failed`.
 # Before either outcome (except head_moved) one GET commits/<head>/statuses
 # re-checks ci/final (issue #10023): when the newest github-actions[bot]
 # ci/final is success and newer than the hand-back marker (read from
@@ -169,7 +186,8 @@ review_prepush_test_gate_log()
 #   initial_detail RESULT (issue #10978; failing-test IDs and tail excerpt) |
 #   lint_only RESULT (exit status only) |
 #   final_ci_log_tails CONTEXT HEAD OUT | final_ci_bare_names FAILING LIST WORKTREE |
-#   final_ci_named RESULT LIST (issue #10384; see the header)
+#   final_ci_named RESULT LIST (issue #10384; see the header) |
+#   result_reason RESULT (issue #12882; top-level reason or none)
 REVIEW_PREPUSH_TEST_GATE_PY='
 import json
 import re
@@ -514,6 +532,10 @@ def main(argv):
 			promoted = 0
 		state = "failed" if failed else ("incomplete" if not_run else "all_passed")
 		print(state, len(targets), failed, not_run, promoted)
+	elif mode == "result_reason":
+		# The top-level reason of a (synthetic) result, e.g. container_oom.
+		reason = load(argv[2]).get("reason")
+		print(reason if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,64}", reason) else "none")
 	return 0
 
 
@@ -1785,6 +1807,47 @@ review_prepush_test_gate_final_ci_score()
 	return 0
 }
 
+# Issue #12882: prints the reason the test container of named1 or run1 (under
+# GATE_DIR) was killed (container_oom, container_rc_137 or
+# container_survived) and returns 0; returns 1 when neither was killed.
+review_prepush_test_gate_final_ci_infra_reason()
+{
+	local infra_dir="$1" infra_run infra_found
+	for infra_run in named1 run1; do
+		[ -f "${infra_dir}/${infra_run}/result.json" ] || continue
+		infra_found="$(review_prepush_test_gate_py result_reason "${infra_dir}/${infra_run}/result.json" 2>/dev/null)" || infra_found=""
+		case "${infra_found}" in
+			container_oom|container_rc_137|container_survived)
+				echo "${infra_found}"
+				return 0
+				;;
+		esac
+	done
+	return 1
+}
+
+# Issue #12882: prints absent when PR_ISSUE_COMMENTS_FILE is readable and
+# holds no ai:final-ci-repair:v1 repair=infrastructure marker for <head> (any
+# author: a forged one only makes the attempt count), else present (also
+# for an unreadable file or invalid input, which fails safe).
+review_prepush_test_gate_final_ci_infra_marker()
+{
+	local infra_head="$1" infra_out=""
+	if ! [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${infra_head}" =~ ^[0-9a-f]{40}$ ]] || ! [ -r "${PR_ISSUE_COMMENTS_FILE:-}" ]; then
+		echo present
+		return 0
+	fi
+	infra_out="$(jq -r --arg m "<!-- ai:final-ci-repair:v1 pr=${PR_NUMBER} from=${infra_head} repair=infrastructure " \
+		'if type == "array" then (if any(.[]? | objects; (.body // "") | tostring | contains($m)) then "present" else "absent" end) else "present" end' \
+		"${PR_ISSUE_COMMENTS_FILE}" 2>/dev/null)" || infra_out=""
+	if [ "${infra_out}" = absent ]; then
+		echo absent
+	else
+		echo present
+	fi
+	return 0
+}
+
 # Integration mode (#8210): see the header. Always returns 0.
 review_prepush_test_gate_integration_main()
 {
@@ -1794,6 +1857,9 @@ review_prepush_test_gate_integration_main()
 	local gate_dir root="" image="" prep_env="" venv_args=() status_line status="" pr_caused=0 inherited=0 repair="not needed" rc=0
 	# Final-CI named tests (issue #10384): list, --tests-file args, run1 values.
 	local named_tests="" named_args=() named_score="" named_promoted=0 gate_status1="" named_state1=none named_state2=none
+	# Named tests first (issue #12882): named1's state, the resolver input and
+	# whether the wider selection runs.
+	local named_first_state=none resolver_input="" wider_run=true rerun_wider=true infra_reason=""
 	# The step has timeout-minutes 120; keep 300 s for the push and summary.
 	local step_started="${SECONDS}" step_budget=6900 left
 	rpg_phase=integration
@@ -1879,19 +1945,49 @@ review_prepush_test_gate_integration_main()
 		named_tests="$(review_prepush_test_gate_final_ci_named_tests "${gate_dir}" "${sd}")" || named_tests=""
 		[ -z "${named_tests}" ] || named_args=(--tests-file "${named_tests}")
 	fi
-	status_line="$(review_prepush_test_gate_cmd_gate --phase integration --worktree "${rpg_worktree}" --base "${base}" \
-		--image "${image}" --image-reason integration_image_unavailable ${venv_args[@]+"${venv_args[@]}"} \
-		${named_args[@]+"${named_args[@]}"} --out "${gate_dir}/run1" | tail -n 1)" || status_line=""
-	rpg_phase=integration
-	read -r status pr_caused inherited <<< "${status_line:-unverified 0 0}"
-	if [ "${rpg_final_ci}" = true ]; then
-		# Run1's own status and named state decide unverified vs not_reproduced.
-		gate_status1="${status:-unverified}"
-		named_score="$(review_prepush_test_gate_final_ci_score "${gate_dir}/run1/result.json" "${named_tests}" "${gate_dir}/final_ci_logs.txt")"
-		read -r named_state1 named_promoted <<< "${named_score:-none 0}"
+	resolver_input="${gate_dir}/run1/result.json"
+	if [ "${rpg_final_ci}" = true ] && [ -n "${named_tests}" ]; then
+		# Issue #12882: the named tests alone, one shard, before the wider
+		# selection, so a killed wider run cannot hide a named failure.
+		status_line="$(review_prepush_test_gate_cmd_gate --phase integration --worktree "${rpg_worktree}" --base "${base}" \
+			--image "${image}" --image-reason integration_image_unavailable ${venv_args[@]+"${venv_args[@]}"} \
+			--tests-only "${named_tests}" --shards 1 --out "${gate_dir}/named1" | tail -n 1)" || status_line=""
+		rpg_phase=integration
+		read -r status pr_caused inherited <<< "${status_line:-unverified 0 0}"
+		named_score="$(review_prepush_test_gate_final_ci_score "${gate_dir}/named1/result.json" "${named_tests}" "${gate_dir}/final_ci_logs.txt")"
+		read -r named_first_state named_promoted <<< "${named_score:-none 0}"
 		if [ "${named_promoted:-0}" != 0 ]; then
-			status_line="$(review_prepush_test_gate_py status "${gate_dir}/run1/result.json")" || status_line="unverified 0 0"
+			status_line="$(review_prepush_test_gate_py status "${gate_dir}/named1/result.json")" || status_line="unverified 0 0"
 			read -r status pr_caused inherited <<< "${status_line}"
+		fi
+		if [ "${status}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
+			review_prepush_test_gate_log "outcome=final_ci_named_first failed=${pr_caused} wider=skipped"
+			gate_status1="${status}" named_state1="${named_first_state}" resolver_input="${gate_dir}/named1/result.json" wider_run=false
+		else
+			left=$(( step_budget - (SECONDS - step_started) ))
+			if [ "${left}" -lt $(( ${rpg_timeout:-15} * 60 + 300 )) ]; then
+				review_prepush_test_gate_log "outcome=warning reason=step_budget wider=skipped"
+				status=unverified pr_caused=0 inherited=0 gate_status1=unverified named_state1="${named_first_state}" wider_run=false
+			fi
+		fi
+	fi
+	if [ "${wider_run}" = true ]; then
+		status_line="$(review_prepush_test_gate_cmd_gate --phase integration --worktree "${rpg_worktree}" --base "${base}" \
+			--image "${image}" --image-reason integration_image_unavailable ${venv_args[@]+"${venv_args[@]}"} \
+			${named_args[@]+"${named_args[@]}"} --out "${gate_dir}/run1" | tail -n 1)" || status_line=""
+		rpg_phase=integration
+		read -r status pr_caused inherited <<< "${status_line:-unverified 0 0}"
+		if [ "${rpg_final_ci}" = true ]; then
+			# Run1's own status and named state decide unverified vs not_reproduced.
+			gate_status1="${status:-unverified}"
+			named_score="$(review_prepush_test_gate_final_ci_score "${gate_dir}/run1/result.json" "${named_tests}" "${gate_dir}/final_ci_logs.txt")"
+			read -r named_state1 named_promoted <<< "${named_score:-none 0}"
+			if [ "${named_promoted:-0}" != 0 ]; then
+				status_line="$(review_prepush_test_gate_py status "${gate_dir}/run1/result.json")" || status_line="unverified 0 0"
+				read -r status pr_caused inherited <<< "${status_line}"
+			fi
+			# A named state named1 settled (all passed, or failed) wins over run1's.
+			case "${named_first_state}" in all_passed|failed) named_state1="${named_first_state}" ;; esac
 		fi
 	fi
 	if [ "${status}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
@@ -1908,7 +2004,7 @@ review_prepush_test_gate_integration_main()
 				# Reproduced: the reviewer/editor steps skip from here on.
 				[ -z "${GITHUB_ENV:-}" ] || echo "INTEGRATION_TEST_REPAIR_ACTIVE=true" >> "${GITHUB_ENV}"
 				PREPUSH_TEST_GATE_FINAL_CI_TESTS_FILE="${named_tests}" RESOLVER_TEST_REPAIR_BUDGET_SECS="${left}" \
-					bash "${resolver}" --test-repair "${gate_dir}/run1/result.json" --final-ci || rc=$?
+					bash "${resolver}" --test-repair "${resolver_input}" --final-ci || rc=$?
 			else
 				RESOLVER_TEST_REPAIR_BUDGET_SECS="${left}" bash "${resolver}" --test-repair "${gate_dir}/run1/result.json" || rc=$?
 			fi
@@ -1921,6 +2017,37 @@ review_prepush_test_gate_integration_main()
 				if [ "${left}" -lt $(( ${rpg_timeout:-15} * 60 + 300 )) ]; then
 					repair="committed (re-run skipped: step time budget)"
 				else
+					if [ -n "${named_tests}" ]; then
+						# Issue #12882: the named tests first on the repaired head.
+						status_line="$(review_prepush_test_gate_cmd_gate --phase integration --worktree "${rpg_worktree}" --base "${base}" \
+							--image "${image}" --image-reason integration_image_unavailable ${venv_args[@]+"${venv_args[@]}"} \
+							--tests-only "${named_tests}" --shards 1 --out "${gate_dir}/named2" | tail -n 1)" || status_line=""
+						rpg_phase=integration
+						read -r status pr_caused inherited <<< "${status_line:-unverified 0 0}"
+						named_score="$(review_prepush_test_gate_final_ci_score "${gate_dir}/named2/result.json" "${named_tests}" "${gate_dir}/final_ci_logs.txt")"
+						read -r named_state2 named_promoted <<< "${named_score:-incomplete 0}"
+						if [ "${named_promoted:-0}" != 0 ]; then
+							status_line="$(review_prepush_test_gate_py status "${gate_dir}/named2/result.json")" || status_line="unverified 0 0"
+							read -r status pr_caused inherited <<< "${status_line}"
+						fi
+						if [ "${status}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
+							echo "INTEGRATION_TEST_REPAIRED=false" >> "${GITHUB_ENV}"
+							repair="withheld (failures remain after repair)"
+							rerun_wider=false
+						elif [ "${named_state2}" = failed ] || [ "${named_state2}" = incomplete ]; then
+							echo "INTEGRATION_TEST_REPAIRED=false" >> "${GITHUB_ENV}"
+							repair="withheld (named final-CI test not verified after repair)"
+							rerun_wider=false
+						else
+							left=$(( step_budget - (SECONDS - step_started) ))
+							if [ "${left}" -lt $(( ${rpg_timeout:-15} * 60 + 300 )) ]; then
+								repair="committed (re-run skipped: step time budget)"
+								rerun_wider=false
+							fi
+						fi
+					fi
+				fi
+				if [ "${rerun_wider}" = true ] && [ "${repair}" = committed ]; then
 					status_line="$(review_prepush_test_gate_cmd_gate --phase integration --worktree "${rpg_worktree}" --base "${base}" \
 						--image "${image}" --image-reason integration_image_unavailable ${venv_args[@]+"${venv_args[@]}"} \
 						${named_args[@]+"${named_args[@]}"} --out "${gate_dir}/run2" | tail -n 1)" || status_line=""
@@ -1961,6 +2088,12 @@ review_prepush_test_gate_integration_main()
 			rpg_final_ci_reason=withheld
 		elif [ "${status}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
 			rpg_final_ci_reason=no_change
+		elif [ -n "${named_tests}" ] && [ "${named_state1}" = incomplete ] \
+			&& infra_reason="$(review_prepush_test_gate_final_ci_infra_reason "${gate_dir}")"; then
+			# Issue #12882: no named test ran because the test container was
+			# killed; the finish posts repair=infrastructure once per head.
+			rpg_final_ci_reason=infrastructure
+			rpg_final_ci_infra="${infra_reason}"
 		elif [ "${gate_status1}" = unverified ] || [ "${named_state1}" = incomplete ] || [ "${named_state1}" = failed ] \
 			|| { [ -n "${named_tests}" ] && [ "${gate_status1}" = skipped ]; }; then
 			# Issue #10384: a gate that could not verify the head, or a named
@@ -1979,7 +2112,7 @@ review_prepush_test_gate_integration_main()
 
 # Post one ai:final-ci-repair:v1 marker (up to 3 POST attempts; the gate
 # counts distinct `from` heads, so a duplicate from a retried POST is
-# harmless). Args: <from sha> <repair sha|none> <attempt> <lead text>.
+# harmless). Args: <from sha> <repair sha|none|infrastructure> <attempt> <lead text>.
 # Prints posted|failed.
 review_prepush_test_gate_final_ci_marker()
 {
@@ -2100,6 +2233,23 @@ review_prepush_test_gate_final_ci_finish()
 		echo "INTEGRATION_TEST_REPAIRED=false" >> "${GITHUB_ENV}"
 		echo "INTEGRATION_TEST_REPAIR_ACTIVE=false" >> "${GITHUB_ENV}"
 	fi
+	if [ "${reason}" = infrastructure ]; then
+		# Issue #12882: a killed test container does not use up the head's
+		# attempt, once per head; a second kill counts as before.
+		if [ "$(review_prepush_test_gate_final_ci_infra_marker "${log_head}")" = absent ]; then
+			# shellcheck disable=SC2016
+			marker="$(review_prepush_test_gate_final_ci_marker "${log_head}" infrastructure "${attempt}" "$(printf '**Final CI repair not applied** (`infrastructure`) on head `%s`. The test container was killed (`%s`) before the named tests ran, so this does not use up the head'"'"'s repair attempt (once per head). This run continues with the full review round.' \
+				"${log_head:0:12}" "${rpg_final_ci_infra:-container_killed}")")"
+			echo "FINAL_CI_REPAIR pr=${PR_NUMBER:-?} head=${log_head} outcome=fallback reason=infrastructure marker=${marker}"
+			return 0
+		fi
+		reason=unverified
+		# shellcheck disable=SC2016
+		marker="$(review_prepush_test_gate_final_ci_marker "${log_head}" none "${attempt}" "$(printf '**Final CI repair not applied** (`%s`) on head `%s`. The test container was killed again before the named tests ran on this head, so this counts as the head'"'"'s repair attempt. This run continues with the full review round.' \
+			"${reason}" "${log_head:0:12}")")"
+		echo "FINAL_CI_REPAIR pr=${PR_NUMBER:-?} head=${log_head} outcome=fallback reason=${reason} marker=${marker}"
+		return 0
+	fi
 	# Record the attempt (repair=none) so this head is not tried again even
 	# when the fallback review that follows posts nothing.
 	# shellcheck disable=SC2016
@@ -2113,7 +2263,7 @@ review_prepush_test_gate_final_ci_finish()
 # repair epilogue. Always returns 0.
 review_prepush_test_gate_integration_entry()
 {
-	rpg_final_ci=false rpg_final_ci_reason="" rpg_final_ci_from=""
+	rpg_final_ci=false rpg_final_ci_reason="" rpg_final_ci_from="" rpg_final_ci_infra=""
 	review_prepush_test_gate_integration_main
 	if [ "${rpg_final_ci}" = true ]; then
 		review_prepush_test_gate_final_ci_finish
@@ -2122,13 +2272,16 @@ review_prepush_test_gate_integration_entry()
 }
 
 # gate --worktree DIR --base SHA --image IMG --out DIR [--venv DIR] [--phase P]
-#      [--image-reason R] [--node-modules DIR]
+#      [--image-reason R] [--node-modules DIR] [--tests-file F]
+#      [--expect-baseline-fail-file F] [--tests-only F] [--shards N]
+# --tests-only F (issue #12882) runs only the tests in F (wrapper
+# --tests-only); --shards N (1..64) overrides PREPUSH_TEST_GATE_SHARDS.
 review_prepush_test_gate_cmd_gate()
 {
 	set +e
-	local out=""
+	local out="" gate_shards=""
 	rpg_worktree="" rpg_base="" rpg_image="" rpg_venv="" rpg_node_modules="" rpg_image_reason="image_unavailable"
-	rpg_acceptance_tests="" rpg_acceptance_baseline=""
+	rpg_acceptance_tests="" rpg_acceptance_baseline="" rpg_donecheck_only=""
 	while [ "$#" -gt 0 ]; do
 		case "$1" in
 			--worktree) rpg_worktree="${2:-}"; shift 2 ;;
@@ -2140,6 +2293,8 @@ review_prepush_test_gate_cmd_gate()
 			--node-modules) rpg_node_modules="${2:-}"; shift 2 ;;
 			--tests-file) rpg_acceptance_tests="${2:-}"; shift 2 ;;
 			--expect-baseline-fail-file) rpg_acceptance_baseline="${2:-}"; shift 2 ;;
+			--tests-only) rpg_acceptance_tests="${2:-}"; rpg_donecheck_only=true; shift 2 ;;
+			--shards) gate_shards="${2:-}"; shift 2 ;;
 			--phase)
 				case "${2:-}" in resolver|heal|review|integration) rpg_phase="$2" ;; esac
 				shift 2
@@ -2150,6 +2305,13 @@ review_prepush_test_gate_cmd_gate()
 	[ -n "${out}" ] && [ -n "${rpg_worktree}" ] || { review_prepush_test_gate_log "outcome=error reason=missing_argument"; return 2; }
 	mkdir -p "${out}" 2>/dev/null || return 2
 	review_prepush_test_gate_mode
+	if [ -n "${gate_shards}" ]; then
+		if [[ "${gate_shards}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${gate_shards}))" -ge 1 ] && [ "$((10#${gate_shards}))" -le 64 ]; then
+			rpg_shards=$((10#${gate_shards}))
+		else
+			review_prepush_test_gate_log "outcome=config_invalid name=shards fallback=${rpg_shards}"
+		fi
+	fi
 	if [ "${rpg_mode}" = off ]; then
 		review_prepush_test_gate_log "outcome=skipped reason=mode_off"
 		echo "skipped 0 0"

@@ -1085,6 +1085,18 @@ def test_gate_final_ci_repair_counts_fallbacks_per_head_only(tmp_path: Path) -> 
 	assert outputs["final_ci_repair"] == "true" and outputs["final_ci_repair_attempt"] == "2", result.stdout
 
 
+def test_gate_final_ci_repair_skips_infrastructure_fallbacks(tmp_path: Path) -> None:
+	# Issue #12882: a killed test container (repair=infrastructure) uses up
+	# neither the head's attempt nor one of the PR's two repairs.
+	result, outputs, _ = _run_gate(tmp_path, _repair_fixture(_repair_marker(HEAD, 50, repair="infrastructure")))
+	assert outputs["final_ci_repair"] == "true" and outputs["final_ci_repair_attempt"] == "1", result.stdout
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=selected attempt=1" in result.stdout
+	# Its writer posts repair=none the second time on a head: that counts.
+	result, outputs, _ = _run_gate(tmp_path, _repair_fixture(_repair_marker(HEAD, 50, repair="infrastructure"),
+		_repair_marker(HEAD, 51, repair="none")))
+	assert outputs["final_ci_repair"] == "false" and "reason=head_cap repairs=0" in result.stdout
+
+
 def test_gate_final_ci_repair_ignores_a_provider_pause_notice(tmp_path: Path) -> None:
 	pause = {"id": 61, "user": {"login": PIPELINE, "type": "User"}, "created_at": "2026-11-06T14:00:00Z", "author_association": "OWNER",
 		"body": "**AI review/autofix paused — model provider unavailable**"}
