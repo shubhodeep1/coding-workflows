@@ -294,6 +294,18 @@ class OptedInDefaultSource(unittest.TestCase):
 		rc, outcome, out, _ = _wait(_listing(*GREEN_REQUIRED, _run(3, "review / codex-agent", "completed", "failure")))
 		self.assertEqual((rc, outcome), (0, "ok"), out)
 
+	def test_a_failed_copilot_review_does_not_withhold_the_merge(self) -> None:
+		copilot = _run(3, "copilot-pull-request-reviewer", "completed", "failure")
+		rc, outcome, out, _ = _wait(_listing(*GREEN_REQUIRED, copilot))
+		self.assertEqual((rc, outcome), (0, "ok"), out)
+		# Only that exact name, and it hides no other failed check.
+		for name in ("ruff-exception-gate", "copilot-pull-request-reviewer-tests"):
+			with self.subTest(name):
+				rc, outcome, out, _ = _wait(_listing(*GREEN_REQUIRED, copilot, _run(4, name, "completed", "failure")))
+				self.assertEqual((rc, outcome), (1, "blocked"), out)
+				self.assertIn(f" check={name} ", _checks_line(out))
+				self.assertIn("(+0 more)", out)
+
 	def test_unsafe_check_name_is_logged_cleaned_as_one_token(self) -> None:
 		rc, outcome, out, _ = _wait(_listing(*GREEN_REQUIRED, _run(3, "bad name\n::error::x", "completed", "failure")))
 		self.assertEqual((rc, outcome), (1, "blocked"), out)

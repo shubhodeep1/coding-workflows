@@ -90,7 +90,8 @@
 #                            run (or newer successful one when both are bound
 #                            CI runs, as in _bound_rerun_succeeded), or
 #                            completed cancelled and is the newest of its name
-#                            (self run, the #9212 gate drop and names starting
+#                            (self run, the #9212 gate drop, GitHub's
+#                            `copilot-pull-request-reviewer` and names starting
 #                            with the literal `review / ` left out), and the
 #                            first such name in sort order, cleaned to
 #                            [A-Za-z0-9._/()-] and cut to 100 characters. Same
@@ -928,6 +929,10 @@ _pr_checks_completed()
 	# name when both are bound CI runs (PR_CHECKS_CI_RUN_IDS), so a newer
 	# same-name success from another workflow cannot hide it. Only a completed
 	# newer run supersedes; a queued or running one keeps the failure counted.
+	# GitHub's own Copilot reviewer (`copilot-pull-request-reviewer`) is left
+	# out: it comments on a diff and checks nothing. Since 2027-01-01 it fails
+	# on every PR with `custom_instructions_too_large`, which withheld the
+	# merge of approved, green PRs (#12790, #12779) on every such base.
 	if [ "${PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-false}" = "true" ] && [ "${required_names_source}" = "default" ]; then
 		local optional_failed_line="" optional_failed_count="" optional_failed_name=""
 		optional_failed_line="$(printf '%s' "${check_runs_json}" | jq -r --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" '
@@ -946,6 +951,7 @@ _pr_checks_completed()
 					| select((_is_self_check_run) | not)
 					| select(($gate_drop_id == "") or (((.id // "") | tostring) != $gate_drop_id))
 					| select(((.name // "") | tostring | startswith("review / ")) | not)
+					| select(((.name // "") | tostring) != "copilot-pull-request-reviewer")
 				] as $scan
 				| [$scan[]
 					| . as $r
