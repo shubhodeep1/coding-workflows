@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12839,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12839\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12843\",\"pr_number\":12843,\"branch\":\"ai/issue-12839\",\"run_id\":\"53139124295\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53139124295\",\"changed_files\":[\".github/workflows/pr-checks.yml\",\"agents.d/12839-plan-activation-gates-pr-checks.md\",\"changelog.d/12839-plan-activation-gates-pr-checks.md\",\"tests/test_pr_checks_workflow.py\"]}",
+  "fingerprint": "41d4c6afee430c8aeb30b2fc9de02b28eab3b16bc186a58279cbb15cffe04abe",
+  "lineage": {
+    "issue_number": 12839,
+    "parent_ids": [],
+    "pr_number": 12843,
+    "run_id": "53139124295",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53139124295",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12843"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270101124807_d264a3f2b1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12839,
+    "level": "run",
+    "pr_number": 12843,
+    "run_id": "53139124295"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12839: https://github.com/shubhodeep1/coding-workflows/pull/12843",
+  "timestamps": {
+    "created_at": "2027-01-01T12:48:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
