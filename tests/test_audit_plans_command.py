@@ -4,11 +4,19 @@ candidates against in-flight AI-orchestrator projects (started by
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+# PR-time drift tolerance shared with tests/test_claude_template_live_parity.py:
+# a PR may change only the workflow-templates/ copy until the post-merge sync
+# (issue #12794). Strict (empty set) on main pushes and the release gates.
+_drift_spec = importlib.util.spec_from_file_location("claude_template_drift", ROOT / "tests" / "claude_template_drift.py")
+assert _drift_spec is not None and _drift_spec.loader is not None
+claude_template_drift = importlib.util.module_from_spec(_drift_spec)
+_drift_spec.loader.exec_module(claude_template_drift)
 COMMAND = ROOT / ".claude" / "commands" / "audit-plans.md"
 TEMPLATE_COMMAND = ROOT / "workflow-templates" / ".claude" / "commands" / "audit-plans.md"
 
@@ -115,7 +123,10 @@ def test_implement_plan_ai_dispatches_a_bundle_once(base):
 
 
 def test_implement_plan_template_parity():
+	pending = claude_template_drift.pending_template_paths(ROOT)
 	for name in ("implement-plan-ai", "implement-plan-claude"):
+		if f"commands/{name}.md" in pending:
+			continue
 		live = ROOT / ".claude" / "commands" / f"{name}.md"
 		template = ROOT / "workflow-templates" / ".claude" / "commands" / f"{name}.md"
 		assert template.read_text(encoding="utf-8") == live.read_text(encoding="utf-8"), name
@@ -185,3 +196,21 @@ def test_implement_plan_commands_check_activation_gates(base):
 	ipc = " ".join((base / "commands" / "implement-plan-claude.md").read_text(encoding="utf-8").split())
 	for needle in ("Activation Gates check", "Phase done conditions (per-phase verification)", "Status: BLOCKED"):
 		assert needle in ipc, needle
+	# Issue #12794: lint warnings (rule (b) hits exit 0) count as failures and
+	# bundled plans go to one `--files`, in the live and the template copies.
+	for needle in (
+		"::warning",
+		"::error",
+		"a single `--files` followed by every resolved plan path",
+		"even when the script passes",
+	):
+		assert needle in ipa, needle
+	assert "one `--files` per bundled plan" not in ipa
+	for needle in (
+		"::warning",
+		"a single `--files` followed by every resolved plan path",
+		"even when the script passes",
+		"with the two differences in steps 2 and 3 below",
+	):
+		assert needle in ipc, needle
+	assert "with the two differences below" not in ipc
