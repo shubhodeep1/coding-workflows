@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The WIP cap already stops counting parked PRs after 24 h without an update (#12602, #12676). What should this issue do?\nChoices:\nA) Build nothing; close this issue as not planned. Already delivered by #12602 and #12676: they set the parked-PR labels, the `idle_excluded` log field and the idle-label sentence in the hold comment, and `ai:priority` was exempted by #11390 and #11447. (RECOMMENDED)\nB) Stop counting PRs labelled `ai:needs-human`, `ai:destructive-blocked` or `ai:scope-blocked` immediately, with no 24 h wait. Lease waiters (`ai:merge-lease-wait`) keep the 24 h wait so the #11331 starvation guard stays.\nC) Stop counting all four labels the audit names, lease waiters included, immediately. This matches the audit's new `PIPELINE_WIP_CAP_PARKED_PR_LABELS` variable. **Note:** this undoes #12676's deliberate 24 h guard for lease waiters and risks bringing back the lease starvation fixed in #11331.",
+  "fingerprint": "abe578e0b533fe9b0d778e94f84a9ed88e7a92014c388013ff02a3bd481cb169",
+  "lineage": {
+    "issue_number": 12808,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53100864159",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53100864159",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20270101063407_99fc25a993",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12808,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53100864159"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12808 needs clarification",
+  "timestamps": {
+    "created_at": "2027-01-01T06:34:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
