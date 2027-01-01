@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_security_hold_sweep.py:696-708 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_resume_security_holds` runs `gh workflow run` before it posts the `ai:security-hold-dispatch:v1` marker, but the same-head gate re-arm in scripts/review_autofix_step_evaluate_gate.sh only lets a review through when that marker already exists; if the dispatched run's gate reads PR comments before the marker POST lands, the head is skipped as `terminal_same_head` and no review runs.\n  WHY: The marker then lands anyway, so `security_hold_release_candidates` (lines 457-458 / 465, `pending = [key for key in keys if key not in dispatches]`) treats the key as already dispatched and never dispatches it again; the hold stays until a person acts, one of the 3 per-head slots is used up, and requirement 5 (\"Resume without a person\") is defeated. Severity disagreement: openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR, anthropic_claude-sonnet-5_5 rated it NIT (narrow window, fails closed); this entry uses the highest. anthropic_claude-opus-5_5 looked at the same ordering, did not confirm it as a runtime defect, and listed it as hardening only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Resume without a person\" by dispatching a review once the follow-up closes as completed.\n  expected_change_site: `scripts/review_security_hold_sweep.py`, `main` and the comment-history selection used by `security_hold_release_candidates`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `main` fetches full comment history only when the recent window has no current-head result or already shows a security-hold line (lines 954-968). If the durable hold record is outside the newest 100 comments, a current-head result is in that window, and no hold line is visible, the sweep looks only at those 100 comments. It then cannot find or dispatch the eligible hold, and the same thing happens on every later tick while that result stays in the window.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_security_hold_sweep.py:`_resume_security_holds`, `dispatch_result = _run_gh([\"workflow\", \"run\", ...])` followed by `_post_dispatch_marker(...)` | severity=NIT | confidence=3\n  PROBLEM: The sweep dispatches the review first and posts the `ai:security-hold-dispatch:v1` marker second. The gate re-arm (terminal and clean same-head skips) needs the marker to exist already, so a gate that reads comments before the marker POST lands skips the head as `terminal_same_head`.\n  WHY: The marker lands anyway, `security_hold_release_candidates` counts the key as dispatched, and the sweep never redispatches. The hold stays and one of the 3 per-head slots is used up. Retry happens only when the marker POST fails. The window is narrow and the failure is fail-closed. Suggested fix: post the marker before dispatching, or treat a key as pending again when no pipeline review output follows its newest marker.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_security_hold_sweep.py:_resume_security_holds, lines 696-708; security_hold_release_candidates, lines 457-458 | severity=MAJOR | confidence=4\n  PROBLEM: The sweep dispatches the review before posting the marker that re-arms its same-head gate.\n  WHY: `gh workflow run` can return while the run is still queued. If its gate reads PR comments before the marker POST lands, it skips the unchanged head. The marker then lands, and the next sweep leaves out that follow-up/tracker key, so the hold never gets the required review.\n- TASK_GAP\n  Requirement: \u201cResume without a person\u201d by dispatching a review once the follow-up closes as completed.\n  Expected change site: `scripts/review_security_hold_sweep.py`, `main` and the comment-history selection used by `security_hold_release_candidates`.\n  Evidence of absence: `main` fetches full comment history only when the recent window has no current-head result or already shows a security-hold line (lines 954-968). If the hold record is outside the newest 100 comments, a current-head result is in the window, and no hold line is visible, the sweep cannot find or dispatch the eligible hold. This repeats on later ticks.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_security_hold_sweep.py:`_resume_security_holds`, lines 696-708 (`dispatch_result = _run_gh([\"workflow\", \"run\", ...])` at 696, then `marker_state = \"posted\" if _post_dispatch_marker(...)` at 708), interacting with the re-arm condition `dispatch_at >= latest_key[0]` in scripts/review_autofix_step_evaluate_gate.sh:930 and `pending = [key for key in keys if key not in dispatches]` in `security_hold_release_candidates` (scripts/review_security_hold_sweep.py:465) | severity=MAJOR | confidence=3\n  PROBLEM: The dispatch marker is posted only after `gh workflow run` returns, but the gate re-arm (the terminal same-head parser and the clean same-head `security_hold_resume_pending`) needs the marker present when the gate reads comments. The comment at scripts/review_security_hold_sweep.py:701-704 assumes an ordering that nothing enforces.\n  WHY: If the marker POST is delayed, the same-head skip fires (`SHOULD_RUN=false`) and no review or editor summary runs. Once the marker lands, the key is counted as dispatched and never redispatched, and one of the 3 per-head slots is used up. After 3 wasted attempts the sweep only emits `::error::`, which defeats requirement 5 (\"Resume without a person\", issue #12765). The window is narrow, and retry exists only for `marker_state == \"failed\"`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "faddec209ef5b9436516671e217c35d1e48ded1e1f662817bf0118cbc0f69fba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12793,
+    "run_id": "53109689428",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53109689428",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101081936_debafdec0f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12793,
+    "run_id": "53109689428"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T08:19:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
