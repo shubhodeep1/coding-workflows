@@ -729,3 +729,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - It has held one of the merge-lease slots since 11:08:21Z; that lease expires at 19:08:21Z.
 - PR 12819: final CI run 53129825371 failed in tests-system-python shards 17, 21 and 22. Shards 17 and 22 failed at `tests/test_workflow_untrusted_input_contract.py:768` (`test_attempt_journal_review_editor_prompt_is_byte_identical_with_the_switch_off`). These are test assertions, not a droplet fault. A new full run, 53134059085, started at 11:47Z.
 - action for you: please check why 12825 does not merge, and whether 12819 needs a fix for that test.
+
+## 2027-01-01 13:48Z note (no report id): green PRs still do not merge after #12823, and one now blocks others
+- PR 12822 (head 630f1e69e0cf): `ci/final` and `ai-review/head-gate` are success, final CI green since 13:13:08Z. The only check that did not pass is `copilot-pull-request-reviewer`. Review runs 53143827857 (13:16Z), 53144534971 (13:23Z) and 53145383678 (13:30Z) each ended with `AUTOFIX_GATE_SKIP reason=clean_same_head` and did not merge it. #12823 was already on `main` by 12:50Z.
+- 12822 has held a merge lease with paths `*` since 12:57:23Z (expires 20:57:23Z). PRs 12793 and 12819 carry `ai:merge-lease-wait`; I read this as waiting on that lease, but did not trace it in their logs.
+- `sync-issue-status` timed out twice more (4 in coding-workflows in 24 h, latest run 53140935107, 12:58Z). See #12835 / PR #12838.
+- GitHub request allowance: the account hit its 5,000/hour limit at about 13:04Z.
+- action for you: please get 12822 merged (or its lease released) first, then find why a `clean_same_head` skip on an approved, green head does not go on to merge. I have not merged anything by hand.
