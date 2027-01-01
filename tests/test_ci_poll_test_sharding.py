@@ -641,7 +641,7 @@ class ReleaseGatePollGroupSplitTest(unittest.TestCase):
 		start = self.run.index('poll_group="${CI_POLL_TEST_GROUP_INDEX:-0}"')
 		end = self.run.index("\nfi\n", start) + len("\nfi\n")
 		snippet = self.run[start:end]
-		for index, count, rc in (("0", "5", 0), ("4", "5", 0), ("5", "5", 1), ("-1", "5", 1), ("x", "5", 1), ("0", "0", 1)):
+		for index, count, rc in (("0", "5", 0), ("4", "5", 0), ("5", "5", 1), ("-1", "5", 1), ("x", "5", 1), ("0", "0", 1), ("7", "8", 0), ("8", "8", 1)):
 			with self.subTest(index=index, count=count):
 				result = subprocess.run(
 					["bash", "-c", f"set -euo pipefail\nCI_POLL_TEST_GROUP_INDEX='{index}'\nCI_POLL_TEST_GROUP_COUNT='{count}'\n{snippet}"],
