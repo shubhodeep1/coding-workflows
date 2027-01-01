@@ -5,13 +5,27 @@
   "entry_id": "processed_command_12771_8272768449_approved",
   "issue_number": 12771,
   "metadata": {
+    "branch": "ai/issue-12771",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      ".github/workflows/mark-stable.yml",
+      "changelog.d/12771-plan-activation-gates-lint-script.md",
+      "docs/INVENTORY.md",
+      "scripts/lint_plan_activation_gates.py",
+      "tests/test_lint_plan_activation_gates.py"
+    ],
+    "issue_number": 12771,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12771",
+    "pr_number": 12784,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12784",
+    "run_attempt": "1",
+    "run_id": "53086708897",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53086708897"
   },
   "run_attempt": 1,
   "run_id": "53086708897",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2027-01-01T04:16:50Z",
+  "status": "completed",
+  "timestamp": "2027-01-01T04:57:34Z",
   "workflow": "implement"
 }
