@@ -1243,8 +1243,11 @@ class LeaseRevocation(unittest.TestCase):
 		return {"runs": runs, "check_runs": checks}
 
 	def test_idle_holder_with_final_ci_green_one_minute_ago_is_held(self) -> None:
-		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=60)), env=self._GREEN_ENV)
+		# Issue #12846: merge on hold switched off, so the budget below pins
+		# the idle test only (the merge attempt has its own gate reads).
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=60)), env={**self._GREEN_ENV, "ENABLE_AUTO_MERGE": "false"})
 		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_final_ci_green\n", out)
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=merge_on_hold_skipped reason=disabled\n", out)
 		self.assertNotIn("revoked_idle", out)
 		self.assertEqual(h.state["refs"][REF], "c" * 40)
 		self.assertEqual(_skips(h.record()), [])

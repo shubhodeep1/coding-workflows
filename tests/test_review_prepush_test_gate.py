@@ -891,6 +891,7 @@ def test_step_sits_before_commit_changes_with_the_same_condition():
 		"PREPUSH_TEST_GATE_TIMEOUT_MINUTES": "${{ vars.PREPUSH_TEST_GATE_TIMEOUT_MINUTES || '15' }}",
 		"PREPUSH_TEST_GATE_LARGE_FILE_TESTS": "${{ vars.PREPUSH_TEST_GATE_LARGE_FILE_TESTS || '50' }}",
 		"PREPUSH_TEST_GATE_SHARDS": "${{ vars.PREPUSH_TEST_GATE_SHARDS || '4' }}",
+		"PREPUSH_HEAD_RERUN_ENABLED": "${{ vars.PREPUSH_HEAD_RERUN_ENABLED || 'true' }}",
 	}
 	run = step["run"]
 	assert '"${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_prepush_test_gate.sh"' in run
@@ -903,8 +904,9 @@ def test_step_block_stays_within_the_byte_budget():
 	start = text.index("      # Pre-push affected-test gate (plan P4)")
 	end = text.index("      - name: Commit changes\n", start)
 	# 2,300: room for the .codex-workflow-src fallback verify line every
-	# step-script wrapper carries (#10208).
-	assert len(text[start:end].encode("utf-8")) <= 2300
+	# step-script wrapper carries (#10208); 2,400 for the head re-run
+	# switch's env line (issue #12801).
+	assert len(text[start:end].encode("utf-8")) <= 2400
 	assert len(text.encode("utf-8")) < 480_000
 
 

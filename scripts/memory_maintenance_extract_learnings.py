@@ -28,6 +28,10 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DISCOVERY_FAILURE_EXIT = 10
 PROMPT_RENDER_FAILURE_EXIT = 11
 MODEL_EXTRACTION_FAILURE_EXIT = 12
+# The checkout this script lives in (#12828). The extraction prompt is always
+# rendered from here, never from the caller repository passed as --repo-root,
+# so a consumer checkout cannot supply render_prompt.sh or the prompt file.
+_EXTRACTOR_CHECKOUT_ROOT = Path(__file__).resolve().parent.parent
 
 # Claude engine path (Phase 2 of docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md).
 # AI_ENGINE_RESOLVED_MEMORY_LEARNINGS=claude runs the model through the
@@ -211,16 +215,33 @@ def discover_merged_learnings(repository_root: Path) -> dict[str, Any]:
 
 
 def render_extraction_prompt(repository_root: Path, source_items: list[dict[str, Any]]) -> str:
-	"""Render the existing extraction prompt with the discovered source items."""
+	"""Render the existing extraction prompt with the discovered source items.
+
+	``render_prompt.sh`` and ``mode-extract-learnings.txt`` come from the
+	extractor's own checkout, and the renderer runs with that checkout as its
+	working directory, because ``render_prompt.py`` reads contract and
+	reference files from ``Path.cwd()``. ``repository_root`` is not read: it
+	is kept for call compatibility, and discovery uses its own argument
+	(#12828).
+	"""
 	render_environment = os.environ.copy()
 	render_environment["LEARNINGS_SOURCE_JSON"] = json.dumps(
 		source_items,
 		ensure_ascii=False,
 		separators=(",", ":"),
 	)
+	render_script_path = _EXTRACTOR_CHECKOUT_ROOT / "scripts" / "render_prompt.sh"
+	extraction_prompt_path = _EXTRACTOR_CHECKOUT_ROOT / "prompts" / "mode-extract-learnings.txt"
+	for required_render_path in (render_script_path, extraction_prompt_path):
+		if required_render_path.is_symlink() or not required_render_path.is_file():
+			raise PromptRenderFailure("prompt render failed: extractor checkout incomplete")
 	result = subprocess.run(
-		["bash", "scripts/render_prompt.sh", "prompts/mode-extract-learnings.txt"],
-		cwd=repository_root,
+		[
+			"bash",
+			str(render_script_path),
+			str(extraction_prompt_path),
+		],
+		cwd=_EXTRACTOR_CHECKOUT_ROOT,
 		env=render_environment,
 		text=True,
 		capture_output=True,
@@ -447,12 +468,11 @@ def run_extraction(
 	"""Run all extraction stages, raising a stage-specific failure on error.
 
 	``repository_root`` is the repository whose memory branch is read.
-	``prompt_root`` (default: ``repository_root``) is the checkout that holds
-	``scripts/render_prompt.sh`` and ``prompts/mode-extract-learnings.txt``.
-	They differ when the trusted workflow-source copy of this script runs for
-	a consumer (issue #12826): a consumer checkout has no prompt files, and
-	rendering from the trusted checkout keeps caller-controlled prompt files
-	out of the run.
+	``prompt_root`` is kept for call compatibility and has no effect: the
+	prompt always renders from this script's own checkout
+	(``_EXTRACTOR_CHECKOUT_ROOT``, #12828), so a consumer checkout passed as
+	``repository_root`` (issue #12826) never supplies the renderer or the
+	prompt file.
 	"""
 	try:
 		_write_json(source_output, {"source_refs": [], "items": []}, sort_keys=True)

@@ -70,3 +70,41 @@ def test_write_plan_describes_integration_branch_model(path):
 	assert "Phases & Merge Strategy" in text
 	for phrase in ("integration branch", "final PR", "Prefer independent phases"):
 		assert phrase in text, f"{path.relative_to(ROOT)} is missing {phrase!r}"
+
+
+ACTIVATION_GATE_KINDS = (
+	"secret",
+	"repo-var",
+	"env-var",
+	"external-account",
+	"do-mutation",
+	"cf-mutation",
+	"dns",
+	"manual-qa",
+	"stable-release",
+	"other",
+)
+
+
+@pytest.mark.parametrize("path", WRITE_PLAN_FILES, ids=[str(p.relative_to(ROOT)) for p in WRITE_PLAN_FILES])
+def test_write_plan_requires_activation_gates_section(path):
+	# Issue #12772 (project #12770): "build dark, activate later". The live copy
+	# trails the template until the post-merge sync, under the same drift
+	# tolerance as test_six_files_are_template_parity_pairs.
+	if path.is_relative_to(LIVE) and f"commands/{path.name}" in claude_template_drift.pending_template_paths(ROOT):
+		pytest.skip(f"pending post-merge sync: commands/{path.name}")
+	raw = path.read_text(encoding="utf-8")
+	text = _normalised(path)
+	label = path.relative_to(ROOT)
+	assert "| Action | Kind | Name | Read site | Default when unset | Behaviour when unset | Verified by |" in text
+	for kind in ACTIVATION_GATE_KINDS:
+		assert f"`{kind}`" in text, f"{label} is missing Kind `{kind}`"
+	assert "the table has exactly one row, whose `Action` cell is `None`, and no other row" in text
+	for phrase in ("Decide now", "Defer to activation", "Eliminate", "pass CI with every gate", "scripts/lint_plan_activation_gates.py"):
+		assert phrase in text, f"{label} is missing {phrase!r}"
+	for heading in ("\n## Rollout\n", "\n## Activation Gates (human)\n", "\n## References\n"):
+		assert heading in raw, f"{label} is missing heading {heading.strip()!r}"
+	rollout = raw.index("\n## Rollout\n")
+	gates = raw.index("\n## Activation Gates (human)\n")
+	references = raw.index("\n## References\n")
+	assert rollout < gates < references, label
