@@ -4,7 +4,7 @@
 Inputs (exactly one):
   --files <paths...>   lint the given plan files (paths reported as given).
   --base-ref <ref>     lint plans added or modified since <ref>, selected with
-                       `git diff --no-renames --name-only --diff-filter=AM <ref>...HEAD --
+                       `git diff --no-renames --name-only -z --diff-filter=AM <ref>...HEAD --
                        'docs/plans/*.md'` run from the current directory (the
                        repository root), then filtered to `docs/plans/<name>.md`.
 
@@ -173,6 +173,8 @@ def _lint_gates_section(
 		header_index + 1 < len(body)
 		and body[header_index + 1][0] == header_line_number + 1
 		and TABLE_DELIMITER_RE.match(body[header_index + 1][1].strip()) is not None
+		# GFM: a delimiter row whose cell count differs from the header is not a table.
+		and len(_split_table_cells(body[header_index + 1][1])) == len(EXPECTED_HEADER)
 	)
 	if not delimiter_ok:
 		return [
@@ -310,6 +312,7 @@ def collect_changed_plans(base_ref: str) -> list[Path]:
 				"diff",
 				"--no-renames",
 				"--name-only",
+				"-z",
 				"--diff-filter=AM",
 				f"{base_ref}...HEAD",
 				"--",
@@ -317,7 +320,8 @@ def collect_changed_plans(base_ref: str) -> list[Path]:
 			],
 			cwd=str(Path.cwd()),
 			capture_output=True,
-			text=True,
+			encoding="utf-8",
+			errors="surrogateescape",
 			timeout=GIT_DIFF_TIMEOUT_SECONDS,
 			check=False,
 		)
@@ -325,7 +329,8 @@ def collect_changed_plans(base_ref: str) -> list[Path]:
 		raise GitDiffError(exc.__class__.__name__) from exc
 	if completed.returncode != 0:
 		raise GitDiffError(f"git diff exit {completed.returncode}")
-	names = {name.strip() for name in completed.stdout.splitlines()}
+	# `-z` output is NUL-separated and never C-quoted, so names with `"` or `\` survive.
+	names = {name for name in completed.stdout.split("\0") if name}
 	return [Path(name) for name in sorted(name for name in names if PLAN_PATH_RE.match(name))]
 
 

@@ -167,6 +167,15 @@ def test_bad_header_errors() -> None:
 	assert "header must be exactly" in errors[0]
 
 
+def test_delimiter_cell_count_mismatch_errors() -> None:
+	exit_code, output, _plan_path = _lint_text(
+		"# Plan\n\n## Activation Gates (human)\n\n" + HEADER.replace("|---|---|---|---|---|---|---|", "|---|") + VALID_ROW
+	)
+	assert exit_code == 1, output
+	errors = _error_lines(output)
+	assert len(errors) == 1 and "delimiter row" in errors[0], output
+
+
 def test_bad_kind_errors() -> None:
 	exit_code, output, _plan_path = _lint_text(
 		"# Plan\n\n" + VALID_SECTION.replace("| secret |", "| password |")
@@ -335,6 +344,21 @@ def test_base_ref_selects_renamed_and_non_ascii_plans() -> None:
 		assert "file=docs/plans/renamed.md," in output, output
 		assert "file=docs/plans/caf\u00e9.md," in output, output
 		assert "files=2" in output, output
+
+
+def test_base_ref_selects_plan_names_git_would_quote() -> None:
+	with tempfile.TemporaryDirectory() as temp_dir_name:
+		root = Path(temp_dir_name)
+		_init_repo(root)
+		_write_plan(root, 'quo"te.md', INVALID_PLAN)
+		_git(root, "add", "-A")
+		_git(root, "commit", "-q", "-m", "quoted")
+
+		completed = _run_script(root, "--base-ref", "main")
+		output = completed.stdout
+		assert completed.returncode == 1, output + completed.stderr
+		assert 'file=docs/plans/quo"te.md,' in output, output
+		assert "files=1" in output, output
 
 
 def test_base_ref_with_no_plan_changes_prints_no_plans() -> None:
