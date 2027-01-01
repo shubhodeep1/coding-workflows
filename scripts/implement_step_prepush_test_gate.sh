@@ -38,6 +38,14 @@
 #   PREPUSH_TEST_GATE_SHARDS            4
 #   PERSIST_REPAIR_LOOP_ENABLED         true (issue #8427, P3: repair loop; #11298)
 #   PERSIST_REPAIR_MAX_TURNS            3 (integers clamped to 1..5; else 3)
+#   REMEDIATION_NO_CODE_GUARD_ENABLED   true (issue #12875: remediation precheck)
+#   PRIOR_PR_BASELINE_BRANCH            (empty)
+#
+# Remediation precheck (issue #12875): when the commit step's remediation
+# no-code guard is sure to refuse the change (trusted guard exits 40), the
+# trusted selection is empty and the done-check adds no tests, the gate is
+# skipped with reason=remediation_no_code_pending; any precheck error runs
+# the gate as before (fail open). The commit-step guard stays authoritative.
 #
 # Repair loop (PERSIST_REPAIR_LOOP_ENABLED=true): the done-check of the trusted
 # plan comment (PLAN_FILE, through scripts/acceptance_check.py) adds its tests
@@ -63,6 +71,7 @@ implement_prepush_test_gate_log()
 #   summary RESULT MODULE OUT MODE REPAIR INITIAL
 #   expected SELECTION            advisory expected-files lines
 #   donecheck ACCEPTANCE_RESULT   unmet done-check lines (at most 10)
+#   selection_empty SELECTION     empty | nonempty | invalid (issue #12875)
 IMPLEMENT_PREPUSH_TEST_GATE_PY='
 import json
 import re
@@ -119,6 +128,21 @@ def main(argv):
 		print(selected if isinstance(selected, int) and not isinstance(selected, bool) and selected >= 0 else 0,
 			len(ran) if isinstance(ran, list) else 0,
 			not_run if isinstance(not_run, int) and not isinstance(not_run, bool) and not_run >= 0 else "unknown")
+	elif mode == "selection_empty":
+		# Remediation precheck (issue #12875): "empty" only for a JSON object
+		# whose four selection lists are each present and an empty list; a
+		# missing or non-list key is "invalid", so the precheck fails open.
+		try:
+			selection = json.loads(Path(argv[2]).read_text(encoding="utf-8"))
+		except (OSError, ValueError):
+			selection = None
+		keys = ("affected_tests", "companion_files", "registry_checks", "static_checks")
+		if not isinstance(selection, dict) or not all(isinstance(selection.get(key), list) for key in keys):
+			print("invalid")
+		elif all(not selection[key] for key in keys):
+			print("empty")
+		else:
+			print("nonempty")
 	elif mode == "synthetic":
 		reason = re.sub(r"[^A-Za-z0-9_.-]", "_", argv[3])[:80]
 		Path(argv[2]).write_text(json.dumps({
@@ -793,6 +817,82 @@ implement_prepush_test_gate_acceptance_prep()
 	return 0
 }
 
+# Remediation no-code precheck (issue #12875). Returns 0 (skip the gate) only
+# when the commit step's remediation no-code guard is sure to refuse this
+# change and no repair turn could turn that refusal into an allowed commit:
+# switch on, no prior-PR baseline, no heal route, a regular issue body, the
+# trusted guard (run dir, else the verified support checkout copied out of the
+# workspace; never the PR checkout) exiting 40 over the gate's changed paths
+# plus the rename-free listing, an empty trusted selection and, with the
+# repair loop on, no done-check tests. Returns 1 (run the gate as today)
+# otherwise; every error logs one fail-open info line.
+implement_prepush_test_gate_remediation_precheck()
+{
+	local gate_remediation_guard="" gate_remediation_found="" gate_remediation_rc=0 gate_remediation_state=""
+	local gate_remediation_support="${RUNTIME_DIR}/prepush_gate_support"
+	local gate_remediation_norenames="${RUNTIME_DIR}/prepush_gate_changed_norenames.txt"
+	local gate_remediation_paths="${RUNTIME_DIR}/prepush_gate_remediation_paths.txt"
+	local gate_remediation_selection="${RUNTIME_DIR}/prepush_gate_remediation_selection.json"
+	local gate_remediation_status="${RUNTIME_DIR}/prepush_gate_changed_status.txt"
+	local gate_remediation_select_input="${RUNTIME_DIR}/prepush_gate_remediation_select_input.txt"
+	[ "${REMEDIATION_NO_CODE_GUARD_ENABLED:-true}" = true ] || return 1
+	[ -z "${PRIOR_PR_BASELINE_BRANCH:-}" ] || return 1
+	[ "${HEAL_ROUTE:-false}" != true ] || return 1
+	[ -n "${ISSUE_BODY_FILE:-}" ] && [ -f "${ISSUE_BODY_FILE}" ] && [ ! -L "${ISSUE_BODY_FILE}" ] || return 1
+	if [ -n "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}" ]; then
+		gate_remediation_guard="$(implement_prepush_test_gate_pick "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py")" || gate_remediation_guard=""
+	fi
+	if [ -z "${gate_remediation_guard}" ] \
+		&& gate_remediation_found="$(implement_prepush_test_gate_pick "${GITHUB_WORKSPACE:-$PWD}/.codex-workflow-src/scripts/files_touched_scope_guard.py")" \
+		&& mkdir -p "${gate_remediation_support}" 2>/dev/null \
+		&& install -m 0644 "${gate_remediation_found}" "${gate_remediation_support}/files_touched_scope_guard.py" 2>/dev/null; then
+		gate_remediation_guard="${gate_remediation_support}/files_touched_scope_guard.py"
+	fi
+	if [ -z "${gate_remediation_guard}" ]; then
+		implement_prepush_test_gate_log "outcome=info reason=remediation_precheck_fail_open detail=helper_missing"
+		return 1
+	fi
+	# pipefail in the subshell: a failed read reaches list_failed instead of
+	# silently shrinking the list (main runs with pipefail off). The selection
+	# input is the plain list followed by the name-status lines, so a new file
+	# counts as added (A), as in the gate run, not as modified (M).
+	if [ ! -f "${gate_remediation_norenames}" ] || [ ! -f "${gate_changed_file:-}" ] || [ ! -f "${gate_remediation_status}" ] \
+		|| ! ( set -o pipefail; sed '/^$/d' "${gate_changed_file}" "${gate_remediation_norenames}" | sort -u > "${gate_remediation_paths}" ) 2>/dev/null \
+		|| ! cat "${gate_remediation_paths}" "${gate_remediation_status}" > "${gate_remediation_select_input}" 2>/dev/null; then
+		implement_prepush_test_gate_log "outcome=info reason=remediation_precheck_fail_open detail=list_failed"
+		return 1
+	fi
+	PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${gate_remediation_guard}" --remediation-no-code-check \
+		--issue-body-file "${ISSUE_BODY_FILE}" --staged-file "${gate_remediation_paths}" >/dev/null 2>&1 || gate_remediation_rc=$?
+	case "${gate_remediation_rc}" in
+		0) return 1 ;;
+		40) ;;
+		*)
+			implement_prepush_test_gate_log "outcome=info reason=remediation_precheck_fail_open detail=helper_exit_${gate_remediation_rc}"
+			return 1
+			;;
+	esac
+	rm -f -- "${gate_remediation_selection}"
+	if implement_prepush_test_gate_py_module select --repo-root "${gate_worktree}" --paths-file "${gate_remediation_select_input}" \
+		--out "${gate_remediation_selection}" >/dev/null; then
+		gate_remediation_state="$(implement_prepush_test_gate_py selection_empty "${gate_remediation_selection}" 2>/dev/null)" || gate_remediation_state=""
+	fi
+	case "${gate_remediation_state}" in
+		empty) ;;
+		nonempty) return 1 ;;
+		*)
+			implement_prepush_test_gate_log "outcome=info reason=remediation_precheck_fail_open detail=selection_failed"
+			return 1
+			;;
+	esac
+	# Done-check targets would drive repair turns: main re-runs this prep.
+	if implement_prepush_test_gate_persist_enabled; then
+		implement_prepush_test_gate_acceptance_prep
+		[ -z "${gate_acceptance_tests:-}" ] || return 1
+	fi
+	return 0
+}
+
 # Scores RESULT against the done-check into ${RUNTIME_DIR}/acceptance_result.json.
 # Sets persist_state (met|unmet|not_run|none) and persist_extra (unmet targets
 # not already counted as failures).
@@ -914,9 +1014,21 @@ implement_prepush_test_gate_main()
 	gate_changed_file="${RUNTIME_DIR}/prepush_gate_changed.txt"
 	implement_prepush_test_gate_staged_workspace restore
 	implement_prepush_test_gate_changed > "${gate_changed_file}"
+	# Issue #12875: the commit guard's rename-free, unquoted query, for the remediation precheck.
+	git -c core.quotePath=false diff --name-only --no-renames HEAD > "${RUNTIME_DIR}/prepush_gate_changed_norenames.txt" 2>/dev/null \
+		|| rm -f "${RUNTIME_DIR}/prepush_gate_changed_norenames.txt"
+	# Issue #12875: name-status lines (untracked files as A, as the gate run feeds them) for the precheck's selection.
+	# pipefail in the subshell: a failed ls-files removes the file, so the precheck fails open (list_failed).
+	( set -o pipefail; git diff --name-status --no-renames HEAD && git ls-files --others --exclude-standard "${gate_untracked_excludes[@]}" | sed 's/^/A\t/' ) \
+		> "${RUNTIME_DIR}/prepush_gate_changed_status.txt" 2>/dev/null || rm -f "${RUNTIME_DIR}/prepush_gate_changed_status.txt"
 	implement_prepush_test_gate_staged_workspace reinstall
 	if [ ! -s "${gate_changed_file}" ]; then
 		implement_prepush_test_gate_log "outcome=skipped reason=no_changes"
+		return 0
+	fi
+	# Issue #12875: the commit step would refuse this remediation change; skip before any image build.
+	if implement_prepush_test_gate_remediation_precheck; then
+		implement_prepush_test_gate_log "outcome=skipped reason=remediation_no_code_pending"
 		return 0
 	fi
 	gate_image="" gate_image_reason=""
