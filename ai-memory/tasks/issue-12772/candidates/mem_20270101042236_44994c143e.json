@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12772,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12772\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12779\",\"pr_number\":12779,\"branch\":\"ai/issue-12772\",\"run_id\":\"53086537808\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53086537808\",\"changed_files\":[\"changelog.d/12772-write-plan-activation-gates.md\",\"tests/test_plan_commands_integration_branch_model.py\",\"workflow-templates/.claude/commands/write-plan.md\"]}",
+  "fingerprint": "4f45814f08b378ff7125d0f5edad3977f1f6c78e89a61606beb5825a1b4e86ef",
+  "lineage": {
+    "issue_number": 12772,
+    "parent_ids": [],
+    "pr_number": 12779,
+    "run_id": "53086537808",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53086537808",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12779"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270101042236_44994c143e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12772,
+    "level": "run",
+    "pr_number": 12779,
+    "run_id": "53086537808"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12772: https://github.com/shubhodeep1/coding-workflows/pull/12779",
+  "timestamps": {
+    "created_at": "2027-01-01T04:22:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
