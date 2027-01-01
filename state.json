@@ -11,40 +11,27 @@
       "run_id": 53151106575,
       "run_status": "in_progress",
       "started_at": "2027-01-01T14:21:45Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1765,
+        "total": 1769
+      },
       "tracking_issue": 12770,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12839,
-      "head_branch": "ai/issue-12839",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53151106638",
-      "issue_status": "done",
-      "local_id": "phase-1c-pr-checks-step-group",
-      "phase": "ai:done",
-      "run_id": 53151106638,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T14:21:45Z",
-      "tracking_issue": 12770,
-      "wave": 2,
-      "workflow": "CI quick"
-    },
-    {
       "github_issue": 12840,
       "head_branch": "ai/issue-12840",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53149285783",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53152002724",
       "issue_status": "done",
       "local_id": "phase-1d-consumer-wrapper-docs",
       "phase": "ai:done",
-      "run_id": 53149285783,
+      "run_id": 53152002724,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T14:06:04Z",
+      "started_at": "2027-01-01T14:29:42Z",
       "substate": "Succeeded",
-      "tokens": {
-        "input": 8,
-        "output": 3563,
-        "total": 3571
-      },
       "tracking_issue": 12770,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
@@ -52,28 +39,42 @@
     {
       "github_issue": 12842,
       "head_branch": "ai/issue-12842",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53149281925",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53152354630",
       "issue_status": "done",
       "local_id": "collector-pat-reserve",
       "phase": "ai:done",
-      "run_id": 53149281925,
+      "run_id": 53152354630,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T14:06:02Z",
-      "substate": "PreparingWorkspace",
+      "started_at": "2027-01-01T14:32:35Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 12791,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12842,
+      "head_branch": "ai/issue-12842",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53152354664",
+      "issue_status": "done",
+      "local_id": "collector-pat-reserve",
+      "phase": "ai:done",
+      "run_id": 53152354664,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T14:32:35Z",
+      "tracking_issue": 12791,
+      "wave": 2,
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T14:29:26Z",
+  "tick_at": "2027-01-01T14:43:03Z",
   "totals": {
     "deferred": 0,
     "running": 4,
     "tokens": {
-      "input": 8,
-      "output": 3563,
-      "total": 3571
+      "input": 4,
+      "output": 1765,
+      "total": 1769
     },
     "tracking_issues": 2
   },
