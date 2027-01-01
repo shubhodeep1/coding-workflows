@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:2188-2195 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: `_resolver_combined_gate_budget_only` removes inherited failures from the passed set but never rejects an inherited failure of a static or registry check (a `BUDGET_EXEMPT_IDS` member such as `ruff`), so a result with an inherited static failure, one passed test and one timeout is still accepted as `prepush_budget_only`.\n  WHY: The linked issue requires that \"the static and registry units passed\", and the hook reports such a unit as inherited, not passed. Severity is disputed: openai_gpt-6-luna rated it MAJOR (confidence 5) and anthropic_claude-opus-5_5 rated it NIT (confidence 3), calling it a gap against the issue's wording rather than a regression, because the existing `pass` path already accepts inherited static failures. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash checked the same item and did not report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_conflict_resolve.sh:_resolver_combined_gate_budget_only, lines 2188-2195 (`inherited = data.get(\"inherited\", [])` \u2026 `passed -= test_ids(failures) | test_ids(inherited) | BUDGET_EXEMPT_IDS | timed_out`) | severity=NIT | confidence=3\n  PROBLEM: The classifier never checks whether a static or registry unit is listed in `inherited`. If `ruff` (or another `BUDGET_EXEMPT_IDS` member) failed on both trees, it is only removed from the passed set, and the result is still accepted as `prepush_budget_only` if another test passed.\n  WHY: A `result.json` with `inherited=[{\"test\":\"ruff\",...}]`, one plain timeout and one passed test leads to an accepted combined resolution. This is a gap against the issue's wording (\"the static and registry units passed\"), not a regression, because the hook gives `status=pass` in that case (prepush_affected_tests.py:2144-2151) and the existing `pass` path already accepts it. Suggested fix (hardening, about 3 lines): before `passed = set(ran)`, add `if test_ids(inherited) & BUDGET_EXEMPT_IDS: raise ValueError(\"exempt\")`, plus one `_REJECTED_RESULTS` case with `inherited=[{\"test\": \"ruff\"}]`. HARDENING_RISK_SCORE: 1 (2 related items)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_resolve.sh:_resolver_combined_gate_budget_only, lines 2190-2195 | severity=MAJOR | confidence=5\n  PROBLEM: The classifier subtracts inherited failures from the passed-test candidates but does not reject inherited failures of static or registry checks.\n  WHY: The pre-push hook records static or registry failures that also fail on the merge-base under `inherited`, not under `failures`. With an inherited static-check failure, at least one passed test and another test timing out, the classifier still accepts the unverified gate, even though the requirement is that static and registry checks pass.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "479a11d2431727a95293f5dff6556de77f2da0e84f7a5eb0ab5b6d4c44048965",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12699,
+    "run_id": "52931585873",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52931585873",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231085132_684a20ea5e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12699,
+    "run_id": "52931585873"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T08:51:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

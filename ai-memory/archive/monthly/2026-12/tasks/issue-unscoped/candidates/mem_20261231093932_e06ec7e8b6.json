@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/wfopt-2026-12-31-2-prepush-gate-timing.md:2-7 (also changelog.d/wfopt-2026-12-31-2-prepush-gate-timing.md:4) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fragments document the final timing line as emitted for phase=review|resolver|heal, but only review_prepush_test_gate_main (scripts/review_autofix_step_prepush_test_gate.sh:1560, final line 1701) writes it, and it always sets phase=review. The \"(implement)\" qualifier on the not-even-1-minute timeout case is also wrong, because review behaves the same (lines 1624-1626).\n  WHY: Nothing breaks at runtime, but operators looking for elapsed_secs= or timeout_secs= on phase=resolver or phase=heal lines will find nothing, and the docs misstate when the timeout is lowered. All four reviewers rated this a NIT (mapped to low); luna gave confidence 5 and the others gave 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/wfopt-2026-12-31-2-prepush-gate-timing.md:2,7 and changelog.d/wfopt-2026-12-31-2-prepush-gate-timing.md:4 | severity=NIT | confidence=4\n  PROBLEM: The fragments say the final line is \"phase=review|resolver|heal\", but only review_prepush_test_gate_main (scripts/review_autofix_step_prepush_test_gate.sh:1701) writes it, with rpg_phase=review at line 1560. The \"(implement)\" qualifier on the timeout_secs bullet is also wrong, because review leaves rpg_timeout unchanged when fit_minutes < 1 (lines 1624-1626).\n  WHY: The documented contract promises more than the code emits. The suggested fix is to say \"phase=review\" and drop \"(implement)\" or replace it with \"(both scripts)\".\n- All other checklist sections: NONE. The reviewer checked the new locals, the persist loops, the timeout_secs ordering and the new tests, and found no problem. Task completeness was also NONE.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/wfopt-2026-12-31-2-prepush-gate-timing.md:2 and changelog.d/wfopt-2026-12-31-2-prepush-gate-timing.md:4 | severity=NIT | confidence=4\n  PROBLEM: The fragments say the final timing line is emitted for phase=resolver and phase=heal. Only review_prepush_test_gate_main writes it, and it sets rpg_phase=review (scripts/review_autofix_step_prepush_test_gate.sh, about line 1560). The fragment also says only implement leaves the timeout unlowered when no 1-minute run fits, but review does the same (lines 1624-1626).\n  WHY: Nothing breaks, but an operator who greps phase=resolver or phase=heal for elapsed_secs= or timeout_secs= will find nothing.\n- All code sections: NONE. The reviewer found nothing wrong in the scripts, and task completeness was NONE.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/wfopt-2026-12-31-2-prepush-gate-timing.md lines 2 and 7; changelog.d/wfopt-2026-12-31-2-prepush-gate-timing.md line 4; scripts/review_autofix_step_prepush_test_gate.sh lines 1560 and 1624-1629; scripts/review_conflict_resolve.sh line 2012 | severity=NIT | confidence=5\n  PROBLEM: The documentation says resolver and heal final lines receive the new timing keys, but the modified review main sets phase=review and the resolver emits its own final line without those keys. The timeout note also says only implement leaves the timeout unlowered, although review leaves rpg_timeout unchanged when fit_minutes is below 1.\n  WHY: Operators following the documented phase contract will not find these keys on resolver or heal final lines, and the timeout exception is misdocumented for review runs.\n- All other sections: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/wfopt-2026-12-31-2-prepush-gate-timing.md:2,6 and changelog.d/wfopt-2026-12-31-2-prepush-gate-timing.md:4 | severity=NIT | confidence=4\n  PROBLEM: Both fragments document the line as \"phase=review|resolver|heal ... initial=...\", but only review_prepush_test_gate_main emits it, with rpg_phase=review hard-set at scripts/review_autofix_step_prepush_test_gate.sh:1560 and the final line at 1701. The resolver and heal phases go through the gate subcommand (review_prepush_test_gate_cmd_gate, lines 2119-2162), which emits no outcome=/initial=/not_run= line. The resolver's own final line (phase=resolver_detail in scripts/review_conflict_resolve.sh) is untouched. The \"(implement)\" parenthetical is also wrong, since review leaves rpg_timeout at the configured value when fit_minutes < 1 (lines 1624-1626).\n  WHY: Nothing breaks, but operators grepping phase=resolver or phase=heal for elapsed_secs= or timeout_secs= find nothing, and the docs overstate the contract.\n- All other sections: NONE. The reviewer verified the issue's requirements 1-5 against the disk state, including the timing locals, the appended keys, the tests, and the changelog and agents fragments. Task completeness was NONE.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f9d2fb210ecf50ca6bde62aa6b63744e8f4778744039d39f95f204a09c9bba89",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12723,
+    "run_id": "52938589812",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52938589812",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231093932_e06ec7e8b6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12723,
+    "run_id": "52938589812"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T09:39:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

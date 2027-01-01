@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/orchestrate.yml:284-293, 477-486 (also .github/workflows/cancel_on_pr_close.yml:139-148 and .github/workflows/orchestrate_clarify_respond.yml:523-532) | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Four `.codex-workflow-src-main` checkouts that use GH_PAT omit `persist-credentials: false`, so the token stays in the snapshot's `.git/config`. `tests/test_workflow_checkout_credentials.py` filters on the exact path `.codex-workflow-src` and does not cover them.\n  WHY: Severity differs across reviewers: z-ai_glm-5_3-flash rated it MAJOR and anthropic_claude-sonnet-5_5 rated it NIT, so the highest is used. Sonnet noted short exposure windows in the two orchestrate workflows and no `rm -rf` in cancel_on_pr_close.yml. anthropic_claude-opus-5_5 listed the same issue only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHardening suggestion only (not a finding): add `persist-credentials: false` to the four `.codex-workflow-src-main` checkout `with:` blocks. These are at cancel_on_pr_close.yml lines 143-148, orchestrate.yml lines 288-293 and 481-486, and orchestrate_clarify_respond.yml lines 527-532. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/cancel_on_pr_close.yml:139-148 (also .github/workflows/orchestrate.yml:284-293, 477-486 and .github/workflows/orchestrate_clarify_respond.yml:523-532) | severity=low (NIT) | confidence=4\n  PROBLEM: Four `.codex-workflow-src-main` checkouts keep the default `persist-credentials: true`, so the token stays in `.git/config`. The guard test selects only `.codex-workflow-src`.\n  WHY: The exposure windows are short, because orchestrate.yml deletes the snapshot at lines 347 and 664 and orchestrate_clarify_respond.yml deletes it at line 741. cancel_on_pr_close.yml never deletes it. The batch-A changelog documents the deferral.\nHardening risk score: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/orchestrate.yml:284-293, 477-486 (also .github/workflows/cancel_on_pr_close.yml:139-148 and .github/workflows/orchestrate_clarify_respond.yml:523-532) | severity=high (MAJOR) | confidence=4\n  PROBLEM: The `.codex-workflow-src-main` snapshot checkouts use GH_PAT without `persist-credentials: false`, so the PAT is written to `.git/config` as an `http.extraheader`. `tests/test_workflow_checkout_credentials.py` selects only the exact path `.codex-workflow-src`. The \"later batch\" deferral in the batch-A changelog was never fulfilled inside this PR.\n  WHY: The persisted GH_PAT is readable by every later step in the job, including agent steps, which is the SEC-001 exposure class this PR targets.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e0f2d59ccf44c160975532dad8387ec06892bfe46c3fa6e44950e7c81a94bcb9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12722,
+    "run_id": "53035671819",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53035671819",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231211428_4f8a4c10a2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12722,
+    "run_id": "53035671819"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T21:14:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

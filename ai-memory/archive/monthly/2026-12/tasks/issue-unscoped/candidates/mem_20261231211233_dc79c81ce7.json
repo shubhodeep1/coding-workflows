@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: tests/test_workflow_checkout_credentials.py::test_gh_pat_support_checkouts_disable_persisted_credentials must be red on the base revision (acceptance table: \"unmet (passes on base)\")\n  expected_change_site: tests/test_workflow_checkout_credentials.py and the four GH_PAT snapshot checkouts in .github/workflows/orchestrate.yml, .github/workflows/orchestrate_clarify_respond.yml, .github/workflows/cancel_on_pr_close.yml\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR acceptance table marks the red-on-base check as \"unmet (passes on base)\". openai_gpt-6-luna rated it MAJOR. z-ai_glm-5_3-flash rated it NIT with confidence 3 and says no code is missing. It attributes the status to gate semantics: the merge-base copy of the test, with its narrower selector, is what runs. Severity disagreement: the highest is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: The PR acceptance table requires `tests/test_workflow_checkout_credentials.py::test_gh_pat_support_checkouts_disable_persisted_credentials` to be red on the base revision.\nExpected change site: `tests/test_workflow_checkout_credentials.py` and the four GH_PAT snapshot checkouts in `.github/workflows/orchestrate.yml`, `.github/workflows/orchestrate_clarify_respond.yml`, and `.github/workflows/cancel_on_pr_close.yml`.\nEvidence of absence: The PR acceptance table marks the red-on-base check as \"unmet (passes on base).\" The PR adds the selector and hardens the four checkouts, but the stated baseline regression criterion remains unmet.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: \"test (red-on-base) | tests/test_workflow_checkout_credentials.py::test_gh_pat_support_checkouts_disable_persisted_credentials\". The plan's done-check requires this target to fail on the merge-base, and the acceptance table reports \"unmet (passes on base)\".\nExpected change site: tests/test_workflow_checkout_credentials.py (selector) and the four `.codex-workflow-src-main` checkouts in .github/workflows/orchestrate.yml, orchestrate_clarify_respond.yml, cancel_on_pr_close.yml.\nEvidence of absence: No code is missing. The widened selector (`_is_support_source_path`, tests/test_workflow_checkout_credentials.py:47-51, wired at line 83) selects the four GH_PAT `-main` snapshot checkouts. The PR diff adds `persist-credentials` at orchestrate.yml:294, orchestrate.yml:488, orchestrate_clarify_respond.yml:533 and cancel_on_pr_close.yml:149. The \"passes on base\" status comes from gate semantics: `.claude/hooks/prepush_affected_tests.py:1976-1991` (`_baseline_target_statuses`) re-runs the target using the merge-base tree's own copy of the test file, which has the narrower selector. Only a brand-new test file scores `base_reason=absent_on_base` (line 1980). This is an acceptance-criteria authoring issue (scripts/acceptance_check.py:577-578).\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f72a8e771bd049a88846ae66dd14f5bde340f40feec1739b4a016a4f112b5e07",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12745,
+    "run_id": "53037588294",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53037588294",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231211233_dc79c81ce7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12745,
+    "run_id": "53037588294"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T21:12:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

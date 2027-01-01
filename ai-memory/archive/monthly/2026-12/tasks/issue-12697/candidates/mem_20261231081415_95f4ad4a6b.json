@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12697,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12697\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12712\",\"pr_number\":12712,\"branch\":\"ai/issue-12697\",\"run_id\":\"52927528192\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52927528192\",\"changed_files\":[\"changelog.d/wfopt-2026-12-31-env-gap-run-jobs-cache.md\",\"tests/test_runner_scaler_bootstrap.py\",\"tools/runner_scaler/env_gap_check.py\"]}",
+  "fingerprint": "446fc6a1af95c78a6ce0003aa78e583054682f076991235e684a6f11fd4e9295",
+  "lineage": {
+    "issue_number": 12697,
+    "parent_ids": [],
+    "pr_number": 12712,
+    "run_id": "52927528192",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52927528192",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12712"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231081415_95f4ad4a6b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12697,
+    "level": "run",
+    "pr_number": 12712,
+    "run_id": "52927528192"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12697: https://github.com/shubhodeep1/coding-workflows/pull/12712",
+  "timestamps": {
+    "created_at": "2026-12-31T08:14:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

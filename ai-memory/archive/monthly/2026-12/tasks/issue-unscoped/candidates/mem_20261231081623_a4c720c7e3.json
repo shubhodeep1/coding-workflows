@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:736-738 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_pr_issue_links` uses `sorted({...})[:AUDIT_PR_ISSUE_LINKS_MAX]`, so it keeps the 20 smallest linked issue numbers instead of the first 20 in body order. The implemented issue, which is often the newest and so has one of the largest numbers, is the one most likely to be cut.\n  WHY: When a trusted PR body links more than 20 issues and the same-title issue is not among the 20 smallest, `_own_pr_issue_numbers` never sees it, the exemption does not fire, and `duplicate_title` still flags the issue and the PR. All four reviewers rated this NIT, mapped here to low: it is an advisory false positive only, rare, and not a regression.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/issue_pr_audit.py:lines 736-738, _pr_issue_links: sorted({int(number) for number in AUDIT_PR_ISSUE_LINK_RE.findall(body or \"\")})[:AUDIT_PR_ISSUE_LINKS_MAX] | severity=NIT | confidence=4\n  PROBLEM: The cap keeps the 20 smallest linked numbers, not the first 20 found in the body. The implemented issue is usually the newest, so it has one of the largest numbers and is the most likely to be cut.\n  WHY: _own_pr_issue_numbers (lines 1304-1333) never sees the number, so the exemption at lines 1458-1464 does not fire and duplicate_title is still raised on both the issue and the PR. This is one advisory false flag and nothing crashes. Suggested fix: keep body order with dict.fromkeys, or drop the sort, before the slice.\n- HARDENING_SUGGESTION: scripts/issue_pr_audit.py, AUDIT_PR_ISSUE_LINK_RE (around line 245) and _pr_issue_links\n  PROBLEM: The regex matches only a bare #<n>. This pipeline's own PR descriptions link the issue by full URL (\"Closes https://github.com/<owner>/<repo>/issues/<n>\"), so those PRs keep the false duplicate_title flag.\n  WHY: This is a false positive only, and the issue spec named just the #<n> form. Suggested fix: add a pattern for issue URLs in the item's own repo (entry[\"repo\"]) and add those numbers in _own_pr_issue_numbers under the same trust and redaction gates. Estimated 6-8 lines.\n- HARDENING_SUGGESTION: scripts/issue_pr_audit.py, _pr_issue_links, line 738\n  PROBLEM: The sort before the slice biases the cap against the newest (largest) linked numbers.\n  WHY: Suggested fix: list(dict.fromkeys(int(n) for n in AUDIT_PR_ISSUE_LINK_RE.findall(body or \"\")))[:AUDIT_PR_ISSUE_LINKS_MAX]. Estimated 1 line. HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE. Steps 1-2 were already in place from #12600, and AD-1 scopes this PR to step 3, which the diff covers in full. Rule B was not chosen in AD-1, so it is not a gap.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/issue_pr_audit.py:`_pr_issue_links` (about lines 736-738), `sorted({...})[:AUDIT_PR_ISSUE_LINKS_MAX]` | severity=NIT | confidence=3\n  PROBLEM: The cap keeps the 20 numerically smallest linked issue numbers, not the first 20 in body order and not the largest.\n  WHY: A trusted PR that links more than 20 issues, with the implemented issue outside the lowest 20, gets no exemption, so `duplicate_title` still flags the pair. This is rare, bounded, and not a regression.\n- TASK COMPLETENESS: NONE. Step 3 is implemented with the trust check, the redaction rule and the state-peer exclusion. Steps 1-2 came from #12600, per AD-1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:736-738, `_pr_issue_links` | severity=NIT | confidence=4\n  PROBLEM: The parser keeps only the 20 numerically smallest linked issue numbers.\n  WHY: If a trusted PR body links more than 20 issues and the same-title issue is not among the 20 smallest, `_own_pr_issue_numbers` misses the link and `duplicate_title` flags the issue and its implementing PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit.py:`_pr_issue_links` (lines 736-738) and `AUDIT_PR_ISSUE_LINKS_MAX = 20` (line 249) | severity=NIT | confidence=3\n  PROBLEM: The parser keeps only the 20 numerically smallest issue numbers linked by a PR body, so `_own_pr_issue_numbers` (line 1323) can miss the same-title issue and the pair stays flagged under `duplicate_title`.\n  WHY: A long PR body listing many `Refs #<n>` links, where the implemented issue's number is higher than 20 others, keeps the false flag the change was meant to remove (#11508/#11509 pattern). It fails toward flagging, so impact is low.\n- TASK COMPLETENESS: NONE. Steps 1-2 were confirmed present (scripts/issue_pr_audit.py:1421-1432), all four acceptance-table tests exist, the README and changelog are updated, and the exemption block (scripts/issue_pr_audit.py:1451-1464) is nested and gated correctly.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5db767d976b5a7dc04dc778af0a3569be1d9a7e421123a01a79385e1f80cd59c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12705,
+    "run_id": "52927403397",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52927403397",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231081623_a4c720c7e3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12705,
+    "run_id": "52927403397"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T08:16:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

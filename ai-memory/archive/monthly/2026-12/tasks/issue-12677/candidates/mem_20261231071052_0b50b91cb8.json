@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The current code already does what the audit asks for in its core. `scripts/plan_base_ci_gate.sh:519` defines `PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS=\"ai:priority\"` (added by #11447). `_pipeline_wip_cap_exempt_resolve` (`:729-752`) always adds that list to either the configured `PIPELINE_WIP_CAP_EXEMPT_LABELS` or the default list, in the jq path at `:738` and in the fallback at `:745`. `_pipeline_wip_cap_exempt` then checks labels against that combined set (`:786-792`). So a set repository variable can no longer stop `ai:priority` issues from being exempt, and the audit's root cause (that `:470-472` replaces the list) no longer matches the file. The audit issue cited #11428, #11412 and #10541, and all three are closed. #11447 is closed as completed according to GITHUB FACTS. Option B would widen scope: nothing in the evidence shows `ai:comprehensive-test-pending` items being held. Option C would either undo #11447 or add a switch nobody asked for. Both go against the minimal-change and intent-preservation rules.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/plan_base_ci_gate.sh:328-330 and 365-374 (comments describing the #11447 always-exempt behaviour)\n    - scripts/plan_base_ci_gate.sh:515-519 (`PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS`, `PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS`)\n    - scripts/plan_base_ci_gate.sh:729-752 (`_pipeline_wip_cap_exempt_resolve` adds the always-exempt list to the configured list)\n    - scripts/plan_base_ci_gate.sh:786-792 (membership check against the combined list)\n  steps:\n    - Do not change any repository file. Record that #11447 has already delivered the audit's requirement (an `ai:priority` issue stays exempt even when `PIPELINE_WIP_CAP_EXEMPT_LABELS` is set), citing the lines listed above.\n    - Do not add `PIPELINE_WIP_CAP_EXEMPT_LABELS_MODE`, a README row or an `agents.d/` fragment.\n    - Do not add pipeline steps that post comments or close issues. Closing this issue is left to the existing no-op or already-delivered handling.\n  replaces_acceptance_criterion: The audit's tests (\"with `PIPELINE_WIP_CAP_EXEMPT_LABELS=ai:foo`, an `ai:priority` issue passes\") are met by the existing #11447 behaviour. The `_MODE=replace` test is dropped because that switch is not introduced.\n  equivalence_argument: The audit wanted red-main heals and other `ai:priority` items to start without an owner approval even when the repository variable is set. The always-exempt union at `:738`/`:745` guarantees that for every value of the variable, which is stronger than a `replace` mode that could turn the exemption off again.\n  reversibility: Nothing changes, so nothing needs undoing. If a person later wants the whole default list merged in (option B) or a replace switch (option C), a new issue can ask for it without conflicting with this decision.",
+  "fingerprint": "70e7686742c11424859c6661b62ceaafd8ccdf6c2497bf81e72978a2cff45f59",
+  "lineage": {
+    "issue_number": 12677,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52919127421",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52919127421",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12677"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261231071052_0b50b91cb8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12677,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52919127421"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12677",
+  "timestamps": {
+    "created_at": "2026-12-31T07:10:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

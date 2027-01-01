@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit_act.py:24-31,282-289 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The module docstring's \"Tracking (#12669)\" paragraph and the `plan_tracking_url` docstring still say a field \"does not start with the word ``none`` (any case)\", but `TRACKING_NONE_RE` at line 159 now also skips a leading Markdown bullet, backticks, underscores and whitespace before `none`, so the docstrings describe less than the code does.\n  WHY: Nothing fails at runtime, but a maintainer who trusts the docstrings could bring back the #12669 self-track bug. The source gave severity NIT, mapped here to low. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 raised the same drift only as a HARDENING_SUGGESTION (risk score 1), not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/issue_pr_audit_act.py, module docstring's \"Tracking (#12669)\" paragraph (lines 24-31) and plan_tracking_url docstring (lines 283-289)\n  PROBLEM: Both docstrings still say only \"does not start with the word none (any case)\". The code also skips a leading list bullet, backticks or emphasis. The code comment at lines 157-158 and the changelog already say so. Documentation drift only; behaviour is correct.\n  WHY: Suggested minimal fix: add \"(after any leading list bullet, backticks or emphasis)\" after \"none\" in both docstrings; estimated lines changed: 2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): `scripts/issue_pr_audit_act.py`, module docstring \"Tracking (#12669)\" paragraph and the `plan_tracking_url` docstring\n  PROBLEM: Both docstrings say only \"starts with the word `none` (any case)\". The code also skips a leading list bullet, backticks or emphasis. The code comment above `TRACKING_NONE_RE` and the changelog already say so.\n  WHY: Suggested minimal fix: add \"(after any leading list bullet, backticks or emphasis)\" to both docstrings; estimated lines changed: 2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit_act.py:lines 24-31 (module docstring, \"Tracking (#12669)\" paragraph) and lines 282-289 (`plan_tracking_url` docstring) | severity=NIT | confidence=4\n  PROBLEM: Both docstrings still describe the rule as a field that \"does not start with the word ``none`` (any case)\". The last-run change at line 159 (`TRACKING_NONE_RE = re.compile(r\"[-]*none(?![A-Za-z0-9])\", re.IGNORECASE)`) also skips leading Markdown bullets, backticks, underscores and whitespace before `none`, and the inline comment at lines 156-158 documents this. A field stored as `- none. <url>` is treated as naming no tracker, so the docstrings describe less than the code does. The changelog fragment was updated but neither docstring was.\n  WHY: No runtime failure. Future maintainers reading the docstring could expect the stricter literal-prefix rule and bring back the #12669 self-track bug. The inline comment, the changelog and the docstrings now disagree.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0f403a0b04836d66fa4af0a842d79972b55c2a6573a67ac42b04fbaf42c2e8c1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12703,
+    "run_id": "52929221288",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52929221288",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231082942_fe8fc81558",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12703,
+    "run_id": "52929221288"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-31T08:29:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

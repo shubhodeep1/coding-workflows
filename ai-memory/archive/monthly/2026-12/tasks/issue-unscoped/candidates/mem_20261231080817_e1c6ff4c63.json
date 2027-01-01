@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit_act.py:157-291 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `TRACKING_NONE_RE = re.compile(r\"none\\b\", re.IGNORECASE)` (line 157), used by `TRACKING_NONE_RE.match(tracking)` in `plan_tracking_url` (lines 288-291), only matches when the stripped field text starts with the bare word \"none\", but `parse_plans` (lines 258-266) keeps continuation lines, so a bulleted (`- none. <url>`), backticked (`` `none`. <url> ``) or emphasised (`**none**. <url>`) field is not treated as \"none\". `plan_tracking_url` then returns the closed URL, and `file_issues` (lines 716, 769-771) records the plan as `tracked`.\n  WHY: The plan is counted as tracked, its report goes into `filed_reports` and is not walked again, which repeats the #11851 failure this PR fixes. The bulleted layout for this field is real (analysis/issue-pr-audit-2026-12-30.md lines 185-187 and 212-215), but no stored report has a bulleted \"none\" followed by a URL. Severity disagreement: anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 rated it NIT because it only triggers when the model ignores the new prompt instruction, and the result is today's behaviour rather than a crash. openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR. The highest rating (MAJOR \u2192 high) is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/issue_pr_audit_act.py:line 157 `TRACKING_NONE_RE = re.compile(r\"none\\b\", re.IGNORECASE)`, used at line 290 `if not tracking or TRACKING_NONE_RE.match(tracking): return \"\"` | severity=NIT | confidence=2\n  PROBLEM: The \"none\" test is anchored at the first character, and `parse_plans` (lines 258-266) keeps continuation lines, so a bulleted \"- none. https://...\" or a backticked \"`none`. <url>\" is not matched. If the field also holds a URL that is not under Evidence, the plan is recorded as `tracked` and its report goes into `filed_reports` (the #11851 failure). The bulleted form for this field appears in analysis/issue-pr-audit-2026-12-30.md lines 185 and 212, and the new prompt sentence writes `none` in backticks.\n  WHY: This only triggers if the model ignores the new `#number` instruction. No stored report has a bulleted or backticked \"none\" followed by a URL. The claim that the 2026-12-30 report's lines 185-187 show a \"- none\" shape is wrong: that field starts with the 12281 URL, which the evidence rule already handles. The result is today's behaviour, not a crash.\n- Hardening suggestion (TRACKING_NONE_RE, line 157): `TRACKING_NONE_RE = re.compile(r\"[-*`_\\s]*none\\b\", re.IGNORECASE)`, plus bulleted and backticked cases in test_tracking_field_starting_with_none_files_the_plan. HARDENING_RISK_SCORE: 1.\n- Task completeness: NONE. Every deliverable from issue #12669 is in the diff, and no backfill is needed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/issue_pr_audit_act.py:`TRACKING_NONE_RE = re.compile(r\"none\\b\", re.IGNORECASE)` (line 157), used in `plan_tracking_url` at line 290 (`TRACKING_NONE_RE.match(tracking)`) | severity=NIT | confidence=3\n  PROBLEM: `parse_plans` (lines 258-266) keeps the field text as written, so `- none. <url> (closed)`, `` `none`. <url> `` and `**none**. <url>` are not recognised as \"no tracker\". `plan_tracking_url` returns the closed URL, and `file_issues` marks the plan `tracked` (the #11851 failure).\n  WHY: The bulleted continuation layout is real (`analysis/issue-pr-audit-2026-12-30.md` lines 185-187 and 212-213), but no bulleted \"none\" example was found, so the trigger is an extrapolation. The tests only cover `none. <url>` and `None` on the label line. The impact is the old behaviour. Fix: `re.compile(r\"[\\s\\-*`_]*none\\b\", re.IGNORECASE)` plus a test case for a bulleted `none. <url>`.\n- Hardening suggestion (TRACKING_NONE_RE, line 157): allow `[\\s\\-*`_]*` before `none\\b`. HARDENING_RISK_SCORE: 1.\n- Task completeness: NONE. All deliverables are in the diff.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit_act.py:parse_plans, lines 262-263; plan_tracking_url, lines 289-291 | severity=MAJOR | confidence=4\n  PROBLEM: TRACKING_NONE_RE only matches `none` at the start of the unformatted field. Because parse_plans preserves continuation-line Markdown bullets, a field written as `**Existing tracking:**` followed by `- none. <URL>` becomes a string starting with `- none`, which the check misses.\n  WHY: plan_tracking_url returns the URL after `none` as a tracker, so file_issues marks the plan `tracked` instead of filing it. The completed report is not walked again, and the plan stays unfixed for this multiline format.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit_act.py:line 157 (`TRACKING_NONE_RE = re.compile(r\"none\\b\", re.IGNORECASE)`) and lines 288-291 (`plan_tracking_url`) | severity=MAJOR | confidence=3\n  PROBLEM: `parse_plans` (lines 244-266) appends continuation lines into the field value, so a bulleted field is stored (after the strip at line 266) as `- none. https://...`, and a leading backticked `` `none`. `` fails the same way. `TRACKING_NONE_RE.match` fails, and the closed URL is returned. `file_issues` (lines 716, 769-771) records `tracked`, which is in `COMPLETE_OUTCOMES` (line 166), so the report is added to `filed_reports` and the plan is never filed. AUD-001 and AUD-002 of `analysis/issue-pr-audit-2026-12-30.md` (lines 185-187 and 212-215) use bulleted continuation lines, but the pass-1 claim that lines 185-187 contain \"none\" is inaccurate.\n  WHY: On the next daily audit run, a plan with a bulleted \"none. <closed url>\" is silently counted as tracked and its cause stays unfiled with no signal (the #11851 failure mode). Fix: `TRACKING_NONE_RE = re.compile(r\"[-*`_\\s]*none\\b\", re.IGNORECASE)` plus a bulleted test case in `test_tracking_field_starting_with_none_files_the_plan` (tests/test_issue_pr_audit_act.py:207).\n- Hardening suggestion (TRACKING_NONE_RE, line 157 / plan_tracking_url, lines 288-291): the same fix as the finding above. HARDENING_RISK_SCORE: 3.\n- Task completeness: NONE. All deliverables are present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fb7cd41f6d1cbf4acafb89367be05e4044cfa6639a1b1994649dffc41623d039",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12703,
+    "run_id": "52926671015",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52926671015",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231080817_e1c6ff4c63",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12703,
+    "run_id": "52926671015"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T08:08:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

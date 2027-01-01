@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:1217-1234 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: _prepush_gate_hit_timeout compares prepush_run2_secs, which is the cumulative sum of every repair-loop re-run, against the per-run timeout_secs, so prepush_hit_timeout can be True when no single run timed out.\n  WHY: The review gate (scripts/review_autofix_step_prepush_test_gate.sh:1366) and the implement gate (scripts/implement_step_prepush_test_gate.sh:855) both accumulate run2_secs. The false flag reaches analysis_context.json through analyze_workflow_logs.py lines 670-672. Reviewers rated it MAJOR; the ledger maps MAJOR to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"add an anchored, ASCII-only regex\" for the pre-push gate timing line (issue #12731, Required change 1)\n  expected_change_site: scripts/collect_workflow_logs.py, PREPUSH_GATE_TIMING_LINE (timestamp prefix, lines 409-410)\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The timestamp prefix `\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d` uses `\\d`, which matches Unicode decimal digits in Python str patterns, so the regex is not strictly ASCII-only. Severity NIT. The existing resolver regexes at lines 368, 381 and 390 use the same prefix, and captured values are validated with `[0-9]`. anthropic_claude-opus-5_5 considered this gap and chose not to raise it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:1217-1234 | severity=MAJOR | confidence=4\n  PROBLEM: _prepush_gate_hit_timeout compares the cumulative prepush_run2_secs with the per-run timeout_secs.\n  WHY: With the repair loop on (default, up to 3 turns), two 500 s re-runs under timeout_secs=900 give run2_secs=1000 and a false prepush_hit_timeout=True. The false flag reaches analysis_context.json. Suggested fix: skip run2_secs when the `repair=` token shows `ran_x<N>` with N >= 2, or document the false positive.\n- HARDENING_SUGGESTIONS: scripts/collect_workflow_logs.py, main cached-log path (about lines 5927-5929 and 5960-5961) and _carry_cached_log_fields_into_backfill_row (about lines 2505-2507). These three paths merge timing fields with update(), while the other paths use _copy_prepush_gate_timing_fields. This cannot go stale today. Suggested fix: use _copy_prepush_gate_timing_fields in all three (about 6 lines). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS / INTENT GAPS: none. Opus explicitly declined to raise the `\\d` ASCII-only gap.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:1217-1234 | severity=MAJOR | confidence=3\n  PROBLEM: _prepush_gate_hit_timeout compares the cumulative prepush_run2_secs with the per-run timeout_secs.\n  WHY: rpg_run2_secs accumulates at review_autofix_step_prepush_test_gate.sh:1366 and implement_step_prepush_test_gate.sh:855. Two 500 s re-runs under 900 s give a false True, which passes through analyze_workflow_logs.py lines 670-672. Suggested fix: skip run2_secs when `repair=ran_x2` or higher, or document the limitation.\n- TASK_GAP:\n  Requirement: \"add an anchored, ASCII-only regex\"\n  Expected change site: scripts/collect_workflow_logs.py, PREPUSH_GATE_TIMING_LINE (timestamp prefix, lines 409-410)\n  Evidence of absence: `\\d` matches Unicode digits, so the regex is not strictly ASCII. The effect is cosmetic.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: the same update() versus _copy_prepush_gate_timing_fields inconsistency at about lines 5927, 5960 and 2505 (about 3 lines). Staleness not shown today. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:1230-1232 (also scripts/review_autofix_step_prepush_test_gate.sh:1331-1366; scripts/implement_step_prepush_test_gate.sh:823-855) | severity=MAJOR | confidence=5\n  PROBLEM: prepush_hit_timeout compares the accumulated run2_secs total against the timeout for a single run.\n  WHY: Both gate scripts add each repair-loop re-run to run2_secs. With up to three turns, re-runs that each finish under the timeout can sum to at least the timeout, so prepush_hit_timeout=true is reported although no run timed out.\n- TASK_GAP:\n  Requirement: \"Add an anchored, ASCII-only regex\" for the pre-push gate timing line.\n  Expected change site: scripts/collect_workflow_logs.py, PREPUSH_GATE_TIMING_LINE.\n  Evidence of absence: The timestamp prefix at lines 409-410 uses `\\d`, which matches Unicode decimal digits, so the regex is not ASCII-only.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:1217-1234 (specifically 1230-1232) | severity=MAJOR | confidence=4\n  PROBLEM: prepush_hit_timeout compares prepush_run2_secs, a cumulative sum across every repair-loop re-run, against the per-run timeout_secs.\n  WHY: Emitters at scripts/review_autofix_step_prepush_test_gate.sh:1366 and scripts/implement_step_prepush_test_gate.sh:855 accumulate run2_secs. Two 500 s re-runs under 900 s give run2_secs=1000 and a false True, which reaches analysis_context.json via scripts/analyze_workflow_logs.py:670-672. Fix: compare run2_secs only when it is a single re-run (carry the ran_x<N> count), or document the caveat.\n- TASK_GAP:\n  Requirement: \"add an anchored, ASCII-only regex, following the style of the existing resolver regexes with an optional ISO timestamp prefix\" (issue #12731, Required change 1).\n  Expected change site: scripts/collect_workflow_logs.py, PREPUSH_GATE_TIMING_LINE (lines 408-413), timestamp prefix at 409.\n  Evidence of absence: The prefix `\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z` uses `\\d`, which matches Unicode digits. The resolver regexes at lines 368, 381 and 390 use the same prefix, and captured values are validated with `[0-9]{1,12}`, so there is no runtime impact.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: scripts/collect_workflow_logs.py lines 5924-5929, 5957-5961 and 2505-2507 use update(), while the other paths (5692, 6060, 6119) replace via _copy_prepush_gate_timing_fields. Suggested fix: use _copy_prepush_gate_timing_fields in all three (about 6 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "770f655045a05f260b4687b5e6dad16cf3d86fb8c7cbfa863668d0e68443f549",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12732,
+    "run_id": "52968094024",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52968094024",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231131356_0011cf8d82",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12732,
+    "run_id": "52968094024"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T13:13:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

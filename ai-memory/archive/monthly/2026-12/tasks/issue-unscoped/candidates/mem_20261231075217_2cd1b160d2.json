@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201creads every tracked `package-lock.json`\u201d outside the excluded folders.\n  expected_change_site: `scripts/dependency_advisory_scan.py`, `list_lockfiles()`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The implementation sets `MAX_LOCKFILES = 50` and skips candidates at index 50 or later; it also skips files larger than 20 MiB (`scripts/dependency_advisory_scan.py:83-84, 201-207`). Those tracked lockfiles are therefore never scanned, so advisories in them are not reported.\n- requirement: \u201cThe issue body lists per lockfile: package, installed version, severity, advisory id and title \u2026 and the vulnerable range.\u201d\n  expected_change_site: `scripts/dependency_advisory_scan.py`, `render_body()`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Rendering stops after `MAX_RENDERED_FINDINGS = 200` or when the body budget is exceeded, then emits only an `... and N more.` count (`scripts/dependency_advisory_scan.py:86-87, 725-736`). Findings beyond those limits are not listed with the required details in the issue body.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding; HARDENING_RISK_SCORE: 1)\n  file: scripts/dependency_advisory_scan.py\n  location: run_scan(), the registry loop (`if remaining <= 1:` and `fetch_advisories(body, registry_post, min(REGISTRY_TIMEOUT_SECONDS, remaining))`)\n  PROBLEM: The registry loop does not hold back the 50 s GITHUB_PHASE_RESERVE_SECONDS. It runs until 1 s is left, with up to 30 s per request, so many lockfiles or a slow registry can use up the reserve. The run then ends with `reason=deadline` and files nothing.\n  WHY: The fail-open behaviour still holds, so the only cost is a wasted run. Suggested fix: subtract GITHUB_PHASE_RESERVE_SECONDS when the loop computes the usable time, stop when that is `<= 1`, and pass `min(REGISTRY_TIMEOUT_SECONDS, that value)` as the timeout (about 3 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201creads every tracked `package-lock.json`\u201d outside the excluded folders.\n  Expected change site: `scripts/dependency_advisory_scan.py`, `list_lockfiles()`.\n  Evidence of absence: The implementation sets `MAX_LOCKFILES = 50` and skips candidates at index 50 or later; it also skips files larger than 20 MiB (`scripts/dependency_advisory_scan.py:83-84, 201-207`). Those tracked lockfiles are therefore never scanned, so advisories in them are not reported.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \u201cThe issue body lists per lockfile: package, installed version, severity, advisory id and title \u2026 and the vulnerable range.\u201d\n  Expected change site: `scripts/dependency_advisory_scan.py`, `render_body()`.\n  Evidence of absence: Rendering stops after `MAX_RENDERED_FINDINGS = 200` or when the body budget is exceeded, then emits only an `... and N more.` count (`scripts/dependency_advisory_scan.py:86-87, 725-736`). Findings beyond those limits are not listed with the required details in the issue body.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ae00ea1da114284e7ea401d8c6b9b120139e7ee16799d2ba91b0eb7710531ac3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12685,
+    "run_id": "52924210034",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52924210034",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231075217_2cd1b160d2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12685,
+    "run_id": "52924210034"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-31T07:52:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

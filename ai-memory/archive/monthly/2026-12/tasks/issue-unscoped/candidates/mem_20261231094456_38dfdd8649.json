@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_autopilot.py:74-80 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The new #12682 text in the \"Batching contract\" gate bullet of the module docstring was inserted in the middle of an existing sentence, so the fragment \"tracking and pulls listings above are reused.\" now appears twice (line 75 and line 80); the line-80 copy starts in lowercase with no subject and makes \"Finished check (#12665)\" read as part of the #12682 text.\n  WHY: Nothing fails at runtime, but the \u00a714 per-subcommand API-call batching contract is garbled, so a reader cannot tell which reads are reused and which are new; all three reviewers rated it SEVERITY: NIT, shown here as low because the format has no NIT value (fix: delete the duplicate fragment on line 80; glm also suggests restoring \"The\" at the start of line 75).\n- scripts/plan_autopilot.py:1345 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: `print(f\"plan autopilot: only maintenance PR merges since the audit at {last_sha[:7]}: #{', #'.join(merged) or 'none'}\")` prints `: #none` when `merged` is empty, so \"none\" looks like a pull request reference.\n  WHY: Nothing fails at runtime, but the diagnostic line is misleading on the rare empty-list path where a matched PR lacked a `number`; the source rated it SEVERITY: NIT, shown here as low because the format has no NIT value.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/plan_autopilot.py:module docstring, \"Batching contract\", gate bullet, lines 74-80. Line 74 reads \"MAX_WAIT_COMMENT_READS; above that the project blocks). The\". Line 75 reads \"tracking and pulls listings above are reused. Only when the\". Lines 76-79 hold the new #12682 sentences. Line 80 reads \"tracking and pulls listings above are reused. Finished check\". | severity=NIT | confidence=5\n  PROBLEM: The new #12682 text was inserted in the middle of the existing sentence \"The tracking and pulls listings above are reused. Finished check (#12665): ...\", so the fragment appears twice. The line-80 copy starts in lowercase with no subject and makes \"Finished check (#12665)\" read as part of the #12682 text. The reviewer confirmed this in the current file and agrees with both pass-1 reviewers.\n  WHY: Nothing fails at runtime. The \u00a714 batching-contract docstring is garbled, so a reader cannot tell which reads are reused and which are new. Fix: delete the duplicate fragment from line 80. Optionally, move the four #12682 lines after the finished-check text, which ends at line 85.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer found all plan steps 1-5, the listed tests and the agents.d/changelog.d fragments present. It confirmed in .github/workflows/orchestrate_poll.yml lines 4078-4083 that `state[\"dispatch\"]` is always a non-empty dict, so the new field is not dropped.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/plan_autopilot.py:module docstring, \"Batching contract\" gate bullet, lines 74-80 (confirmed by reading the file) | severity=NIT | confidence=5\n  PROBLEM: The new #12682 text was inserted in the middle of an existing sentence, so \"tracking and pulls listings above are reused.\" appears twice. The line-75 copy is correct. The line-80 copy is a leftover fragment that starts in lowercase, has no subject and sits right before \"Finished check (#12665)\".\n  WHY: It doesn't fail at runtime. It garbles the API-call budget documentation that \u00a714 requires, so the \"Finished check\" text reads as a continuation of the #12682 text. Fix: delete the duplicate fragment on line 80.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer found the gate rule, the `next_state` persistence, the prompt and template updates, the tests and the agents.d/changelog.d fragments all present.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_autopilot.py:module docstring, gate bullet of the \"Batching contract\" section, lines 74-80 (the inserted #12682 text at lines 75-79 and the leftover fragment at line 80) | severity=NIT | confidence=5\n  PROBLEM: The #12682 sentence was inserted mid-sentence, splitting \"The tracking and pulls listings above are reused.\", so the fragment appears at line 75 (its \"The\" was consumed by the insert) and again at line 80. The second copy starts in lowercase with no subject, and \"Finished check (#12665)\" now reads as a continuation of the #12682 text.\n  WHY: Nothing fails at runtime. It is a documentation defect in the \u00a714 batching contract that garbles which reads reuse which listings. Fix: delete the duplicate fragment at line 80 and restore \"The\" at the start of line 75, so the order reads: wait-check reads reuse \u2192 #12682 gate reads \u2192 Finished check (#12665).\n- scripts/plan_autopilot.py:line 1345, `print(f\"plan autopilot: only maintenance PR merges since the audit at {last_sha[:7]}: #{', #'.join(merged) or 'none'}\")` | severity=NIT | confidence=4\n  PROBLEM: When `merged` is empty, the fallback prints `: #none`, which puts a `#` in front of \"none\" so it looks like a pull request reference.\n  WHY: Nothing fails. The diagnostic line is misleading on the rare empty-list path where a matched PR lacked a `number`.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "215ea9b4229e8e042677da7c375fcca4095e4964ec7d0fa9e6c6d15759a89f36",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12688,
+    "run_id": "52939284169",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52939284169",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231094456_38dfdd8649",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12688,
+    "run_id": "52939284169"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T09:44:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

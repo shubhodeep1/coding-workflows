@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Import `HEAL_SCOPE_RE` from `workflow_failure_heal.py` after inserting `Path(__file__).resolve().parent` into `sys.path`, inside a `try`. On any import error print no block, because the facts step fails open.\"\n  expected_change_site: `scripts/clarify_github_facts.py`, `_load_heal_scope_re()` and the HEAL SCOPE facts emission in `main()`\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: `_load_heal_scope_re()` returns `HEAL_SCOPE_RE_PARITY` when the module is missing, is a symlink, is not a regular file, or fails to import, and `main()` still writes the HEAL SCOPE line, but the issue says to print no block in that case. `orchestrate_clarify_respond.yml` does not reference `workflow_failure_heal.py`, and the `clarify_respond` list in `scripts/stage_support_for_phase.sh` stages `clarify_github_facts.py` but not `workflow_failure_heal.py`, so in production the line always comes from the parity copy. The deviation is deliberate: it is documented in the module docstring and in `agents.d/heal-clarify-scope-facts.md`, and the `HEAL_SCOPE_RE_PARITY` and `HEAL_SCOPE_FACTS_MAX_BYTES` asserts in `tests/test_clarify_github_facts.py` pin it. opus and sonnet say it is not a runtime defect and that the PR description should state the deviation. All three reviewers rate it SEVERITY NIT.\n- requirement: \"Clarify must never offer or choose\" an option that widens a heal's scope or re-issues the heal (the paragraph to be added to the question rules of `prompts/_templates/mode-clarify.txt` and `prompts/mode-clarify.txt`)\n  expected_change_site: the inline `mode-clarify-inline.txt` heredoc, which `.github/workflows/clarify.yml` uses to build the clarify prompt the model actually receives\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The workflow builds `mode-clarify-inline.txt` from an inline heredoc and renders that file into the model prompt. The heredoc has no \"re-issues the heal\" text, and `prompts/mode-clarify.txt` is referenced only for the Q-ID format, not appended to the active prompt. The reviewers disagree on severity: luna rates it MAJOR, sonnet rates it NIT. sonnet notes that the issue names only the four `prompts/` files, that `.github/workflows/clarify.yml` is outside `files_touched`, and that the fix belongs in a follow-up issue.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"Import `HEAL_SCOPE_RE` from `workflow_failure_heal.py` after inserting `Path(__file__).resolve().parent` into `sys.path`, inside a `try`. On any import error print no block, because the facts step fails open.\"\n  Expected change site: `scripts/clarify_github_facts.py`, `_load_heal_scope_re()` and how `main()` uses its result.\n  Evidence of absence: When the import fails, or the module file is a symlink or missing, `_load_heal_scope_re()` returns `HEAL_SCOPE_RE_PARITY` and `main()` still writes the HEAL SCOPE line. The workflow never stages `workflow_failure_heal.py`, so in production the line always comes from the parity copy. The deviation is deliberate: it is documented in the module docstring and in `agents.d/heal-clarify-scope-facts.md`, and a test pins it. It is not a runtime defect, but the PR description should state it. This repeats a pass-1 finding that the editor kept on purpose.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Import `HEAL_SCOPE_RE` from `workflow_failure_heal.py` ... inside a `try`. On any import error print no block, because the facts step fails open.\"\n  Expected change site: `scripts/clarify_github_facts.py`, `_load_heal_scope_re()` and the HEAL SCOPE facts emission in `main()`.\n  Evidence of absence: When the module is missing, is a symlink, or fails to import, the code returns `HEAL_SCOPE_RE_PARITY` and still prints the facts line. `orchestrate_clarify_respond.yml` does not reference `workflow_failure_heal`. The deviation is deliberate and documented in the module docstring and in `agents.d/heal-clarify-scope-facts.md`, and the `HEAL_SCOPE_RE_PARITY` and `HEAL_SCOPE_FACTS_MAX_BYTES` asserts in `tests/test_clarify_github_facts.py` pin it. The PR description should state it. It is not a runtime defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- TASK_GAP\n  Requirement: \"Add this paragraph ... to the question rules of `prompts/_templates/mode-clarify.txt` and `prompts/mode-clarify.txt`\", with the intent that clarify never offers a scope-widening or re-issue option.\n  Expected change site: the inline `mode-clarify-inline.txt` heredoc in `.github/workflows/clarify.yml`, if that is the clarify prompt used at runtime.\n  Evidence of absence: The inline heredoc has no \"re-issues the heal\" text. The issue names only the four `prompts/` files, and `.github/workflows/clarify.yml` is not in `files_touched`, so the fix belongs in a follow-up issue and is not a defect in this PR.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"On any import error print no block, because the facts step fails open.\"\n  Expected change site: `scripts/clarify_github_facts.py`, `_load_heal_scope_re()` and the HEAL SCOPE emission path.\n  Evidence of absence: `_load_heal_scope_re()` returns the parity regex when `workflow_failure_heal.py` is missing or its import fails, and the caller still renders the facts line. The `clarify_respond` support bundle stages `clarify_github_facts.py` but not `workflow_failure_heal.py` (`scripts/stage_support_for_phase.sh`, `clarify_respond` list), so that runtime path uses the fallback.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"Clarify must never offer or choose\" an option that widens a heal's scope or re-issues the heal.\n  Expected change site: The active clarify prompt assembled by `.github/workflows/clarify.yml`.\n  Evidence of absence: The workflow builds `mode-clarify-inline.txt` from an inline heredoc and renders that file into the model prompt. That inline prompt does not contain the new rule. `prompts/mode-clarify.txt` is referenced for the Q-ID format but is not appended to the active prompt.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0842ea55348c0dc58c7e0c9af384f55e5b772d47999a1eb88e0f62602ff3e77a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12746,
+    "run_id": "53033397604",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53033397604",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231204932_0a17a260af",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12746,
+    "run_id": "53033397604"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T20:49:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

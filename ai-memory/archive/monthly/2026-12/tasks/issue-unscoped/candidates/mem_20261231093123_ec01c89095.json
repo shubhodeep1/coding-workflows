@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/12670-resolver-combined-budget-only.md:2 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The last run added the inherited-static-check rejection (scripts/review_conflict_resolve.sh:2194-2195) and updated README.md (line 751) and agents.d/12670-resolver-combined-budget-only.md, but did not update this changelog fragment. Its line 2 still says acceptance requires only \"no failure, no unfinished test the pull request directly touches, no unfinished static or registry check and at least one passed test\", which describes wider acceptance than the code implements.\n  WHY: The reviewer reports no runtime failure. The fragment is folded verbatim into CHANGELOG.md at release, so operators would expect a result with an inherited static-check failure to be accepted when the code rejects it as `prepush_unverified`. The source severity was NIT, mapped here to low, the lowest allowed value; only one reviewer flagged this, so there is no disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_conflict_resolve.sh:the comment above `_resolver_combined_gate_budget_only`, which says the wrapper's synthetic results \"carry no such key\" as `timeout_direct`\n  PROBLEM: This is a HARDENING_SUGGESTION, and the reviewer explicitly says it is \"a comment-accuracy nit, not a finding\". The hook's `_hard_end_result` (`prepush_affected_tests.py:312-314`) does carry `timeout_direct: []`. That result is still rejected, but through the `hard_end_reached` reason and the empty `ran` list, not through the missing key.\n  WHY: Suggested minimal fix: reword the comment to say \"the wrapper's synthetic container_rc_*/result_invalid results carry no such key, and hard_end results fail the reason and no_pass checks\". Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/12670-resolver-combined-budget-only.md:line 2 | severity=NIT | confidence=4\n  PROBLEM: The last run added the inherited-static-check rejection (scripts/review_conflict_resolve.sh:2194-2195) and updated the matching text in README.md (line 751, \"timed out or is listed as inherited\") and agents.d/12670-resolver-combined-budget-only.md (\"no timed-out or inherited item in BUDGET_EXEMPT_IDS\"), but did not update this changelog fragment. Line 2 still describes a wider acceptance than the code implements: an inherited `ruff` failure is neither a caused failure nor an \"unfinished\" check.\n  WHY: No runtime failure; the fragment is folded verbatim into CHANGELOG.md at release, so operators reading the release notes would expect a result with an inherited static-check failure to be accepted when the code rejects it as `prepush_unverified`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1a21516dcad6a7b461c55034123cae3b2d8709cbb5a8dc53d86bc0983e0993d8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12699,
+    "run_id": "52937276919",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52937276919",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231093123_ec01c89095",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12699,
+    "run_id": "52937276919"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-31T09:31:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

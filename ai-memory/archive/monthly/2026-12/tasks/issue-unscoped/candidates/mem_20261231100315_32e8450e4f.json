@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- prompts/cs_investigate.md:100 | severity=low | confidence=3\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The `game_api_replay_level` example uses unquoted `<n>` placeholders for numeric values, so it is not valid JSON.\n  WHY: If the model copies the example literally, `cs_verdict.py` cannot parse the reply as a JSON object, and the workflow returns `invalid_verdict`. The source severity is NIT, mapped here to low. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash raised the same issue only as a hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION prompts/cs_investigate.md:line 100, the game_api_replay_level example: \"level_complete\":<n> ... \"preconditions\":{\"max_level\":<n>}\n  PROBLEM: These two placeholders are not in quotes, so the example is not valid JSON. The other three examples all quote their placeholders.\n  WHY: If the model copies the line as written, extract_object finds no JSON object, the round ends as not_json, and the proposal never reaches the schema check. Suggested fix: use sample integers such as \"level_complete\":4 and \"max_level\":3. Estimated lines changed: 1.\n- HARDENING_SUGGESTION scripts/templates/cs_verdict.v1.schema.json:the balance_adjust branch, params.properties.amount_fun.pattern \"^[0-9]+(\\\\.[0-9]+)?$\"\n  PROBLEM: In Python, re.search with \"$\" also matches before a final \"\\n\", so \"12.5\\n\" passes. \"0\" and \"0.00\" also pass.\n  WHY: The repository does not show whether the consumer accepts these values, so this is advisory only. Suggested fix, only if the consumer rejects them: \"^(0|[1-9][0-9]*)(\\\\.[0-9]+)?$\" plus one INVALID_CASES row. Estimated lines changed: 2-4.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION prompts/cs_investigate.md:the `game_api_replay_level` example line\n  PROBLEM: `\"level_complete\":<n>` and `\"max_level\":<n>` are unquoted placeholders, so the line is not valid JSON.\n  WHY: A model that copies it literally could produce a reply that is rejected as `not_json`. Suggested fix: use `\"level_complete\":4` and `\"max_level\":3`. The prompt test still passes. Estimated lines changed: 1.\n- HARDENING_SUGGESTION scripts/templates/cs_verdict.v1.schema.json:`amount_fun.pattern` in the `balance_adjust` branch\n  PROBLEM: The pattern accepts a trailing newline (`$` in Python `re.search`) and zero amounts.\n  WHY: The repo does not show whether the consumer accepts these values. Suggested fix: none unless the consumer is confirmed to reject them. Estimated lines changed: 0-4.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- prompts/cs_investigate.md:Line 100, the `game_api_replay_level` example | severity=NIT | confidence=3\n  PROBLEM: The example uses unquoted `<n>` placeholders for numeric values, so it is not valid JSON.\n  WHY: If the model copies the example literally, `cs_verdict.py` cannot parse the reply as a JSON object, and the workflow returns `invalid_verdict`.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION prompts/cs_investigate.md:line 100 (`game_api_replay_level` example)\n  PROBLEM: `\"level_complete\":<n>` and `\"max_level\":<n>` are unquoted placeholders, so the example line is not valid JSON, unlike every other example line.\n  WHY: A model that copies the line literally produces a reply that `extract_object` rejects as `not_json`, which wastes an investigation round. Suggested fix: use `\"level_complete\":4` and `\"max_level\":3`. Estimated lines changed: 1.\n- HARDENING_SUGGESTION scripts/cs_verdict.py:line 310 (`re.search` with the schema pattern) and scripts/templates/cs_verdict.v1.schema.json (`amount_fun` pattern `^[0-9]+(\\.[0-9]+)?$`)\n  PROBLEM: Python `$` matches before a trailing newline, so `\"12.5\\n\"` passes. The pattern also accepts `\"0\"`/`\"0.0\"`.\n  WHY: The repo does not show whether the consumer rejects these values. Suggested fix, only if it does: tighten to `^(0|[1-9][0-9]*)(\\.[0-9]+)?$` and add a test. Estimated lines changed: 2-4.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4347a46f46f31789ad77dc1fcca5d1547a3d6b51b98bd77f1b7e3d79acc5d68c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12724,
+    "run_id": "52941782253",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52941782253",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231100315_32e8450e4f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12724,
+    "run_id": "52941782253"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-31T10:03:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

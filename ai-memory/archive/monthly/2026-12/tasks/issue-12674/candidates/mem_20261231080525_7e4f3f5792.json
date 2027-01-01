@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12674,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12674\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12708\",\"pr_number\":12708,\"branch\":\"ai/issue-12674\",\"run_id\":\"52921546012\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52921546012\",\"changed_files\":[\"changelog.d/12674-unblock-evidence-only-operator-step.md\",\"prompts/_templates/mode-judge-unblock.txt\",\"prompts/mode-judge-unblock.txt\",\"tests/test_unblock_judge.py\"]}",
+  "fingerprint": "5337730b2ad611783b3010adf6da6499096d2712e85d66ef5c5942753bc703a2",
+  "lineage": {
+    "issue_number": 12674,
+    "parent_ids": [],
+    "pr_number": 12708,
+    "run_id": "52921546012",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52921546012",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12708"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231080525_7e4f3f5792",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12674,
+    "level": "run",
+    "pr_number": 12708,
+    "run_id": "52921546012"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12674: https://github.com/shubhodeep1/coding-workflows/pull/12708",
+  "timestamps": {
+    "created_at": "2026-12-31T08:05:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
