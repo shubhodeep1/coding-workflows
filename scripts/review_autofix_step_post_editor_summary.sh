@@ -248,6 +248,15 @@ EOF
   if [ "${autofix_empty_failure_reason}" = "provider_unavailable" ]; then
     NOOP_BODY="${NOOP_BODY/produced no output — will retry/paused — model provider unavailable}"
   fi
+  # Issue #12765: this branch exits before the carry block further down, so
+  # a security-hold record whose own POST failed rides on this comment
+  # instead (same guard; the failure marker stays last).
+  if [ -n "${RUNTIME_DIR:-}" ] && [ -e "${RUNTIME_DIR}/review_security_hold_record_failed" ] \
+    && [ -f "${RUNTIME_DIR}/review_security_hold_record_pending.md" ] && [ ! -L "${RUNTIME_DIR}/review_security_hold_record_pending.md" ] \
+    && [ -s "${RUNTIME_DIR}/review_security_hold_record_pending.md" ]; then
+    NOOP_BODY+=$'\n\n'"$(head -c 20000 "${RUNTIME_DIR}/review_security_hold_record_pending.md")"
+    echo "UNREACHABLE_SECURITY_HOLD op=record pr=${PR_NUMBER:-?} entries=$(grep -c '^<!-- ai:security-hold:v1 ' "${RUNTIME_DIR}/review_security_hold_record_pending.md" || true) outcome=carried"
+  fi
   NOOP_BODY+="${AUTOFIX_FAILURE_MARKER_SUFFIX}"
   gh_retry gh api "repos/${AUTOFIX_STEP_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${NOOP_BODY}" >/dev/null 2>&1 || true
   echo "AUTOFIX_EDITOR_EMPTY_NOOP=true" >> "$GITHUB_ENV"
