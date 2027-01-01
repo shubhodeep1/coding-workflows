@@ -36,6 +36,27 @@ issue candidates for the tick (fail open; the next tick retries). This part
 runs with SINGLE_ISSUE_SECURITY_PASS_ENABLED off (the stale and transient
 parts then do not run); REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns it off.
 
+Security-hold releases (issue #12765): the review records an unreachable
+security finding as `<!-- ai:security-hold:v1 pr=<pr> entry=<id> path=<hash>
+followup=<n> tracker=<n> -->` lines and releases a head with
+`<!-- ai:security-hold-release:v1 pr=<pr> entry=<id> head=<sha> run=<id> -->`
+(trusted logins, lines outside code fences). From the same GraphQL pages (no
+new comment read) the sweep collects, per follow-up / tracker key, records
+with no release for the current head and no
+`<!-- ai:security-hold-dispatch:v1 head=<sha> followup=<n> tracker=<n> attempt=<k> -->`
+for that head and key. The follow-up states ride on the must-fix state read:
+one aliased GraphQL call per 100 issues for the union of both parts, with
+stateReason requested only on a tick with security candidates. A tracker key
+(live-copy finding, #11917) costs one paginated comment read of the tracker
+issue per tick, only while such a candidate exists. Only a follow-up closed as
+COMPLETED, or a done operator-step entry `review-live-copy-<pr>`, gets one
+dispatch (force_rb_judge=true, which bypasses the clean and terminal same-head
+skips) plus up to two marker POSTs; at most
+SECURITY_HOLD_RELEASE_MAX_DISPATCHES_PER_HEAD dispatches run per head, then an
+::error:: asks for a human. A failed state or tracker read skips those
+candidates for the tick (fail open: the PR stays held and the next tick
+retries). Runs under REVIEW_UNREACHABLE_FOLLOWUP_ENABLED like the must-fix part.
+
 Token modes (SECURITY_HOLD_SWEEP_TOKEN_MODE, issue #7209):
 - legacy (default): GH_TOKEN does everything and its account authors both the
   findings markers and the stale-dispatch markers.
@@ -95,6 +116,20 @@ MUST_FIX_DISPATCH_MARKER_RE = re.compile(
 	r"^<!-- ai:must-fix-hold-dispatch:v1 head=([0-9a-f]{40}) issue=(0|[1-9][0-9]{0,9}) attempt=([1-9]) -->$"
 )
 MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD = 3
+# Issue #12765: durable security-hold record / release lines (anywhere in a
+# trusted comment, outside code fences) and the sweep's dispatch marker (the
+# last non-empty line). The PR number is checked against the payload.
+SECURITY_HOLD_RECORD_RE = re.compile(
+	r"^<!-- ai:security-hold:v1 pr=([1-9][0-9]{0,9}) entry=(iss_[0-9a-f]{16}(?::[0-9]{1,4})?) path=([0-9a-f]{16}) followup=(0|[1-9][0-9]{0,9}) tracker=(0|[1-9][0-9]{0,9}) -->$"
+)
+SECURITY_HOLD_RELEASE_RE = re.compile(
+	r"^<!-- ai:security-hold-release:v1 pr=([1-9][0-9]{0,9}) entry=(iss_[0-9a-f]{16}(?::[0-9]{1,4})?) head=([0-9a-f]{40}) run=([0-9]{1,20}) -->$"
+)
+SECURITY_HOLD_DISPATCH_RE = re.compile(
+	r"^<!-- ai:security-hold-dispatch:v1 head=([0-9a-f]{40}) followup=(0|[1-9][0-9]{0,9}) tracker=(0|[1-9][0-9]{0,9}) attempt=([1-9]) -->$"
+)
+SECURITY_HOLD_RELEASE_MAX_DISPATCHES_PER_HEAD = 3
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 MUST_FIX_UNREADABLE_RETRY_MINUTES = 30
 ISSUE_STATE_ALIAS_CHUNK = 100
 GRAPHQL_QUERY = """
@@ -338,6 +373,82 @@ def must_fix_hold_candidates(pr_payload: Any, marker_logins: Any, now: dt.dateti
 	return pending[: MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD - total_dispatches]
 
 
+def _outside_fence_lines(text: Any) -> list[str]:
+	"""Stripped lines of text that sit outside code fences."""
+	if not isinstance(text, str):
+		return []
+	lines: list[str] = []
+	fence: str | None = None
+	for raw in text.splitlines():
+		match = _FENCE_RE.match(raw)
+		if fence is None:
+			if match:
+				fence = match.group(1)
+				continue
+			lines.append(raw.strip())
+		elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not match.group(2).strip():
+			fence = None
+	return lines
+
+
+def security_hold_release_candidates(pr_payload: Any, marker_logins: Any, now: dt.datetime) -> list[tuple[int, str, int, int, int]]:
+	"""[(pr, head, followup, tracker, attempt)] security-hold keys to resume.
+
+	Issue #12765. Records and releases count on any line outside code fences
+	of a comment by a trusted login (the bot only with author type Bot); the
+	newest record per entry wins. A key (followup, tracker) is a candidate when
+	one of its entries has no release for the current head and no dispatch
+	marker names that head and key. 0/0 (follow-up not filed yet) is never a
+	candidate. main() dispatches only once the follow-up is closed as
+	completed or the tracker entry is done. At most
+	SECURITY_HOLD_RELEASE_MAX_DISPATCHES_PER_HEAD dispatches run per head.
+	`now` is unused today; it keeps the call shape of must_fix_hold_candidates.
+	"""
+	del now
+	if not isinstance(pr_payload, dict) or pr_payload.get("isDraft") is True:
+		return []
+	pr_number = pr_payload.get("number")
+	head_sha = pr_payload.get("headRefOid")
+	comments_payload = pr_payload.get("comments") or {}
+	if not isinstance(pr_number, int) or pr_number < 1 or not isinstance(head_sha, str):
+		return []
+	if not isinstance(comments_payload, dict) or not isinstance(comments_payload.get("nodes"), list):
+		return []
+	logins = set(marker_logins or ())
+	records: dict[str, tuple[int, int]] = {}
+	released: set[str] = set()
+	dispatches: dict[tuple[int, int], int] = {}
+	for comment_payload in comments_payload["nodes"]:
+		if not isinstance(comment_payload, dict) or not _author_matches(comment_payload, logins):
+			continue
+		body = comment_payload.get("body")
+		for line in _outside_fence_lines(body):
+			record_match = SECURITY_HOLD_RECORD_RE.fullmatch(line)
+			if record_match and int(record_match.group(1)) == pr_number:
+				records[record_match.group(2)] = (int(record_match.group(4)), int(record_match.group(5)))
+				continue
+			release_match = SECURITY_HOLD_RELEASE_RE.fullmatch(line)
+			if release_match and int(release_match.group(1)) == pr_number and release_match.group(3) == head_sha:
+				released.add(release_match.group(2))
+		dispatch_match = SECURITY_HOLD_DISPATCH_RE.fullmatch(_last_nonempty_line(body))
+		if dispatch_match and dispatch_match.group(1) == head_sha:
+			key = (int(dispatch_match.group(2)), int(dispatch_match.group(3)))
+			dispatches[key] = dispatches.get(key, 0) + 1
+	keys = sorted({value for entry, value in records.items() if entry not in released and value != (0, 0)})
+	pending = [key for key in keys if key not in dispatches]
+	if not pending:
+		return []
+	total_dispatches = sum(dispatches.values())
+	if total_dispatches >= SECURITY_HOLD_RELEASE_MAX_DISPATCHES_PER_HEAD:
+		_log(f"pr={pr_number} head={head_sha} kind=security_hold outcome=skip reason=retry_cap")
+		print(f"::error::PR #{pr_number} is still held by an unreachable security finding (head {head_sha}) after {SECURITY_HOLD_RELEASE_MAX_DISPATCHES_PER_HEAD} review re-runs; the sweep stopped retrying. Needs a human: check the follow-up issue and the PR's security-hold comments.", flush=True)
+		return []
+	return [
+		(pr_number, head_sha, followup, tracker, total_dispatches + index + 1)
+		for index, (followup, tracker) in enumerate(pending[: SECURITY_HOLD_RELEASE_MAX_DISPATCHES_PER_HEAD - total_dispatches])
+	]
+
+
 def _normalize_signed_nodes(pr_payload: Any) -> Any:
 	"""Strip valid comment signatures locally (no API call), or return pr_payload.
 
@@ -366,13 +477,18 @@ def _normalize_signed_nodes(pr_payload: Any) -> Any:
 	return {**pr_payload, "comments": {**pr_payload["comments"], "nodes": normalized}}
 
 
-def _issue_states(owner: str, repo_name: str, issue_numbers: list[int]) -> dict[int, str] | None:
-	"""{issue: OPEN|CLOSED|NOT_FOUND} via aliased GraphQL (one call per 100), or None on failure."""
-	states: dict[int, str] = {}
+def _issue_states(owner: str, repo_name: str, issue_numbers: list[int], with_reason: bool = False) -> dict[int, Any] | None:
+	"""{issue: OPEN|CLOSED|NOT_FOUND} via aliased GraphQL (one call per 100), or None on failure.
+
+	with_reason=True (issue #12765) also requests stateReason, and the values
+	become (state, stateReason or None).
+	"""
+	states: dict[int, Any] = {}
+	fields = "state stateReason" if with_reason else "state"
 	unique_numbers = sorted({number for number in issue_numbers if isinstance(number, int) and number > 0})
 	for start in range(0, len(unique_numbers), ISSUE_STATE_ALIAS_CHUNK):
 		chunk = unique_numbers[start:start + ISSUE_STATE_ALIAS_CHUNK]
-		aliases = " ".join(f"i{number}: issue(number:{int(number)}){{state}}" for number in chunk)
+		aliases = " ".join(f"i{number}: issue(number:{int(number)}){{{fields}}}" for number in chunk)
 		query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){" + aliases + "}}"
 		result = _run_gh(["api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={repo_name}"])
 		try:
@@ -396,21 +512,35 @@ def _issue_states(owner: str, repo_name: str, issue_numbers: list[int]) -> dict[
 			alias = f"i{number}"
 			node = repository_payload.get(alias)
 			if isinstance(node, dict) and node.get("state") in ("OPEN", "CLOSED"):
-				states[number] = node["state"]
+				if with_reason:
+					reason = node.get("stateReason")
+					states[number] = (node["state"], reason if isinstance(reason, str) else None)
+				else:
+					states[number] = node["state"]
 			elif node is None and alias in not_found_aliases:
-				states[number] = "NOT_FOUND"
+				states[number] = ("NOT_FOUND", None) if with_reason else "NOT_FOUND"
 			else:
 				return None
 	return states
 
 
-def _resume_must_fix_holds(repository: str, owner: str, repo_name: str, workflow_name: str, default_branch: str, candidates: list[tuple[int, str, int, int]]) -> int:
-	"""Dispatch one review per resumable must-fix hold; returns the dispatch count."""
+_STATES_NOT_PREFETCHED: Any = object()
+
+
+def _resume_must_fix_holds(repository: str, owner: str, repo_name: str, workflow_name: str, default_branch: str, candidates: list[tuple[int, str, int, int]], prefetched_states: Any = _STATES_NOT_PREFETCHED) -> int:
+	"""Dispatch one review per resumable must-fix hold; returns the dispatch count.
+
+	prefetched_states (issue #12765): {issue: state} from the batched read
+	main() shares with the security-hold part, or None when that read failed.
+	"""
 	if not candidates:
 		return 0
 	states: dict[int, str] = {}
 	if any(issue_number > 0 for _, _, issue_number, _ in candidates):
-		fetched = _issue_states(owner, repo_name, [issue_number for _, _, issue_number, _ in candidates])
+		if prefetched_states is _STATES_NOT_PREFETCHED:
+			fetched = _issue_states(owner, repo_name, [issue_number for _, _, issue_number, _ in candidates])
+		else:
+			fetched = prefetched_states
 		if fetched is None:
 			for pr_number, head_sha, issue_number, _ in candidates:
 				if issue_number > 0:
@@ -444,6 +574,116 @@ def _resume_must_fix_holds(repository: str, owner: str, repo_name: str, workflow
 		if marker_state == "failed":
 			# The per-head cap and the issue=0 spacing count posted markers only.
 			print(f"::warning::Dispatched {workflow_name} for the must-fix hold on PR #{pr_number} (head {head_sha}) but could not record the dispatch marker; the next sweep may dispatch it again.", flush=True)
+		dispatched += 1
+	return dispatched
+
+
+def _normalize_rest_comments(comments: list[dict]) -> list[dict]:
+	"""Strip valid comment signatures (REST shape) locally, or return comments."""
+	secret = os.environ.get("AI_COMMENT_SIGNING_SECRET", "")
+	if not secret:
+		return comments
+	try:
+		import importlib.util
+		module_path = Path(__file__).resolve().with_name("comment_signature.py")
+		spec = importlib.util.spec_from_file_location("_sweep_comment_signature", module_path)
+		if spec is None or spec.loader is None:
+			return comments
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		return [module.normalize_comment(comment, secret) for comment in comments]
+	except Exception:  # noqa: BLE001 - fail toward the raw comments
+		return comments
+
+
+def _tracker_entry_done(repository: str, tracker: int, pr_number: int, logins: Any) -> bool | None:
+	"""True when the operator-step entry review-live-copy-<pr> on tracker is done.
+
+	Issue #12765. The newest comment by a trusted login whose first line is the
+	entry marker decides, with the rules of scripts/operator_step_issue.py: a
+	done / resolved line, or no `- [ ]` row. None on a failed read or when the
+	operator_step_issue module cannot be loaded (fail open: no dispatch).
+	"""
+	try:
+		import importlib.util
+		module_path = Path(__file__).resolve().with_name("operator_step_issue.py")
+		spec = importlib.util.spec_from_file_location("_sweep_operator_step_issue", module_path)
+		if spec is None or spec.loader is None:
+			return None
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		done_patterns = (module.DONE_RE, module.DONE_HEAD_RE, module.RESOLVED_RE)
+	except Exception:  # noqa: BLE001 - fail open, the PR stays held
+		return None
+	pages = _gh_json(["api", "--paginate", "--slurp", f"repos/{repository}/issues/{tracker}/comments?per_page=100"])
+	if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+		return None
+	comments = _normalize_rest_comments([comment for page in pages for comment in page if isinstance(comment, dict)])
+	first_line = f"<!-- ai:operator-step:entry key=review-live-copy-{pr_number} -->"
+	allowed = set(logins or ())
+	newest: dict | None = None
+	for comment in comments:
+		user = comment.get("user") or {}
+		body = comment.get("body")
+		comment_id = comment.get("id")
+		if not isinstance(user, dict) or user.get("login") not in allowed or not isinstance(body, str) or not isinstance(comment_id, int):
+			continue
+		if body.replace("\r\n", "\n").split("\n", 1)[0].strip() != first_line:
+			continue
+		if newest is None or comment_id > newest["id"]:
+			newest = comment
+	if newest is None:
+		return False
+	raw_lines = newest["body"].replace("\r\n", "\n").split("\n")
+	if any(pattern.match(line.strip()) for line in raw_lines for pattern in done_patterns):
+		return True
+	return not any(line.startswith("- [ ]") for line in raw_lines)
+
+
+def _resume_security_holds(repository: str, workflow_name: str, default_branch: str, candidates: list[tuple[int, str, int, int, int]], states: dict[int, Any] | None, tracker_logins: Any) -> int:
+	"""Dispatch one review per security-hold key whose follow-up is done; returns the count."""
+	dispatched = 0
+	tracker_done: dict[int, bool | None] = {}
+	for pr_number, head_sha, followup, tracker, attempt in candidates:
+		prefix = f"pr={pr_number} head={head_sha} kind=security_hold followup={followup} tracker={tracker}"
+		if followup > 0:
+			if states is None or followup not in states:
+				_log(f"{prefix} outcome=skip reason=issue_state_unavailable")
+				continue
+			state, reason = states[followup]
+			if state == "OPEN":
+				_log(f"{prefix} outcome=skip reason=followup_open")
+				continue
+			if state != "CLOSED" or reason != "COMPLETED":
+				_log(f"{prefix} outcome=skip reason=followup_not_completed")
+				continue
+			reason_text = f"its security follow-up issue #{followup} is closed as completed"
+		else:
+			if tracker not in tracker_done:
+				tracker_done[tracker] = _tracker_entry_done(repository, tracker, pr_number, tracker_logins)
+			if tracker_done[tracker] is None:
+				_log(f"{prefix} outcome=skip reason=tracker_unavailable")
+				continue
+			if not tracker_done[tracker]:
+				_log(f"{prefix} outcome=skip reason=tracker_open")
+				continue
+			reason_text = f"its operator-step entry on tracker issue #{tracker} is done"
+		dispatch_result = _run_gh([
+			"workflow", "run", workflow_name, "--repo", repository, "--ref", default_branch,
+			"-f", f"pr_number={pr_number}", "-f", "allow_workflow_edits=false", "-f", "force_rb_judge=true",
+		])
+		if dispatch_result.returncode != 0:
+			_log(f"{prefix} outcome=dispatch_failed")
+			print(f"::warning::Could not dispatch {workflow_name} for the security hold on PR #{pr_number}; the next scheduled sweep retries.", flush=True)
+			continue
+		marker_body = (
+			f"Scheduled a full review of this head because {reason_text}; the security hold ends only when that review no longer raises the finding.\n\n"
+			f"<!-- ai:security-hold-dispatch:v1 head={head_sha} followup={followup} tracker={tracker} attempt={attempt} -->"
+		)
+		marker_state = "posted" if _post_dispatch_marker(repository, pr_number, marker_body) else "failed"
+		_log(f"{prefix} outcome=dispatched marker={marker_state}")
+		if marker_state == "failed":
+			print(f"::warning::Dispatched {workflow_name} for the security hold on PR #{pr_number} (head {head_sha}) but could not record the dispatch marker; the next sweep may dispatch it again.", flush=True)
 		dispatched += 1
 	return dispatched
 
@@ -630,6 +870,7 @@ def main() -> int:
 	cursor = ""
 	dispatched = 0
 	must_fix_pending: list[tuple[int, str, int, int]] = []
+	security_hold_pending: list[tuple[int, str, int, int, int]] = []
 	must_fix_logins = frozenset({trusted_login, *sweep_marker_logins})
 	sweep_default_branch = ""
 
@@ -655,7 +896,10 @@ def main() -> int:
 		for pr_payload in pull_requests.get("nodes") or []:
 			if must_fix_enabled:
 				# Issue #12533: same page, no extra read.
-				must_fix_pending.extend(must_fix_hold_candidates(_normalize_signed_nodes(pr_payload), must_fix_logins, now))
+				normalized_payload = _normalize_signed_nodes(pr_payload)
+				must_fix_pending.extend(must_fix_hold_candidates(normalized_payload, must_fix_logins, now))
+				# Issue #12765: same page, no extra read.
+				security_hold_pending.extend(security_hold_release_candidates(normalized_payload, must_fix_logins, now))
 			if not security_enabled:
 				continue
 			candidate = stale_candidate(pr_payload, trusted_login, stale_hours, now, sweep_marker_logins)
@@ -731,7 +975,16 @@ def main() -> int:
 			_log("outcome=skip reason=pagination_incomplete")
 			return 0
 
-	if must_fix_pending and sweep_default_branch:
+	if security_hold_pending and sweep_default_branch:
+		# Issue #12765: one batched state read for both parts (with stateReason).
+		state_numbers = [issue_number for _, _, issue_number, _ in must_fix_pending if issue_number > 0]
+		state_numbers += [followup for _, _, followup, _, _ in security_hold_pending if followup > 0]
+		shared_states = _issue_states(owner, repo_name, state_numbers, with_reason=True) if state_numbers else {}
+		if must_fix_pending:
+			must_fix_states = None if shared_states is None else {number: value[0] for number, value in shared_states.items()}
+			dispatched += _resume_must_fix_holds(repository, owner, repo_name, workflow_name, sweep_default_branch, must_fix_pending, prefetched_states=must_fix_states)
+		dispatched += _resume_security_holds(repository, workflow_name, sweep_default_branch, security_hold_pending, shared_states, must_fix_logins)
+	elif must_fix_pending and sweep_default_branch:
 		dispatched += _resume_must_fix_holds(repository, owner, repo_name, workflow_name, sweep_default_branch, must_fix_pending)
 	_log(f"outcome=complete dispatched={dispatched}")
 	return 0
