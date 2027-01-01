@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"State in the plan ... how many records it archives and removes.\"\n  expected_change_site: The PR plan or `agents.d/12777-memory-compaction-trusted-checkout.md`, which documents the first successful consumer compaction.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The agents fragment says the first run archives that month's candidates and run ledgers, and that the counts are in `summary.json` and telemetry. It gives no count, and it does not say the count is consumer-specific and known only at runtime. The PR diff has no plan that supplies the requested count. (Severity stated by the source: NIT. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash reported NONE for this gap and named the `agents.d` fragment and residual acceptance in earlier rounds as covering it.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | file: tests/test_memory_maintenance_contract_noop.py | location: the `_STUB_TG_OK` constant and the `alert_sent` case of `test_compaction_failure_alert_does_not_change_result`\n  PROBLEM: The stub copies only the current-directory lookup. It does not copy the first lookup through `SUPPORT_SCRIPTS_DIR` (`tg_helpers.sh` line 26). So if someone deletes `export SUPPORT_SCRIPTS_DIR=\"${support_dir}/scripts\"` from `compaction_alert()`, no test fails.\n  WHY: Safe today, because the `cd` into the trusted checkout already keeps caller code out. Suggested fix: write a marker line to `STUB_TG_LOG` when `SUPPORT_SCRIPTS_DIR` ends in `/.codex-workflow-src/scripts`, then assert that marker in `alert_sent`. Estimated lines changed: 4. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | File: tests/test_memory_maintenance_contract_noop.py | Location: the `_STUB_TG_OK` constant\n  PROBLEM: The stub copies only the cwd-relative fallback from `tg_helpers.sh`, not the `SUPPORT_SCRIPTS_DIR` branch. Removing `export SUPPORT_SCRIPTS_DIR=\u2026` from the workflow would not fail any test.\n  WHY: Safe today, because the `cd` into the trusted checkout already blocks caller code. Suggested fix: have the stub record `SUPPORT_SCRIPTS_DIR`, and assert in `alert_sent` that it ends in `/.codex-workflow-src/scripts`. Estimated lines changed: 4. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"State in the plan ... how many records it archives and removes.\"\n  Expected change site: The PR plan or `agents.d/12777-memory-compaction-trusted-checkout.md`, which documents the first successful consumer compaction.\n  Evidence of absence: The agents fragment says the first run archives that month's candidates and run ledgers, with counts available in `summary.json` and telemetry. It provides no count, and no statement that the count is consumer-specific and known only at runtime. The PR diff contains no plan that supplies the requested count.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: NONE | HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | file: tests/test_memory_maintenance_contract_noop.py | location: `_STUB_TG_OK` constant (lines 715-722)\n  PROBLEM: The stub reproduces only the cwd-relative fallback branch of the real `scripts/tg_helpers.sh` (lines 29-31), not the `SUPPORT_SCRIPTS_DIR` branch (lines 26-28). If the `export SUPPORT_SCRIPTS_DIR=\"${support_dir}/scripts\"` at .github/workflows/memory_maintenance.yml:450 were removed while the `cd` at :451 stayed, no test would fail, so the SUPPORT_SCRIPTS_DIR guard is untested.\n  WHY: After the cd, the cwd-relative lookup finds nothing either way. Suggested fix: make the stub copy both branches, have the sourced gh helper log which branch it took (`via=support_scripts_dir`), and assert that in the `alert_sent` case of `test_compaction_failure_alert_does_not_change_result`. Estimated lines changed: 5. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1d9eb6625689071ee99f660c9132aff0f34362126caae965e48b3cf6e34231ff",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12789,
+    "run_id": "53101445359",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53101445359",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101065721_d7d7ff13cc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12789,
+    "run_id": "53101445359"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T06:57:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
