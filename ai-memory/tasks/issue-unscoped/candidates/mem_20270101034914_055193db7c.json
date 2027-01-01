@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "The clarify and clarify-respond prompt change edited prompts/_templates/mode-clarify*.txt and prompts/mode-clarify*.txt in the same PR. Plans that change prompt text should scope both locations, and any prompt-parity or render tests, so the two copies do not drift.",
+  "fingerprint": "928f27b1a4e79a8d4eb3fc5409f58eed75763773bedfef1da57c5e599f554d5a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53083889259",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53083889259",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12743",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12744",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12747",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12750",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12745",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12746",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12748",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12753"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101034914_055193db7c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Prompt edits touch both the source template (prompts/_templates/mode-*.txt) and the rendered prompts/mode-*.txt, and both must change together.",
+  "timestamps": {
+    "created_at": "2027-01-01T03:49:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
