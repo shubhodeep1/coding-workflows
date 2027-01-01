@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12775,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12775\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12781\",\"pr_number\":12781,\"branch\":\"ai/issue-12775\",\"run_id\":\"53086847396\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53086847396\",\"changed_files\":[\".claude/commands/implement-plan-ai.md\",\".claude/commands/implement-plan-claude.md\",\"changelog.d/12775-implement-plan-activation-gates-check.md\",\"tests/test_audit_plans_command.py\",\"workflow-templates/.claude/commands/implement-plan-ai.md\",\"workflow-templates/.claude/commands/implement-plan-claude.md\"]}",
+  "fingerprint": "bd7da3089923493c35a777552c67bb41fbdcba0ee74098606169ecee82646369",
+  "lineage": {
+    "issue_number": 12775,
+    "parent_ids": [],
+    "pr_number": 12781,
+    "run_id": "53086847396",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53086847396",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12781"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270101044036_36366f2aa5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12775,
+    "level": "run",
+    "pr_number": 12781,
+    "run_id": "53086847396"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12775: https://github.com/shubhodeep1/coding-workflows/pull/12781",
+  "timestamps": {
+    "created_at": "2027-01-01T04:40:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
