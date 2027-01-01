@@ -174,7 +174,7 @@ def _lint_gates_section(
 		and body[header_index + 1][0] == header_line_number + 1
 		and TABLE_DELIMITER_RE.match(body[header_index + 1][1].strip()) is not None
 		# GFM: a delimiter row whose cell count differs from the header is not a table.
-		and len(_split_table_cells(body[header_index + 1][1])) == len(EXPECTED_HEADER)
+		and len(_split_table_cells(body[header_index + 1][1])) == len(_split_table_cells(header_text))
 	)
 	if not delimiter_ok:
 		return [
@@ -192,6 +192,18 @@ def _lint_gates_section(
 			break
 		rows.append((line_number, _split_table_cells(line)))
 		previous_line_number = line_number
+	# The section holds exactly one table: a later table line (after a blank or
+	# prose line) would otherwise never be checked.
+	for line_number, line in body[header_index + 2 + len(rows) :]:
+		if line.strip().startswith("|"):
+			findings.append(
+				Finding(
+					plan_path,
+					line_number,
+					f"`## Activation Gates (human)` must hold exactly one table; this table line follows it. {FIX_HINT}",
+				)
+			)
+			break
 	if not rows:
 		return [
 			Finding(

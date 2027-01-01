@@ -176,6 +176,25 @@ def test_delimiter_cell_count_mismatch_errors() -> None:
 	assert len(errors) == 1 and "delimiter row" in errors[0], output
 
 
+def test_second_table_in_section_errors() -> None:
+	bad_second_table = "| Set X | password | `` | a | b | c | d |\n"
+	exit_code, output, _plan_path = _lint_text(
+		"# Plan\n\n" + NONE_SECTION + "\n" + HEADER + bad_second_table + "\n## Risks\n"
+	)
+	assert exit_code == 1, output
+	errors = _error_lines(output)
+	assert len(errors) == 1 and ",line=9::" in errors[0] and "exactly one table" in errors[0], output
+
+
+def test_short_header_with_matching_delimiter_reports_header() -> None:
+	short_header = "| Action | Kind | Name |\n|---|---|---|\n"
+	exit_code, output, _plan_path = _lint_text(
+		"# Plan\n\n## Activation Gates (human)\n\n" + short_header + "| Set X | secret | `X` |\n"
+	)
+	assert exit_code == 1, output
+	assert "header must be exactly" in output and "delimiter row" not in output, output
+
+
 def test_bad_kind_errors() -> None:
 	exit_code, output, _plan_path = _lint_text(
 		"# Plan\n\n" + VALID_SECTION.replace("| secret |", "| password |")
