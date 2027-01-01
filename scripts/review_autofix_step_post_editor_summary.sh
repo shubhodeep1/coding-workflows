@@ -1042,7 +1042,7 @@ elif [ "${sandbox_excluded_nothing_committed}" != "1" ] || [ "${DID_COMMIT:-}" =
 elif [ -n "${sandbox_excluded_marker_suffix}" ] || [ "${sandbox_excluded_findings:-0}" != "0" ]; then
   clean_marker_reason="sandbox_excluded"
 elif [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_all.tsv" ] \
-  && { printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | grep -qixE 'false|0|no|off' || ! security_hold_lib_loaded; } \
+  && { grep -qixE 'false|0|no|off' <<<"${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" || ! security_hold_lib_loaded; } \
   && awk -F '\t' '$5 == "true" { found = 1 } END { exit !found }' "${RUNTIME_DIR}/review_unreachable_all.tsv" 2>/dev/null; then
   # Issue #10057: an unreachable security finding (ledger UNREACHABLE_SECURITY
   # true, kept across rounds even when no reviewer re-raises it) keeps the PR
@@ -1281,6 +1281,17 @@ review_blocked_stale_clear_after_clean()
 unreachable_summary_section=""
 if [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_summary.md" ]; then
   unreachable_summary_section=$'\n\n'"$(head -c 20000 "${RUNTIME_DIR}/review_unreachable_summary.md")"
+fi
+# Issue #12765: the security-hold record POST failed earlier in this job
+# (_pr_security_hold_record_post in scripts/pr_checks_lib.sh). Carry the
+# record lines in this comment, so the hold is durable for the poller and
+# later runs too, not only through this job's local flag. Same comment, no
+# extra API call.
+if [ -n "${RUNTIME_DIR:-}" ] && [ -e "${RUNTIME_DIR}/review_security_hold_record_failed" ] \
+  && [ -f "${RUNTIME_DIR}/review_security_hold_record_pending.md" ] && [ ! -L "${RUNTIME_DIR}/review_security_hold_record_pending.md" ] \
+  && [ -s "${RUNTIME_DIR}/review_security_hold_record_pending.md" ]; then
+  unreachable_summary_section="${unreachable_summary_section}"$'\n\n'"$(head -c 20000 "${RUNTIME_DIR}/review_security_hold_record_pending.md")"
+  echo "UNREACHABLE_SECURITY_HOLD op=record pr=${PR_NUMBER:-?} entries=$(grep -c '^<!-- ai:security-hold:v1 ' "${RUNTIME_DIR}/review_security_hold_record_pending.md" || true) outcome=carried"
 fi
 
 if gh_retry gh api repos/${AUTOFIX_STEP_REPOSITORY}/issues/"${PR_NUMBER}"/comments -f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${unreachable_summary_section}${claude_twin_mirror_section}${claude_twin_section}${sandbox_excluded_marker_suffix}${claude_twin_marker_suffix}${clean_marker_suffix}" >/dev/null; then

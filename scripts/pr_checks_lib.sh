@@ -11918,7 +11918,10 @@ _pr_unreachable_security_hold()
 # job cache entry is evicted. On a failed POST, or a missing rows file, it
 # touches ${RUNTIME_DIR}/review_security_hold_record_failed (every merge path
 # of the job then reads unreadable) and returns 1; posted/exists clear that
-# flag. Logs UNREACHABLE_SECURITY_HOLD op=record pr= entries= outcome=posted|exists|failed|skipped.
+# flag. A failed POST also writes the body to
+# ${RUNTIME_DIR}/review_security_hold_record_pending.md, which the
+# editor-summary comment carries, so runs without this job's flag (the
+# poller's final merge) still read the hold. Logs UNREACHABLE_SECURITY_HOLD op=record pr= entries= outcome=posted|exists|failed|skipped.
 _pr_security_hold_record_post()
 {
 	local rp_repo="${1:-}" rp_pr="${2:-}" rp_rows="${3:-}" rp_json="" rp_login="" rp_body="" rp_count=0
@@ -11990,12 +11993,12 @@ if markers:
 	rp_count="$(printf '%s\n' "${rp_body}" | grep -c '^<!-- ai:security-hold:v1 ' || true)"
 	if [ "${rp_count}" -eq 0 ]; then
 		echo "UNREACHABLE_SECURITY_HOLD op=record pr=${rp_pr} entries=0 outcome=exists"
-		[ -n "${RUNTIME_DIR:-}" ] && rm -f "${RUNTIME_DIR}/review_security_hold_record_failed"
+		[ -n "${RUNTIME_DIR:-}" ] && rm -f "${RUNTIME_DIR}/review_security_hold_record_failed" "${RUNTIME_DIR}/review_security_hold_record_pending.md"
 		return 0
 	fi
 	if _safe_gh_jq -X POST "repos/${rp_repo}/issues/${rp_pr}/comments" -f "body=${rp_body}" >/dev/null 2>&1; then
 		echo "UNREACHABLE_SECURITY_HOLD op=record pr=${rp_pr} entries=${rp_count} outcome=posted"
-		[ -n "${RUNTIME_DIR:-}" ] && rm -f "${RUNTIME_DIR}/review_security_hold_record_failed"
+		[ -n "${RUNTIME_DIR:-}" ] && rm -f "${RUNTIME_DIR}/review_security_hold_record_failed" "${RUNTIME_DIR}/review_security_hold_record_pending.md"
 		if type gh_pr_cache_evict >/dev/null 2>&1; then
 			gh_pr_cache_evict "${rp_repo}" "${rp_pr}" issue_comments >/dev/null 2>&1 || true
 		fi
@@ -12003,7 +12006,14 @@ if markers:
 		return 0
 	fi
 	echo "UNREACHABLE_SECURITY_HOLD op=record pr=${rp_pr} entries=${rp_count} outcome=failed"
-	[ -n "${RUNTIME_DIR:-}" ] && : > "${RUNTIME_DIR}/review_security_hold_record_failed"
+	if [ -n "${RUNTIME_DIR:-}" ]; then
+		: > "${RUNTIME_DIR}/review_security_hold_record_failed"
+		# The local flag holds only this job's merge paths. Keep the record
+		# body so the editor-summary comment (posted later with retries,
+		# scripts/review_autofix_step_post_editor_summary.sh) carries the
+		# marker lines, and the poller and later runs read the hold too.
+		printf '%s\n' "${rp_body}" > "${RUNTIME_DIR}/review_security_hold_record_pending.md" 2>/dev/null || true
+	fi
 	PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY=""
 	return 1
 }

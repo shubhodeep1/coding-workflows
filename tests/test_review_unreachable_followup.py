@@ -3135,6 +3135,17 @@ def test_security_hold_record_post_once_and_failure_refuses(tmp_path: Path) -> N
 	assert "outcome=failed" in failed.stdout and "RC=1" in failed.stdout
 	assert (runtime / "review_security_hold_record_failed").exists()
 	assert "OUT=unreadable REASON=record_write_failed" in failed.stdout
+	# The failed record is kept for the editor-summary comment, so the poller
+	# (which never sees this job's flag) still reads the hold.
+	pending = runtime / "review_security_hold_record_pending.md"
+	assert _sh_record() in pending.read_text(encoding="utf-8").splitlines()
+	# The poller reads that record from the editor summary and holds.
+	(runtime / "review_security_hold_record_failed").unlink()
+	summary = "AI autofix editor summary\n\nChanges made:\n- none\n\n" + pending.read_text(encoding="utf-8")
+	assert "OUT=held release_missing" in _sh_run(tmp_path, SH_READ, comments=[_sh_comment(summary)]).stdout
+	# A later successful write drops the pending body.
+	_sh_run(tmp_path, body, comments=[], RUNTIME_DIR=str(runtime))
+	assert not pending.exists() and not (runtime / "review_security_hold_record_failed").exists()
 
 
 def test_security_hold_record_sync_maps_followup_and_tracker(tmp_path: Path) -> None:
@@ -3262,6 +3273,10 @@ def test_editor_summary_posts_release_and_guards_clean_marker() -> None:
 	apply_fixes = APPLY_FIXES.read_text(encoding="utf-8")
 	finalize = apply_fixes[apply_fixes.index("request_editor_partial_finalize() {"):]
 	assert 'rm -f "${RUNTIME_DIR}/review_security_hold_release.tsv"' in finalize[: finalize.index("\n}\n")]
+	# A failed record write rides on the editor-summary comment (issue #12765).
+	carry = text.index('"${RUNTIME_DIR}/review_security_hold_record_pending.md"')
+	assert 'review_security_hold_record_failed" ]' in text[carry - 300:carry]
+	assert text.index("unreachable_summary_section=\"${unreachable_summary_section}\"") < text.index('-f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${unreachable_summary_section}')
 	# The raw sticky-TSV branch is only the fallback without the library, so a
 	# released entry no longer blocks the clean marker.
 	legacy = text.index('elif [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_all.tsv" ]')

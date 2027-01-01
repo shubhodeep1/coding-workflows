@@ -966,6 +966,10 @@ class ControllerFastPath(unittest.TestCase):
 		"if args[:2] == ['issue', 'list']:\n"
 		"\tsys.stdout.write('[]\\n')\n"
 		"\tsys.exit(0)\n"
+		# Issue #12765: the security hold reads the PR comments; no record here.
+		"if args and args[0] == 'api' and any('/comments?per_page=100' in a for a in args) and '-X' not in args:\n"
+		"\tsys.stdout.write('[[]]\\n')\n"
+		"\tsys.exit(0)\n"
 		"if args and args[0] == 'api' and any('/pulls/' in a for a in args) and '-X' not in args:\n"
 		"\tsys.stdout.write(os.environ['FAKE_PULL'])\n"
 		"sys.exit(0)\n"
