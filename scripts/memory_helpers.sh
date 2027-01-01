@@ -100,7 +100,7 @@ _memory_clone_detail_category()
 	# Sub-classify a failed force-tick ai-memory clone from its captured
 	# stderr into one fixed token. Never prints the file's content: clone
 	# stderr can carry remote URLs or tokens. First match wins, in the order
-	# none, auth, not_found, network, disk, shallow, other.
+	# none, auth, not_found, ref, network, disk, local_fs, shallow, other.
 	local clone_err_path="${1:-}"
 
 	if [[ -z "${clone_err_path}" ]] || [[ ! -s "${clone_err_path}" ]]; then
@@ -109,14 +109,20 @@ _memory_clone_detail_category()
 	fi
 	# 401/403 count only in an HTTP/error-status context, as in
 	# _memory_stderr_category.
-	if LC_ALL=C grep -qE 'Authentication failed|([Ee]rror|[Hh][Tt][Tt][Pp][/0-9.]*|[Ss]tatus|code)[: ]*40[13]([^0-9]|$)|(^|[^0-9])(401 [Uu]nauthorized|403 [Ff]orbidden)|could not read Username' "${clone_err_path}" 2>/dev/null; then
+	if LC_ALL=C grep -qE 'Authentication failed|([Ee]rror|[Hh][Tt][Tt][Pp][/0-9.]*|[Ss]tatus|code)[: ]*40[13]([^0-9]|$)|(^|[^0-9])(401 [Uu]nauthorized|403 [Ff]orbidden)|could not read Username|could not read Password|terminal prompts disabled' "${clone_err_path}" 2>/dev/null; then
 		printf 'auth\n'
 	elif LC_ALL=C grep -qE 'Remote branch .* not found|Repository not found|does not appear to be a git repository' "${clone_err_path}" 2>/dev/null; then
 		printf 'not_found\n'
+	# `couldn.t`: the `.` stands in for the apostrophe, which would end the
+	# single-quoted pattern.
+	elif LC_ALL=C grep -qE 'not our ref|couldn.t find remote ref|invalid refspec' "${clone_err_path}" 2>/dev/null; then
+		printf 'ref\n'
 	elif LC_ALL=C grep -qE 'Could not resolve host|timed out|Connection reset|early EOF|unexpected disconnect|RPC failed' "${clone_err_path}" 2>/dev/null; then
 		printf 'network\n'
 	elif LC_ALL=C grep -qE 'No space left on device' "${clone_err_path}" 2>/dev/null; then
 		printf 'disk\n'
+	elif LC_ALL=C grep -qE 'Permission denied|could not create work tree|already exists and is not an empty directory' "${clone_err_path}" 2>/dev/null; then
+		printf 'local_fs\n'
 	elif LC_ALL=C grep -qiE 'shallow' "${clone_err_path}" 2>/dev/null; then
 		printf 'shallow\n'
 	else
@@ -157,7 +163,7 @@ _memory_force_tick_clone_memory_branch()
 	fi
 
 	case "${clone_detail}" in
-		none|auth|not_found|network|disk|shallow|other|unavailable)
+		none|auth|not_found|ref|network|disk|local_fs|shallow|other|unavailable)
 			;;
 		*)
 			clone_detail="other"
@@ -1100,7 +1106,7 @@ memory_force_tick_get()
 	if ! clone_detail="$(_memory_force_tick_clone_memory_branch "${memory_branch}" "${remote_url}" "${tmp_dir}")"; then
 		rm -rf "${tmp_dir}"
 		case "${clone_detail}" in
-			none|auth|not_found|network|disk|shallow|other|unavailable)
+			none|auth|not_found|ref|network|disk|local_fs|shallow|other|unavailable)
 				;;
 			*)
 				clone_detail="other"
@@ -1224,7 +1230,7 @@ memory_force_tick_put()
 	if ! clone_detail="$(_memory_force_tick_clone_memory_branch "${memory_branch}" "${remote_url}" "${tmp_dir}")"; then
 		rm -rf "${tmp_dir}"
 		case "${clone_detail}" in
-			none|auth|not_found|network|disk|shallow|other|unavailable)
+			none|auth|not_found|ref|network|disk|local_fs|shallow|other|unavailable)
 				;;
 			*)
 				clone_detail="other"
