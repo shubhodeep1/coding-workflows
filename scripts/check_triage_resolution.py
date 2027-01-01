@@ -125,6 +125,38 @@ default-branch reads, 1 compare read and, when that is not an ancestor, 1-3
 PR file pages, 2 commit reads and 2 tree reads. ``CHECK_TRIAGE_RESOLVED_GATE_ENABLED``
 (default ``true``) set to ``false`` disables the gate with no API call.
 Log prefix: ``CHECK_TRIAGE_RESOLVED``.
+
+Implement head check (issue #12757): directly before implement opens a pull
+request for an ai:check-triage issue, ``.github/workflows/implement.yml`` runs
+
+  python3 scripts/check_triage_resolution.py implement-head-check \
+      --issue-json <issue.json> --repo <owner/repo> --issue-number <n>
+
+and reads one JSON object from stdout (exit 0):
+
+  {"outcome": "skip" | "proceed", "reason": ..., "issue": n, "pr": m | null,
+   "old_head": sha | null, "new_head": sha | null, "comment": "..."}
+
+``skip`` (reason ``head_advanced``) means the original PR, read once from
+GitHub, is open, same-repository, its head differs from the trusted header's
+Head SHA, and the triaged check on that new head (one more read: its check
+runs, or for workflow-run triage the runs listed for the new head) passed or
+is still running: the original PR's own review already moved past the failed
+commit, so a second PR would duplicate its fix. A failed, missing or
+unreadable check on the new head proceeds (``new_head_check_<state>``):
+triage of the new head dedups against this issue while it is not yet
+``ai:blocked``, so skipping then would leave that failure with no issue. ``comment`` (set only on skip)
+is the issue comment the workflow posts after it labels the issue
+``ai:blocked``. The PR number and Head SHA come only from
+``parse_triage_issue`` (trusted author, header fields, no duplicates). Any
+other case is ``proceed`` and keeps today's behaviour: an issue without the
+label or from an untrusted author, an identity mismatch, a malformed header,
+a missing Head SHA (all with no API call), an unreadable PR, a merged or
+closed PR, a fork head, an unreadable head, an unchanged head or a new head
+whose triaged check failed, has no run or cannot be read. The check is
+read-only: 0 API calls, 1 PR read for a trusted triage issue with a readable
+Head SHA, plus 1 check read when the head moved. The workflow does the writes and prints the one
+``CHECK_TRIAGE op=implement_head_check`` log line.
 """
 
 from __future__ import annotations
@@ -1361,6 +1393,160 @@ def gate(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 	return result, 0
 
 
+def render_head_advanced_comment(issue_number: int, pr: int, old_head: str, new_head: str) -> str:
+	"""Issue comment for an implement run that skipped its PR because the
+	original PR's head moved (issue #12757). Built only from validated values."""
+	lines = [
+		"## Pull request not opened: the original PR has moved on",
+		"",
+		f"This issue was filed for a failure on head `{old_head}` of PR #{pr}. That PR is still open and its head "
+		f"is now `{new_head}`, so its own review already pushed past the failed commit. No pull request was opened "
+		"for this issue, so the same change is not proposed twice, and the issue is now `ai:blocked`.",
+		"",
+		f"- **Old head (failed):** `{old_head}`",
+		f"- **New head:** `{new_head}`",
+		"",
+		"When this was checked, the failing check had passed or was still running on the new head. The check-triage "
+		"resolution gate closes this issue once it passes there. If it fails on the new head, triage of that head "
+		"files its own issue and supersedes this one, which is now `ai:blocked`.",
+		"",
+		f"<!-- ai:check-triage-head-advanced:v1 issue={issue_number} pr={pr} old={old_head} new={new_head} -->",
+	]
+	return "\n".join(lines)
+
+
+def _new_head_check_state(repo: str, triage: dict[str, Any], new_head: str) -> str:
+	"""State of the triaged check on ``new_head`` (issue #12757 review), one read.
+
+	``success`` / ``pending`` only when every matching run passed or is still
+	running; a completed non-success run returns its conclusion, no run returns
+	``missing`` and a failed or malformed read ``unreadable``.
+	"""
+	check_name = triage.get("check_name")
+	if not isinstance(check_name, str) or not check_name:
+		return "unreadable"
+	try:
+		if triage.get("check_run_id") is not None:
+			payload = _gh_api([
+				f"repos/{repo}/commits/{new_head}/check-runs?check_name={quote(check_name, safe='')}&filter=latest&per_page=100",
+			])
+			runs = payload.get("check_runs") if isinstance(payload, dict) else None
+			total = payload.get("total_count") if isinstance(payload, dict) else None
+			if isinstance(runs, list) and (not isinstance(total, int) or total > len(runs)):
+				return "unreadable"
+		else:
+			# Workflow-run triage: the check name is the workflow name.
+			payload = _gh_api([f"repos/{repo}/actions/runs?head_sha={new_head}&per_page=100"])
+			listed = payload.get("workflow_runs") if isinstance(payload, dict) else None
+			total = payload.get("total_count") if isinstance(payload, dict) else None
+			# A listing cut short (over 100 runs) can hide a failed run: proceed.
+			if isinstance(listed, list) and (not isinstance(total, int) or total > len(listed)):
+				return "unreadable"
+			runs = [run for run in listed if isinstance(run, dict) and run.get("name") == check_name] if isinstance(listed, list) else None
+	except GhApiError:
+		return "unreadable"
+	if not isinstance(runs, list):
+		return "unreadable"
+	if not runs:
+		return "missing"
+	pending = False
+	for run in runs:
+		if not isinstance(run, dict) or run.get("head_sha") != new_head:
+			return "unreadable"
+		if run.get("status") != "completed":
+			# Only a known in-flight status counts as pending; a missing or
+			# unknown status is a malformed read and proceeds.
+			if run.get("status") not in ("queued", "in_progress", "waiting", "requested", "pending"):
+				return "unreadable"
+			pending = True
+			continue
+		if run.get("conclusion") != "success":
+			conclusion = run.get("conclusion")
+			return conclusion if isinstance(conclusion, str) and re.fullmatch(r"[a-z_]{1,30}", conclusion) else "unknown"
+	return "pending" if pending else "success"
+
+
+def implement_head_check(args: argparse.Namespace) -> dict[str, Any]:
+	"""Read-only: should implement skip its PR because the triaged PR's head moved?
+
+	Fails open: every uncertain case returns ``proceed`` (issue #12757).
+	"""
+	issue_number = args.issue_number
+	result: dict[str, Any] = {
+		"outcome": "proceed", "reason": "", "issue": issue_number, "pr": None,
+		"old_head": None, "new_head": None, "comment": "",
+	}
+
+	def _proceed(reason: str) -> dict[str, Any]:
+		result["reason"] = reason
+		return result
+
+	try:
+		issue = json.loads(Path(args.issue_json).read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return _proceed("issue_json_unreadable")
+	triage = parse_triage_issue(issue, args.repo)
+	if triage is None:
+		return _proceed("not_triage")
+	if (
+		issue.get("number") != issue_number or "pull_request" in issue
+		or not isinstance(issue.get("repository_url"), str)
+		or issue["repository_url"].lower() != f"https://api.github.com/repos/{args.repo}".lower()
+	):
+		return _proceed("issue_identity_mismatch")
+	if "malformed" in triage:
+		return _proceed(f"malformed_{triage['malformed']}")
+	pr_number = triage["pr"]
+	result["pr"] = pr_number
+	old_head = triage.get("head_sha")
+	if not isinstance(old_head, str) or not SHA_RE.match(old_head):
+		return _proceed("triage_head_unavailable")
+	result["old_head"] = old_head
+	try:
+		pr = _gh_api([f"repos/{args.repo}/pulls/{pr_number}"])
+	except GhApiError:
+		return _proceed("pr_unreadable")
+	if not isinstance(pr, dict) or pr.get("number") != pr_number:
+		return _proceed("pr_unreadable")
+	if pr.get("merged") is True or pr.get("state") != "open":
+		return _proceed("pr_not_open")
+	head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+	base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
+	head_repo = head["repo"].get("full_name") if isinstance(head.get("repo"), dict) else None
+	base_repo = base["repo"].get("full_name") if isinstance(base.get("repo"), dict) else None
+	if (
+		not isinstance(head_repo, str) or not isinstance(base_repo, str)
+		or head_repo.lower() != base_repo.lower() or base_repo.lower() != args.repo.lower()
+	):
+		return _proceed("pr_cross_repository")
+	new_head = head.get("sha")
+	if not isinstance(new_head, str) or not SHA_RE.match(new_head):
+		return _proceed("pr_head_unreadable")
+	if new_head == old_head:
+		return _proceed("head_unchanged")
+	# Review of #12757: triage of the new head dedups against this issue
+	# (duplicate_open_issue) while it is not yet ai:blocked, so skipping after
+	# the triaged check already failed on the new head would leave that failure
+	# with no issue. Skip only when the triaged check on the new head is known
+	# to pass or is still running (its triage then runs after ai:blocked lands
+	# and supersedes this issue); a failure, no run, or a failed read proceeds.
+	# One extra read, only on this path.
+	new_head_state = _new_head_check_state(args.repo, triage, new_head)
+	if new_head_state not in ("success", "pending"):
+		result["new_head"] = None
+		return _proceed(f"new_head_check_{new_head_state}")
+	result.update({
+		"outcome": "skip", "reason": "head_advanced", "new_head": new_head,
+		"comment": render_head_advanced_comment(issue_number, pr_number, old_head, new_head),
+	})
+	return result
+
+
+def _cmd_implement_head_check(args: argparse.Namespace) -> int:
+	print(json.dumps(implement_head_check(args), sort_keys=True))
+	return 0
+
+
 def _cmd_gate(args: argparse.Namespace) -> int:
 	result, rc = gate(args)
 	_log(
@@ -1382,7 +1568,16 @@ def main(argv: list[str] | None = None) -> int:
 	p_gate.add_argument("--default-branch", required=True)
 	p_gate.add_argument("--dry-run", action="store_true")
 	p_gate.add_argument("--no-traceback", action="store_true", help="skip the unverified-path failing-job traceback (issue #9481)")
+	p_head = sub.add_parser("implement-head-check", help="tell implement to skip its PR when the triaged PR's head moved (issue #12757)")
+	p_head.add_argument("--issue-json", required=True)
+	p_head.add_argument("--repo", required=True)
+	p_head.add_argument("--issue-number", type=int, required=True)
 	args = parser.parse_args(argv)
+	if args.command == "implement-head-check":
+		if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
+			print(json.dumps({"outcome": "proceed", "status": "unverified", "reason": "invalid_arguments"}))
+			return 2
+		return _cmd_implement_head_check(args)
 	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", args.default_branch) or ".." in args.default_branch:
 		print(json.dumps({"status": "unverified", "reason": "invalid_arguments"}))
 		return 2

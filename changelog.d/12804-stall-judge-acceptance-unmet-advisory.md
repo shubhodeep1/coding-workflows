@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **The stall-recovery judge no longer treats `ai:acceptance-unmet` as a merge blocker.** Both copies of the stall-judge prompt (`prompts/mode-judge-stall-recovery.txt` and its template) now say the label is advisory, not a merge gate, and is often stale on a green head. The judge must not rule out `attempt_merge` or choose `escalate_human` because of it, and must not ask a person to remove it. Every earlier rule still applies, so a failed or cancelled final CI run still rules out `attempt_merge`.
+
+Audit AUD-006 (2026-12-18) found stall judges citing the label as a reason to rule out `attempt_merge` (#11331), to ask a person to clear it (#11263), or as a possible refusal cause (#11087), although the merge gates in code never read it. The judge's JSON output schema and prompt contract variables are unchanged.

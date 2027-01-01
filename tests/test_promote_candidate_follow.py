@@ -680,6 +680,8 @@ def test_crash_check_read_failure_keeps_the_freeze() -> None:
 		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true", reason
 		assert _skip_reason(run) == reason, reason
 		assert run["writes"] == [] and run["curl"] == "", reason
+		# Issue #12787: only cycle_ambiguous names the matching tracking issues.
+		assert "tracking_issues=" not in run["result"].stdout, reason
 
 
 def test_cycle_gates_keep_the_freeze() -> None:
@@ -704,6 +706,8 @@ def test_cycle_gates_keep_the_freeze() -> None:
 		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true", reason
 		assert _skip_reason(run) == reason, reason
 		assert run["writes"] == [], reason
+		if reason == "cycle_not_found":
+			assert "tracking_issues=" not in run["result"].stdout, reason
 	# The tag's candidate must be the cycle's: another cycle's tag is never deleted.
 	routes = crash_routes(state=cycle_state(times))
 	routes[f"GET repos/{REPO}/git/tags/{TAG_OBJ}"][1]["object"]["sha"] = "e" * 40
@@ -719,6 +723,11 @@ def test_cycle_gates_keep_the_freeze() -> None:
 	routes[f"GET repos/{REPO}/issues/193/comments?per_page=100"] = routes[f"GET repos/{REPO}/issues/{TRACKING}/comments?per_page=100"]
 	run = _run_full(routes)
 	assert "reason=cycle_ambiguous" in run["result"].stdout and _writes(run["calls"]) == []
+	# Issue #12787: the skip line names the matching tracking issues in loop order.
+	match = re.search(r"^PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=cycle_ambiguous .*$", run["result"].stdout, re.MULTILINE)
+	assert match is not None
+	assert match.group(0) == (f"PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=cycle_ambiguous source=follower "
+		f"candidate={CANDIDATE} tracking_issues={TRACKING},193")
 
 
 _STATE_STUB_EMPTY = "import sys\nsys.exit(0)\n"

@@ -160,6 +160,27 @@ def test_non_required_failing_check_does_not_block() -> None:
 	assert rc == 0 and reason == "ok", (rc, reason)
 
 
+def test_failed_copilot_review_does_not_block_callers_without_a_base_ref() -> None:
+	"""The poller's ready-to-merge loop omits BASE_REF, so any failed check
+	blocks. A failed Copilot review kept #12790 and #12779 open; every other
+	failure, a running Copilot review and an operator's explicit "*" still block."""
+	def gate(*extra: dict, args: str = '5 "abc1234"', env: dict[str, str] | None = None) -> tuple[int, str]:
+		runs = [{"name": "lint", "status": "completed", "conclusion": "success"}, *extra]
+		return _gate(runs_json=_page(runs), args=args, env={**REPO_ENV, **(env or {})})
+
+	copilot = {"name": "copilot-pull-request-reviewer", "status": "completed", "conclusion": "failure"}
+	assert gate(copilot) == (0, "ok")
+	assert gate(copilot, {"name": "ruff-exception-gate", "status": "completed", "conclusion": "failure"}) == (1, "blocking")
+	assert gate({**copilot, "name": "copilot-pull-request-reviewer-tests"}) == (1, "blocking")
+	assert gate({**copilot, "status": "in_progress", "conclusion": None}) == (1, "blocking")
+	assert gate(copilot, args='5 "abc1234" "main"', env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "*"}) == (1, "blocking")
+	# The resolver's fail-closed `legacy` "*" for a slash ref no encoder can
+	# encode passes a base ref, so a failed Copilot review still blocks there.
+	res = _run('python3() { return 127; }; _pr_checks_completed 5 "abc1234" "release/v1" >/dev/null 2>&1; '
+		'echo "$?:${PR_CHECKS_LAST_REASON}"', runs_json=_page([copilot]), jq_fail_uri_encode=True, env=REPO_ENV)
+	assert res.returncode == 0 and res.stdout.strip() == "1:blocking", (res.stdout, res.stderr)
+
+
 def test_required_failing_check_blocks() -> None:
 	"""A FAILED required check still blocks under the required filter."""
 	runs = _page([{"name": "CI", "status": "completed", "conclusion": "failure"}])
@@ -1455,6 +1476,23 @@ def test_blocking_detail_line_count_matches_the_blocking_count() -> None:
 	blocking = int(count[0].split(" has ")[1].split(" ")[0])
 	lines = int([ln for ln in res.stdout.splitlines() if ln.startswith("LINES=")][0].split("=")[1])
 	assert blocking == lines == 3, (blocking, lines)
+
+
+def test_blocking_detail_leaves_out_a_failed_copilot_review_for_callers_without_a_base_ref() -> None:
+	"""#12790: the legacy count drops a completed Copilot review; the detail
+	lines must drop it too, so they still equal the count."""
+	runs = _page([
+		_drun("copilot-pull-request-reviewer", "completed", "failure", "801", 1),
+		_drun("ruff-exception-gate", "completed", "failure", "802", 2),
+	])
+	gate, names, run_ids = _detail(runs, args='5 "abc1234"')
+	assert gate == "1:blocking", gate
+	assert names == ["ruff-exception-gate:failure"], names
+	assert run_ids == ["802:failure"], run_ids
+	# An explicit "*" with a base ref still names every failed run.
+	gate, names, _ = _detail(runs, env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "*"})
+	assert gate == "1:blocking", gate
+	assert sorted(names) == ["copilot-pull-request-reviewer:failure", "ruff-exception-gate:failure"], names
 
 
 def test_blocking_detail_is_reset_on_entry_and_early_returns() -> None:

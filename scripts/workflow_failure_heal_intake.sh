@@ -226,14 +226,15 @@
 #                                         records a report with no fingerprint match but a cause match
 #                                         on a recent open heal issue as an occurrence there (P5 / D3)
 #   WORKFLOW_HEAL_CAUSE_GROUPING_DAYS     cause match window in days (default 3; the helper clamps 1-30)
-#   WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED default "true": only "false" turns it off. A failed push CI
-#                                         run on the default branch records on the open heal issue whose
+#   WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED default "true": only "false" turns it off. A failed push or
+#                                         scheduled CI run on the default branch records on the open heal issue whose
 #                                         `red-main-group=` header matches (workflow, failing job, branch)
 #                                         before any fingerprint match; new red-main heals carry it (#9823)
 #   WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED default "true": only "false" turns it off. With red-main
-#                                         grouping on, also keys a red-main run on (workflow, smallest
-#                                         failing pytest node id, branch) as `red-main-test-group=` and
-#                                         strips a ` (N)` matrix suffix from the job key (#11925)
+#                                         grouping on, also keys a red-main run on (smallest failing
+#                                         pytest node id, branch) as `red-main-test-group=` (also for the
+#                                         scheduled nightly self-test, #12803) and strips a ` (N)` matrix
+#                                         suffix from the job key (#11925)
 #   WORKFLOW_HEAL_CONSUMER_REGISTRY       consumer registry (default .github/ai/consumer_repos.json)
 #   WORKFLOW_HEAL_PY                      path of workflow_failure_heal.py
 #   WORKFLOW_HEAL_PROMPT_FILE             diagnosis prompt (default prompts/mode-workflow-failure-heal.txt)
@@ -3154,16 +3155,18 @@ _heal_cause_key || { CAUSE_KEY=""; CAUSE_SHAPE=""; log "cause outcome=skipped re
 
 # --- Red-main grouping (#9823, plan Phase 2) ----------------------------------
 # Behind WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED (default true): a failed push
-# CI run on the default branch gets a key over (workflow name, failing job,
+# or scheduled CI run on the default branch gets a key over (workflow name, failing job,
 # branch), so every red-main run failing in the same job records on one open
 # heal issue whatever its error text. The run facts (event, head branch,
 # workflow path) come from the provenance-verified run object saved above and
 # the failing job from the jobs listing (SUMMARIES_FILE): local files only, no
 # API call. Any failure leaves grouping off for this report (fail open).
 # Red-main test grouping (#11925, WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED,
-# default true) adds a second key over (workflow name, smallest failing pytest
-# node id of the failing run's own job logs, branch) and strips a ` (N)`
+# default true) adds a second key over (smallest failing pytest node id of the
+# failing run's own job logs, branch), also for the scheduled nightly self-test
+# (#12803: that run gets only this key, never the job key), and strips a ` (N)`
 # matrix suffix from the job key; the logs are already on disk (no API call).
+# Which runs are eligible is decided by the helper (reason / test_reason).
 _heal_red_main_group_key()
 {
 	local red_main_run_id="" red_main_run_json="" red_main_event="" red_main_branch="" red_main_path=""
