@@ -49,7 +49,9 @@ Environment (each has a default here, §8): ``PREPUSH_TEST_GATE_TIMEOUT_MINUTES`
 (15), ``PREPUSH_TEST_GATE_SHARDS`` (4), ``PREPUSH_TEST_GATE_LARGE_FILE_TESTS``
 (50), ``CLAUDE_PREPUSH_TEST_GATE`` (unset = on, ``off`` disables the hook),
 ``PREPUSH_TEST_GATE_WALL_END_EPOCH`` (unset = the hard end is derived from the
-budget; the container wrapper sets its wall's epoch second, issue #11635).
+budget; the container wrapper sets its wall's epoch second, issue #11635),
+``PREPUSH_HEAD_RERUN_ENABLED`` (``true``; ``false|0|no|off`` turns off the
+one re-run on the change's tree of units blamed on the change, issue #12801).
 The module makes no GitHub API call and never writes into the repository or
 its ``.git``. Log prefix: ``PREPUSH_TEST_GATE``.
 """
@@ -279,6 +281,14 @@ def _int_env(name: str, default: int, low: int, high: int) -> int:
 
 def gate_disabled() -> bool:
 	return os.environ.get("CLAUDE_PREPUSH_TEST_GATE", "").strip().lower() == "off"
+
+
+def head_rerun_enabled() -> bool:
+	"""Whether units blamed on the change get one re-run on its tree (issue #12801).
+
+	Default on: only `false`, `0`, `no` or `off` (any case) turns it off.
+	"""
+	return os.environ.get("PREPUSH_HEAD_RERUN_ENABLED", "").strip().lower() not in ("false", "0", "no", "off")
 
 
 class HardEndReached(Exception):
@@ -1830,6 +1840,60 @@ def classify_baseline(
 	return pr_caused, inherited
 
 
+def _head_rerun_candidates(pr_caused: list[dict]) -> list[dict]:
+	"""Caused units that qualify for the head re-run (issue #12801).
+
+	Only test and registry units whose merge-base re-run finished: static
+	findings are deterministic, and a unit of tests the change added
+	(`baseline_skip`) or a file missing on the merge-base has no merge-base
+	evidence (no `baseline_status`).
+	"""
+	return [unit for unit in pr_caused if unit.get("kind") != "static" and not unit.get("baseline_skip")
+		and unit.get("baseline_status") in ("pass", "fail")]
+
+
+def rerun_caused_on_head(pr_caused: list[dict], repo: Path, deadline: float, shards: int) -> tuple[list[dict], list[dict]]:
+	"""Re-run qualifying caused units once on the change's tree (issue #12801).
+
+	A unit that failed in the full parallel run (load, shared disk, timing)
+	and then passed on the merge-base in isolation used to be blamed on the
+	change. It now runs once more on the change's tree, with its own argv
+	(never `baseline_argv`), the same shard count and the same deadline as
+	the merge-base re-run. Only a `pass` moves it out of pr_caused, to an
+	unverified `head_rerun_pass` entry that keeps the first run's failing
+	names; any other status (fail, timeout, error, not started) keeps it
+	caused, which is the result without the re-run. Each re-run unit gets
+	`head_rerun_status`. Returns (still_caused, head_rerun_entries) in input
+	order; logs one `phase=head_rerun` line when any unit qualifies.
+	"""
+	candidates = _head_rerun_candidates(pr_caused)
+	if not candidates:
+		return pr_caused, []
+	reran = run_units(candidates, repo, deadline, shards)
+	statuses = {unit["id"]: unit.get("status") for unit in reran}
+	passed = failed_count = unfinished = 0
+	for unit in candidates:
+		status = statuses.get(unit["id"])
+		unit["head_rerun_status"] = status
+		if status == "pass":
+			passed += 1
+		elif status == "fail":
+			failed_count += 1
+		else:
+			unfinished += 1
+	still_caused: list[dict] = []
+	entries: list[dict] = []
+	for unit in pr_caused:
+		if unit.get("head_rerun_status") == "pass":
+			# `tail` is still the first run's output on the change's tree.
+			entries.append({"item": unit["id"], "reason": "head_rerun_pass",
+				"names": unit.get("new_names") or failing_names(unit.get("tail", ""))})
+		else:
+			still_caused.append(unit)
+	log(phase="head_rerun", outcome="done", units=len(candidates), passed=passed, failed=failed_count, unfinished=unfinished)
+	return still_caused, entries
+
+
 def assertion_diff(repo: Path, baseline: Path, changed: list[str]) -> list[dict]:
 	findings: list[dict] = []
 	for path in sorted(changed):
@@ -2084,8 +2148,9 @@ def run_gate(
 	# The baseline re-run gets at least BASELINE_MIN_SECS even when the main
 	# run used the whole budget, so a late failure can still be confirmed as
 	# inherited (the container wrapper allows 240 s past the budget, #11785).
-	# One floored deadline shared with the done-check re-run below, so both
-	# baseline re-runs stay inside one BASELINE_MIN_SECS window. The floor is
+	# One floored deadline shared with the done-check re-run and the head
+	# re-run below (issue #12801), so all three re-runs stay inside one
+	# BASELINE_MIN_SECS window. The floor is
 	# capped at the hard end (the wrapper's wall minus the result-write
 	# margin, issue #11635): a re-run cut there is baseline_timeout
 	# (unverified), and result.json is still written before the wall.
@@ -2141,6 +2206,18 @@ def run_gate(
 			entry = {"head": _target_status(results, path, name), "base": "not_run"}
 			entry.update(base_statuses.get(target, {}))
 			acceptance[target] = entry
+	# One re-run on the change's tree of the units still blamed on it (issue
+	# #12801), inside the same baseline_deadline: a unit that passes is
+	# unverified (head_rerun_pass), anything else keeps today's result. It
+	# runs after the done-check re-run above, so that re-run keeps first use
+	# of the shared BASELINE_MIN_SECS window.
+	if head_rerun_enabled():
+		pr_caused, head_rerun_entries = rerun_caused_on_head(pr_caused, repo, baseline_deadline, shards)
+		unverified.extend(head_rerun_entries)
+	else:
+		head_rerun_skipped = _head_rerun_candidates(pr_caused)
+		if head_rerun_skipped:
+			log(phase="head_rerun", outcome="disabled", units=len(head_rerun_skipped))
 	if pr_caused:
 		status = "fail"
 	elif not units and not unverified:
@@ -2178,11 +2255,13 @@ def run_gate(
 	# added only when there is one, so other results stay byte-identical.
 	# Only units that ran to a result count: a unit that timed out, errored,
 	# never started or whose baseline re-run did not finish is listed as
-	# unverified instead.
+	# unverified instead, and so is a unit that passed its head re-run
+	# (head_rerun_pass, issue #12801).
 	subsets = [
 		{"path": unit.get("file"), "run": unit["subset"].get("run"), "total": unit["subset"].get("total"), "reason": unit["subset"].get("reason")}
 		for unit in ran if isinstance(unit.get("subset"), dict)
 		and unit.get("baseline_status") not in ("timeout", "error", "names_unreadable")
+		and unit.get("head_rerun_status") != "pass"
 	]
 	if subsets:
 		result["subsets"] = subsets

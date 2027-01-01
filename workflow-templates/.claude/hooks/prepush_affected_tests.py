@@ -2148,8 +2148,9 @@ def run_gate(
 	# The baseline re-run gets at least BASELINE_MIN_SECS even when the main
 	# run used the whole budget, so a late failure can still be confirmed as
 	# inherited (the container wrapper allows 240 s past the budget, #11785).
-	# One floored deadline shared with the done-check re-run below, so both
-	# baseline re-runs stay inside one BASELINE_MIN_SECS window. The floor is
+	# One floored deadline shared with the done-check re-run and the head
+	# re-run below (issue #12801), so all three re-runs stay inside one
+	# BASELINE_MIN_SECS window. The floor is
 	# capped at the hard end (the wrapper's wall minus the result-write
 	# margin, issue #11635): a re-run cut there is baseline_timeout
 	# (unverified), and result.json is still written before the wall.
@@ -2176,16 +2177,6 @@ def run_gate(
 					entry["names"] = _fail_line_names(_fail_lines_without_root(_unit_fail_lines(r), repo))[:10]
 				entry["first_failure"] = r.get("baseline_first_failure", "")
 			unverified.append(entry)
-	# One re-run on the change's tree of the units still blamed on it (issue
-	# #12801), inside the same baseline_deadline: a unit that passes is
-	# unverified (head_rerun_pass), anything else keeps today's result.
-	if head_rerun_enabled():
-		pr_caused, head_rerun_entries = rerun_caused_on_head(pr_caused, repo, baseline_deadline, shards)
-		unverified.extend(head_rerun_entries)
-	else:
-		head_rerun_skipped = _head_rerun_candidates(pr_caused)
-		if head_rerun_skipped:
-			log(phase="head_rerun", outcome="disabled", units=len(head_rerun_skipped))
 	# A hard end inside assertion_diff (issue #12219) keeps the test results
 	# already collected: failures the change caused stay reported, and a run
 	# without any is unverified.
@@ -2215,6 +2206,18 @@ def run_gate(
 			entry = {"head": _target_status(results, path, name), "base": "not_run"}
 			entry.update(base_statuses.get(target, {}))
 			acceptance[target] = entry
+	# One re-run on the change's tree of the units still blamed on it (issue
+	# #12801), inside the same baseline_deadline: a unit that passes is
+	# unverified (head_rerun_pass), anything else keeps today's result. It
+	# runs after the done-check re-run above, so that re-run keeps first use
+	# of the shared BASELINE_MIN_SECS window.
+	if head_rerun_enabled():
+		pr_caused, head_rerun_entries = rerun_caused_on_head(pr_caused, repo, baseline_deadline, shards)
+		unverified.extend(head_rerun_entries)
+	else:
+		head_rerun_skipped = _head_rerun_candidates(pr_caused)
+		if head_rerun_skipped:
+			log(phase="head_rerun", outcome="disabled", units=len(head_rerun_skipped))
 	if pr_caused:
 		status = "fail"
 	elif not units and not unverified:

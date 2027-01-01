@@ -539,6 +539,7 @@ def test_step_sits_between_syntax_enforcement_and_commit():
 		"PREPUSH_TEST_GATE_TIMEOUT_MINUTES: ${{ vars.PREPUSH_TEST_GATE_TIMEOUT_MINUTES || '15' }}",
 		"PREPUSH_TEST_GATE_LARGE_FILE_TESTS: ${{ vars.PREPUSH_TEST_GATE_LARGE_FILE_TESTS || '50' }}",
 		"PREPUSH_TEST_GATE_SHARDS: ${{ vars.PREPUSH_TEST_GATE_SHARDS || '4' }}",
+		"PREPUSH_HEAD_RERUN_ENABLED: ${{ vars.PREPUSH_HEAD_RERUN_ENABLED || 'true' }}",
 	):
 		assert line in block
 	run_body = block.split("        run: |\n", 1)[1]

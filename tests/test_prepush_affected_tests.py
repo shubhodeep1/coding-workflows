@@ -1589,7 +1589,7 @@ def test_wrapper_forwards_venv_shards_and_large_file_limit(tmp_path):
 		assert flag in run_line
 
 
-@pytest.mark.parametrize("value,forwarded", [("off", True), ("FALSE", True), ("0", True), (None, False), ("true", False), ("x;rm -rf /", False)])
+@pytest.mark.parametrize("value,forwarded", [("off", True), ("FALSE", True), ("0", True), (" off ", True), (None, False), ("true", False), ("x;rm -rf /", False)])
 def test_wrapper_forwards_head_rerun_switch_off(tmp_path, value, forwarded):
 	# Issue #12801: only the fixed literal `false` reaches the container.
 	worktree = _worktree(tmp_path)

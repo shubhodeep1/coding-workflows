@@ -493,6 +493,7 @@ fi
 [ -z "${large_file_tests}" ] || extra_env+=(--env "PREPUSH_TEST_GATE_LARGE_FILE_TESTS=${large_file_tests}")
 # The head re-run switch (issue #12801): never the raw value, only `false`.
 head_rerun_switch="${PREPUSH_HEAD_RERUN_ENABLED:-true}"
+head_rerun_switch="${head_rerun_switch//[[:space:]]/}"
 case "${head_rerun_switch,,}" in
 	false|0|no|off) extra_env+=(--env PREPUSH_HEAD_RERUN_ENABLED=false) ;;
 esac
