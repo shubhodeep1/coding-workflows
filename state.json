@@ -4,20 +4,6 @@
     {
       "github_issue": 12771,
       "head_branch": "ai/issue-12771",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53093870405",
-      "issue_status": "done",
-      "local_id": "phase-1a-lint-script",
-      "phase": "ai:done",
-      "run_id": 53093870405,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T05:21:31Z",
-      "tracking_issue": 12770,
-      "wave": 1,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12771,
-      "head_branch": "ai/issue-12771",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53093870490",
       "issue_status": "done",
       "local_id": "phase-1a-lint-script",
@@ -25,10 +11,29 @@
       "run_id": 53093870490,
       "run_status": "in_progress",
       "started_at": "2027-01-01T05:21:31Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 8,
+        "output": 4984,
+        "total": 4992
+      },
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12772,
+      "head_branch": "ai/issue-12772",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53094850899",
+      "issue_status": "done",
+      "local_id": "phase-1b-write-plan-rules",
+      "phase": "ai:done",
+      "run_id": 53094850899,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T05:31:01Z",
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "CI [pr:12779] [delta]"
     },
     {
       "github_issue": 12773,
@@ -53,69 +58,78 @@
     {
       "github_issue": 12774,
       "head_branch": "ai/issue-12774",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53089826697",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53095018526",
       "issue_status": "done",
       "local_id": "phase-3-orchestrator-activation-gates",
       "phase": "ai:done",
-      "run_id": 53089826697,
+      "run_id": 53095018526,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T04:41:23Z",
+      "started_at": "2027-01-01T05:32:39Z",
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12774,
+      "head_branch": "ai/issue-12774",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53095018581",
+      "issue_status": "done",
+      "local_id": "phase-3-orchestrator-activation-gates",
+      "phase": "ai:done",
+      "run_id": 53095018581,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T05:32:39Z",
       "substate": "Succeeded",
-      "tokens": {
-        "input": 20,
-        "output": 6615,
-        "total": 6635
-      },
       "tracking_issue": 12770,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12776,
-      "head_branch": "ai/issue-12776",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53089989462",
-      "issue_status": "done",
-      "local_id": "phase-5b-activation-commands",
-      "phase": "ai:done",
-      "run_id": 53089989462,
+      "github_issue": 12775,
+      "head_branch": "ai/issue-12775",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53095400540",
+      "issue_status": "review-blocked",
+      "local_id": "phase-5a-implement-plan-commands",
+      "phase": "ai:review-blocked",
+      "run_id": 53095400540,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T04:43:06Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 10,
-        "output": 3188,
-        "total": 3198
-      },
+      "started_at": "2027-01-01T05:36:28Z",
       "tracking_issue": 12770,
       "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "Internal: AI Workflow Failure Heal"
     },
     {
       "github_issue": 12788,
       "head_branch": "ai/issue-12788",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53094156104",
-      "issue_status": "in_progress",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53094141965",
+      "issue_status": "done",
       "local_id": "m1-memory-retrieve-considered",
-      "phase": "ai:implementing",
-      "run_id": 53094156104,
+      "phase": "ai:done",
+      "run_id": 53094141965,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T05:24:21Z",
+      "started_at": "2027-01-01T05:24:12Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1745,
+        "total": 1749
+      },
       "tracking_issue": 12786,
       "wave": 1,
-      "workflow": "Running Copilot Code Review"
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T05:32:48Z",
+  "tick_at": "2027-01-01T05:49:42Z",
   "totals": {
     "deferred": 0,
-    "running": 6,
+    "running": 7,
     "tokens": {
-      "input": 52,
-      "output": 17983,
-      "total": 18035
+      "input": 34,
+      "output": 14909,
+      "total": 14943
     },
-    "tracking_issues": 2
+    "tracking_issues": 3
   },
   "tracking_issues": [
     {
@@ -123,13 +137,13 @@
       "integration_ahead_by": "1",
       "issue_counts": {
         "closed": 0,
-        "done": 6,
+        "done": 4,
         "implementation_failed": 0,
         "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
-        "review_blocked": 0,
+        "review_blocked": 2,
         "skipped": 0
       },
       "number": 12770,
@@ -144,9 +158,9 @@
       "integration_ahead_by": "0",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
-        "in_progress": 2,
+        "in_progress": 1,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
@@ -158,6 +172,27 @@
       "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-22-2.md",
       "total_waves": 2,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "0",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 1,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12791,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2027-01-01.md",
+      "total_waves": 5,
       "wave_complete": false
     }
   ]
