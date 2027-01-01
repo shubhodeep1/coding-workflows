@@ -183,7 +183,7 @@ def _run(routes: dict, *, event: str = "push", hour: str = "12", **extra: str) -
 
 
 def _run_full(routes: dict, *, event: str = "push", hour: str = "12", now: int = NOW, scan: dict | None = None,
-		scan_rc: int = 0, **extra: str) -> dict:
+		scan_rc: int = 0, extract_stub: str | None = None, **extra: str) -> dict:
 	with tempfile.TemporaryDirectory() as tmp_name:
 		tmp = Path(tmp_name)
 		bin_dir = tmp / "bin"
@@ -196,6 +196,9 @@ def _run_full(routes: dict, *, event: str = "push", hour: str = "12", now: int =
 		for name in SUPPORT_FILES:
 			shutil.copy2(REPO_ROOT / "scripts" / name, scripts_dir / name)
 		(scripts_dir / "ci_cancelled_rerun.py").write_text(FAKE_SCAN, encoding="utf-8")
+		if extract_stub is not None:
+			# Replaces the copied state helper (issue #12691: empty/oversize state).
+			(scripts_dir / "orchestrate_state_v2.py").write_text(extract_stub, encoding="utf-8")
 		(tmp / "routes.json").write_text(json.dumps(routes), encoding="utf-8")
 		env = {
 			"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
@@ -716,6 +719,60 @@ def test_cycle_gates_keep_the_freeze() -> None:
 	routes[f"GET repos/{REPO}/issues/193/comments?per_page=100"] = routes[f"GET repos/{REPO}/issues/{TRACKING}/comments?per_page=100"]
 	run = _run_full(routes)
 	assert "reason=cycle_ambiguous" in run["result"].stdout and _writes(run["calls"]) == []
+
+
+_STATE_STUB_EMPTY = "import sys\nsys.exit(0)\n"
+_STATE_STUB_OVERSIZE = "import sys\nsys.stdout.write('x' * (8 * 1024 * 1024 + 1))\n"
+
+
+def _state_skip_line(detail: str, state_bytes: str, stage: str) -> str:
+	return (f"PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=state_unavailable source=follower tracking_issue={TRACKING} "
+		f"candidate={CANDIDATE} detail={detail} state_bytes={state_bytes} stage={stage}")
+
+
+def test_state_unavailable_skip_names_its_cause() -> None:
+	# Issue #12691: the skip line says which state check failed; the freeze stays.
+	times = [_iso(FROZEN_AT + 60 * (i + 1)) for i in range(3)]
+	other_login = crash_routes(state=cycle_state(times))
+	other_login["GET user"] = [200, {"login": "someone-else"}]
+	cases = (
+		(other_login, None, "extract_failed", "0"),
+		(crash_routes(state=cycle_state(times)), _STATE_STUB_EMPTY, "empty", "0"),
+		(crash_routes(state=cycle_state(times)), _STATE_STUB_OVERSIZE, "oversize", str(8 * 1024 * 1024 + 1)),
+		(crash_routes(state={"schema_version": "other"}), None, "schema_invalid", None),
+	)
+	for routes, stub, detail, state_bytes in cases:
+		run = _run_full(routes, extract_stub=stub)
+		stdout = run["result"].stdout
+		assert run["result"].returncode == 0, detail
+		assert _follow_lines(run["result"])[0] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true", detail
+		assert _writes(run["calls"]) == [] and run["curl"] == "", detail
+		assert _skip_reason(run) == "state_unavailable", detail
+		if state_bytes is None:
+			assert re.search(re.escape(_state_skip_line(detail, "@", "initial")).replace("@", "[1-9][0-9]*") + "$",
+				stdout, re.MULTILINE), stdout
+		else:
+			assert _state_skip_line(detail, state_bytes, "initial") + "\n" in stdout, stdout
+		assert "stage=recheck" not in stdout, detail
+		assert "PROMOTE_CYCLE_INFRA_CRASH_SCAN" not in stdout, detail
+
+
+def test_state_unavailable_recheck_skip_names_its_cause() -> None:
+	# Issue #12691: the pre-release re-read names its stage and cause too.
+	times = [_iso(FROZEN_AT + 60 * (i + 1)) for i in range(3)]
+	key = f"GET repos/{REPO}/issues/{TRACKING}/comments?per_page=100"
+	routes = crash_routes(state=cycle_state(times))
+	first = routes[key]
+	routes[key] = [first, [200, [first[1][0]] + state_comments({"schema_version": "other"})]]
+	run = _run_full(routes)
+	stdout = run["result"].stdout
+	assert _follow_lines(run["result"])[0] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true"
+	assert "crashes=3 limit=3" in stdout
+	assert _skip_reason(run) == "state_unavailable"
+	assert re.search(re.escape(_state_skip_line("schema_invalid", "@", "recheck")).replace("@", "[1-9][0-9]*") + "$",
+		stdout, re.MULTILINE), stdout
+	assert "stage=initial" not in stdout
+	assert _writes(run["calls"]) == [] and run["curl"] == ""
 
 
 def test_crash_release_delete_outcomes() -> None:

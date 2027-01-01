@@ -224,6 +224,24 @@ def test_contracts_reject_unknown_placeholder_for_all_validate_and_workflow_mode
 			_assert_contract_failure(proc, category="unknown_in_template", name=UNKNOWN_PLACEHOLDER)
 
 
+def test_workflow_audit_prompt_states_repository_file_size_limits() -> None:
+	# Check the legacy prompt and its assembly template so neither drifts back.
+	for prompt_file in (_prompt_path("mode-workflow-audit"), PROMPTS_DIR / "_templates" / "mode-workflow-audit.txt"):
+		text = _normalized_text(prompt_file)
+
+		assert "512,000" in text, prompt_file
+		assert "480,000" in text, prompt_file
+		assert "tests/test_workflow_file_size_limit.py" in text, prompt_file
+		assert "1,048,576" not in text, prompt_file
+		assert "800 KB" not in text, prompt_file
+		for stale_anchor in (
+			"review_autofix.yml:2370",
+			"review_autofix.yml:2576",
+			"orchestrate_poll_process.sh:3",
+		):
+			assert stale_anchor not in text, prompt_file
+
+
 def main() -> int:
 	test_real_prompts_render_with_contract_defaults()
 	test_serena_optional_placeholder_substitution_for_validation_modes()
@@ -231,6 +249,7 @@ def main() -> int:
 	test_validate_self_heal_handles_standalone_and_literal_serena_markers()
 	test_contracts_reject_forbidden_placeholder_for_all_validate_and_workflow_modes()
 	test_contracts_reject_unknown_placeholder_for_all_validate_and_workflow_modes()
+	test_workflow_audit_prompt_states_repository_file_size_limits()
 	print("OK: validate/workflow-analysis prompt contracts render correctly")
 	return 0
 

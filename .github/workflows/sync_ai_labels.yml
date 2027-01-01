@@ -74,6 +74,7 @@ jobs:
           token: ${{ secrets.GH_PAT || github.token }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Checkout workflow support source fallback
         if: ${{ steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
@@ -84,6 +85,7 @@ jobs:
           token: ${{ secrets.GH_PAT || github.token }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Ensure workflow support source checkout
         run: |

@@ -311,7 +311,9 @@ def test_sweep_batches_only_verified_current_head_handoffs() -> None:
 	assert step["env"]["READ_TOKEN"] == "${{ github.token }}"
 	assert step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
 	text = step["run"]
-	assert 'GH_TOKEN="${READ_TOKEN}" gh api --paginate' in text
+	# The open-PR listing reads with the job token through the classified
+	# retry helper (workflow-optimization-2026-12-31 BUG-001).
+	assert 'GH_TOKEN="${READ_TOKEN}" gh_api_retry --idempotent --paginate -X GET "repos/${REPOSITORY}/pulls"' in text
 	assert 'gh api graphql' not in text
 	assert 'reason=claude_fixer_awaiting_session' not in text
 

@@ -2296,6 +2296,12 @@ def test_review_final_line_times_run1_repair_and_run2(tmp_path):
 	timing = _review_timing(line)
 	assert timing["timeout_secs"] == 420
 	assert timing["elapsed_secs"] >= timing["run1_secs"] + timing["repair_secs"] + timing["run2_secs"]
+	# The collector's timing regex must parse the real final line (script/collector drift guard).
+	import importlib.util
+	collector_spec = importlib.util.spec_from_file_location("collect_workflow_logs_gate_parity", REPO_ROOT / "scripts" / "collect_workflow_logs.py")
+	collector_module = importlib.util.module_from_spec(collector_spec)
+	collector_spec.loader.exec_module(collector_module)
+	assert collector_module.PREPUSH_GATE_TIMING_LINE.fullmatch(line) is not None, line
 
 
 def test_review_final_line_reports_zero_for_unmeasured_parts(tmp_path):
