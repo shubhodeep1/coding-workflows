@@ -102,6 +102,8 @@ def test_write_plan_requires_activation_gates_section(path):
 	assert "the table has exactly one row, whose `Action` cell is `None`, and no other row" in text
 	for phrase in ("Decide now", "Defer to activation", "Eliminate", "pass CI with every gate", "scripts/lint_plan_activation_gates.py"):
 		assert phrase in text, f"{label} is missing {phrase!r}"
+	for heading in ("\n## Rollout\n", "\n## Activation Gates (human)\n", "\n## References\n"):
+		assert heading in raw, f"{label} is missing heading {heading.strip()!r}"
 	rollout = raw.index("\n## Rollout\n")
 	gates = raw.index("\n## Activation Gates (human)\n")
 	references = raw.index("\n## References\n")
