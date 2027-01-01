@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12836,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12836\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12841\",\"pr_number\":12841,\"branch\":\"ai/issue-12836\",\"run_id\":\"53132274432\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53132274432\",\"changed_files\":[\".github/workflows/security-audit.yml\",\".github/workflows/unblock_judge.yml\",\"agents.d/12836-support-main-read-job-token.md\",\"agents.md\",\"changelog.d/12836-support-main-read-job-token.md\",\"tests/test_support_main_read_job_token_fallback.py\",\"tests/test_unblock_judge.py\"]}",
+  "fingerprint": "38f4fa8b2dbebdf53285d57a475689f05952deeb2c439bb198503ada2267ee11",
+  "lineage": {
+    "issue_number": 12836,
+    "parent_ids": [],
+    "pr_number": 12841,
+    "run_id": "53132274432",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53132274432",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12841"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270101123931_e85739b4bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12836,
+    "level": "run",
+    "pr_number": 12841,
+    "run_id": "53132274432"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12836: https://github.com/shubhodeep1/coding-workflows/pull/12841",
+  "timestamps": {
+    "created_at": "2027-01-01T12:39:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
