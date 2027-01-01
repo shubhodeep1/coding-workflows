@@ -7,7 +7,8 @@ file into a prompt, with no byte cap. This test scans the shell scripts and
 workflows for ``cat`` lines whose argument names an agents file and fails on
 any hit that is not on the explicit allowlist below. Each allowlisted caller
 has its own fallback rule, named in its reason. Temporary index or trim
-outputs (``*index_tmp*``, ``*trim*``) are already bounded and are not counted.
+outputs (``*_index_tmp``, ``*_trim_tmp``, ``TRIAGE_CANONICAL_TRIM_FILE``) are
+already bounded and are not counted.
 """
 
 from __future__ import annotations
@@ -23,13 +24,14 @@ SCAN_GLOBS = ("scripts/*.sh", ".github/workflows/*.yml", "workflow-templates/*.y
 # `cat` followed by its arguments, up to a pipe, list operator or redirect.
 CAT_COMMAND_RE = re.compile(r"(?:^|[\s;&|({])cat\s+(?P<args>[^|;&)>]*)")
 AGENTS_ARGUMENT_RE = re.compile(r"agents[^\s\"'/]*\.md|AGENTS\.md|agents_file|AGENTS_FILE|agents_canonical", re.IGNORECASE)
-BOUNDED_TEMP_RE = re.compile(r"index_tmp|trim", re.IGNORECASE)
+# Only the known bounded temp-file names, never any name that merely contains "trim".
+BOUNDED_TEMP_RE = re.compile(r"_index_tmp\b|_trim_tmp\b|TRIAGE_CANONICAL_TRIM_FILE")
 
 # path -> {exact stripped line: reason}
 ALLOWED_AGENTS_CAT_LINES: dict[str, dict[str, str]] = {
 	"scripts/build_static_context.sh": {
-		'cat "${agents_file}"': "fragment-render fallback of _static_context_cat_agents; the implement output is bounded by the #11177 heal budget and the implement prompt cap",
-		'cat "${RUNTIME_DIR}/agents_canonical.md"': "implement canonical inline, a pinned rollback bounded by the #11177 heal budget (trimmed over it)",
+		'cat "${agents_file}"': "fragment-render fallback of _static_context_cat_agents for the repo's own agents file (not the canonical file); implement indexes it by default and the implement prompt cap is the backstop",
+		'cat "${RUNTIME_DIR}/agents_canonical.md"': "implement canonical inline; a canonical file over 262144 bytes is trimmed before it off the heal route (#12874) and to the #11177 budget on it, so this cat runs only for a smaller file or a failed trim",
 	},
 	"scripts/orchestrate_poll_process.sh": {
 		'elif ! cat -- "${judge_render_agents_file}" > "${judge_render_tmp}" 2>/dev/null || [ ! -s "${judge_render_tmp}" ]; then': "copies the file to a render temp file, not into a prompt",
@@ -42,13 +44,13 @@ ALLOWED_AGENTS_CAT_LINES: dict[str, dict[str, str]] = {
 		'cat "${clarify_respond_agents_file}"': "inline fallback; files over 262144 bytes take the agents-trim branch (#12874)",
 	},
 	".github/workflows/claude-engine-smoke.yml": {
-		"cat agents.md": "manual cache probe, not a pipeline prompt",
+		"cat agents.md": "workflow_dispatch-only prompt-cache probe (never on a push or schedule), not a pipeline prompt; left unchanged by #12874",
 	},
 	"scripts/review_autofix_step_static_context.sh": {
-		'cat "${SUPPORT_AGENTS_FILE}"': "index-first fallback outside #12874's files list; named in its PR body",
+		'cat "${SUPPORT_AGENTS_FILE}"': "index-first fallback; not one of #12874's listed callers and left unchanged by it, so this fallback still has no byte cap",
 	},
 	"scripts/validate_process.sh": {
-		'cat "${VALIDATE_AGENTS_FILE}"': "index-first fallback outside #12874's files list; named in its PR body",
+		'cat "${VALIDATE_AGENTS_FILE}"': "index-first fallback; not one of #12874's listed callers and left unchanged by it, so this fallback still has no byte cap",
 	},
 }
 
@@ -85,9 +87,13 @@ class AgentsFilePromptInlineGuardTests(unittest.TestCase):
 				any(AGENTS_ARGUMENT_RE.search(m.group("args")) for m in CAT_COMMAND_RE.finditer(line)),
 				line,
 			)
-		for line in ('cat "${orchestrate_agents_index_tmp}"', 'cat "${TRIAGE_CANONICAL_TRIM_FILE}"', 'cat "${judge_trusted_tmp}"'):
+		for line in ('cat "${orchestrate_agents_index_tmp}"', 'cat "${TRIAGE_CANONICAL_TRIM_FILE}"', 'cat "${judge_trusted_tmp}"', 'cat "${judge_agents_trim_tmp}"'):
 			matched = [m.group("args") for m in CAT_COMMAND_RE.finditer(line) if AGENTS_ARGUMENT_RE.search(m.group("args"))]
 			self.assertFalse([args for args in matched if not BOUNDED_TEMP_RE.search(args)], line)
+		# A name that merely contains "trim" is not exempt.
+		line = 'cat "${trimmed_agents_file}"'
+		matched = [m.group("args") for m in CAT_COMMAND_RE.finditer(line) if AGENTS_ARGUMENT_RE.search(m.group("args"))]
+		self.assertTrue([args for args in matched if not BOUNDED_TEMP_RE.search(args)], line)
 
 	def test_no_unlisted_agents_file_cat_reaches_a_prompt(self) -> None:
 		hits = _scan_hits()

@@ -571,3 +571,37 @@ def test_triage_keeps_the_canonical_file_inline() -> None:
 	assert "STATIC_CONTEXT_AGENTS_MODE" not in text
 	workflow = (REPO_ROOT / ".github" / "workflows" / "check_failure_triage.yml").read_text(encoding="utf-8")
 	assert "STATIC_CONTEXT_AGENTS_MODE" not in workflow
+
+
+# --- issue #12874: non-heal canonical inline over 262144 bytes -----------------------
+
+
+@pytest.mark.parametrize("mode", ["inline", "index"])
+def test_oversized_canonical_is_trimmed_off_the_heal_route(mode: str) -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		(root / "runtime" / "agents_canonical.md").write_text(_big_text("Canon", "CANON_BIG", 400, 1000), encoding="utf-8")
+		# No sandbox path: the canonical index is unavailable in index mode too.
+		result = _run(root, mode)
+		assert result.returncode == 0, result.stderr
+		text = _out(root).decode("utf-8")
+		assert "=== AGENTS.MD (canonical; trimmed to fit the prompt) ===\n" in text
+		assert "=== CANONICAL AGENTS.MD: REMAINING SECTIONS (not inlined; not readable in this sandbox) ===\n" in text
+		assert "CANON_BIG_0 " in text and "CANON_BIG_399" not in text
+		block = text.split("=== AGENTS.MD (canonical; trimmed to fit the prompt) ===\n", 1)[1]
+		assert len(("=== AGENTS.MD (canonical; trimmed to fit the prompt) ===\n" + block.split("\n=== ", 1)[0]).encode("utf-8")) <= 262144
+		assert "canonical=trimmed" in result.stderr
+		assert _agents_lines(result.stdout) == []
+
+
+def test_canonical_at_the_cap_stays_inline_off_the_heal_route() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		canonical_text = _big_text("Canon", "CANON_BIG", 40, 1000)
+		(root / "runtime" / "agents_canonical.md").write_text(canonical_text, encoding="utf-8")
+		expected = _inline_bytes(root)
+		result = _run(root, "inline")
+		assert result.returncode == 0, result.stderr
+		assert _out(root) == expected
+		assert "=== AGENTS.MD ===\n" + canonical_text in _out(root).decode("utf-8")
+		assert "canonical=inline" in result.stderr

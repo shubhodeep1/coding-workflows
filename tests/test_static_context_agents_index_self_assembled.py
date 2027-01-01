@@ -574,11 +574,19 @@ def test_failed_index_trims_an_oversized_agents_file(site: str, trim_works: bool
 		text, stderr = _run_site(site, root)
 		assert "=== AGENTS.MD ===\n" in text
 		assert "OVERSIZED_LAST_SENTINEL" not in text
+		# One header from the caller; the trim adds a note line, never a second
+		# header, a "trusted copy"/"judge" label or a sandbox claim.
+		assert text.count("=== AGENTS.MD") == (2 if trim_works else 1)
+		assert "trusted copy" not in text and "judge prompt" not in text
+		assert "not readable in this sandbox" not in text
 		if trim_works:
-			assert "=== AGENTS.MD (trusted copy; trimmed for the judge prompt) ===" in text
+			assert "=== AGENTS.MD ===\n(trimmed to fit the prompt: " in text
+			assert "=== AGENTS.MD: REMAINING SECTIONS (not inlined) ===\n" in text
 			assert "OVERSIZED_FIRST_SENTINEL" in text
 			assert "trim unavailable" not in stderr
+			assert _size_lines(stderr)[0].endswith(" agents=trimmed")
 		else:
 			assert "OVERSIZED_FIRST_SENTINEL" not in text
 			assert "::warning::Static context agents file over 262144 bytes and trim unavailable; omitted." in stderr
+			assert _size_lines(stderr)[0].endswith(" agents=omitted")
 		assert len(text.encode("utf-8")) < 300_000

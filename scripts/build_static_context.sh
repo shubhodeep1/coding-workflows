@@ -100,6 +100,10 @@
 # `agents-trim <out> <host_file> <max_bytes>` (issue #11775) writes
 # `emit_agents_index --trimmed HOST_FILE MAX_BYTES judge`: the trimmed block
 # described below under a `trusted copy; trimmed for the judge prompt` header.
+# STATIC_CONTEXT_AGENTS_TRIM_LABEL=prompt_fallback (default judge, issue
+# #12874) swaps that header for a note line and the remaining-sections marker
+# for `=== AGENTS.MD: REMAINING SECTIONS (not inlined) ===`, for callers that
+# print their own `=== AGENTS.MD ===` header.
 # Both phases write empty output and exit 0 on any failure, exit 2 on any other
 # argument count, and need neither instructions nor pipeline file.
 #
@@ -332,9 +336,24 @@ _static_context_emit_implement_agents() {
 	fi
 	# Heal route over its budget (issue #11177): the canonical file, which the
 	# heal editor cannot read, is trimmed to the allowance instead of inlined.
-	if [ -n "${canonical_file}" ] && [ -z "${canonical_index_tmp}" ] && [ -n "${static_context_canonical_trim_max_bytes}" ]; then
+	# Off the heal route (issue #12874), a canonical file over 262144 bytes that
+	# was not indexed is trimmed to 262144 bytes instead of inlined whole; the
+	# heal route keeps its own budget logic unchanged.
+	local canonical_trim_budget="${static_context_canonical_trim_max_bytes}" canonical_trim_label=heal_route canonical_file_bytes=""
+	if [ -n "${canonical_file}" ] && [ -z "${canonical_index_tmp}" ] && [ -z "${canonical_trim_budget}" ] && [ "${static_context_heal_route}" != true ]; then
+		canonical_file_bytes="$(wc -c < "${canonical_file}" 2>/dev/null | tr -d '[:space:]')" || canonical_file_bytes=""
+		if [[ "${canonical_file_bytes}" =~ ^[0-9]+$ ]] && [ "${canonical_file_bytes}" -gt 262144 ]; then
+			canonical_trim_budget=262144
+			canonical_trim_label=canonical
+		fi
+	fi
+	if [ -n "${canonical_file}" ] && [ -z "${canonical_index_tmp}" ] && [ -n "${canonical_trim_budget}" ]; then
 		if canonical_trim_tmp="$(mktemp "${TMPDIR:-/tmp}/static-agents-trimmed-canonical.XXXXXX" 2>/dev/null)"; then
-			emit_agents_index --trimmed "${canonical_file}" "${static_context_canonical_trim_max_bytes}" > "${canonical_trim_tmp}" || true
+			if [ "${canonical_trim_label}" = heal_route ]; then
+				emit_agents_index --trimmed "${canonical_file}" "${canonical_trim_budget}" > "${canonical_trim_tmp}" || true
+			else
+				emit_agents_index --trimmed "${canonical_file}" "${canonical_trim_budget}" "${canonical_trim_label}" > "${canonical_trim_tmp}" || true
+			fi
 			if [ -s "${canonical_trim_tmp}" ]; then
 				static_context_canonical_state=trimmed
 			else
@@ -612,7 +631,7 @@ emit_agents_index() {
 	if [ "${1:-}" = --trimmed ]; then
 		# Optional 4th argument (issue #11775): the header label, heal_route
 		# (default, byte-identical heal output) or judge.
-		if { [ "$#" -ne 3 ] && [ "$#" -ne 4 ]; } || [ -L "$2" ] || [ ! -f "$2" ] || ! [[ "$3" =~ ^[1-9][0-9]{0,8}$ ]] || { [ "$#" -eq 4 ] && [ "$4" != heal_route ] && [ "$4" != judge ]; }; then
+		if { [ "$#" -ne 3 ] && [ "$#" -ne 4 ]; } || [ -L "$2" ] || [ ! -f "$2" ] || ! [[ "$3" =~ ^[1-9][0-9]{0,8}$ ]] || { [ "$#" -eq 4 ] && [ "$4" != heal_route ] && [ "$4" != judge ] && [ "$4" != canonical ] && [ "$4" != prompt_fallback ]; }; then
 			echo "::warning::Static context trimmed canonical agents block omitted; the canonical file is not a regular file or the budget is invalid." >&2
 			return 0
 		fi
@@ -693,7 +712,7 @@ if trimmed_mode:
 	trimmed_max_bytes = int(sys.argv[3])
 	if len(sys.argv) == 5:
 		trimmed_label = sys.argv[4]
-	if trimmed_label not in ("heal_route", "judge"):
+	if trimmed_label not in ("heal_route", "judge", "canonical", "prompt_fallback"):
 		sys.exit(1)
 elif canonical_mode:
 	agents_name = "agents.md"
@@ -837,11 +856,19 @@ if trimmed_mode:
 	# Raw text up to heading k (the largest k that fits), then the index of
 	# headings k.. (issue #11177). Line numbers map to byte offsets of `data`:
 	# a newline byte is never part of a multi-byte sequence.
+	# canonical / prompt_fallback (issue #12874): the implement canonical
+	# inline over 262144 bytes, and the inline fallbacks that already printed
+	# their own `=== AGENTS.MD ===` header (so prompt_fallback adds a note line,
+	# not a second header, and makes no trust or sandbox claim).
 	TRIMMED_HEADER = {
 		"heal_route": b"=== AGENTS.MD (canonical; trimmed for the heal route) ===\n",
 		"judge": b"=== AGENTS.MD (trusted copy; trimmed for the judge prompt) ===\n",
+		"canonical": b"=== AGENTS.MD (canonical; trimmed to fit the prompt) ===\n",
+		"prompt_fallback": b"(trimmed to fit the prompt: the text up to the last section that fits, then an index of the rest)\n",
 	}[trimmed_label]
 	TRIMMED_MARKER = b"=== CANONICAL AGENTS.MD: REMAINING SECTIONS (not inlined; not readable in this sandbox) ===\n"
+	if trimmed_label == "prompt_fallback":
+		TRIMMED_MARKER = b"=== AGENTS.MD: REMAINING SECTIONS (not inlined) ===\n"
 	line_offsets = []
 	offset = 0
 	for chunk in data.split(b"\n"):
@@ -1112,9 +1139,17 @@ case "${phase}" in
 		} > "${output}"
 		;;
 	agents-trim)
-		# Third argument is the byte budget here (issue #11775).
+		# Third argument is the byte budget here (issue #11775). The header
+		# label is STATIC_CONTEXT_AGENTS_TRIM_LABEL (issue #12874): judge
+		# (default, unchanged output) or prompt_fallback for the inline
+		# fallbacks; any other value warns and uses judge.
+		static_context_agents_trim_label="${STATIC_CONTEXT_AGENTS_TRIM_LABEL:-judge}"
+		if [ "${static_context_agents_trim_label}" != judge ] && [ "${static_context_agents_trim_label}" != prompt_fallback ]; then
+			echo "::warning::STATIC_CONTEXT_AGENTS_TRIM_LABEL has an unrecognised value; using judge." >&2
+			static_context_agents_trim_label=judge
+		fi
 		{
-			emit_agents_index --trimmed "${static_context_canonical_index_host_file}" "${static_context_canonical_index_sandbox_path}" judge
+			emit_agents_index --trimmed "${static_context_canonical_index_host_file}" "${static_context_canonical_index_sandbox_path}" "${static_context_agents_trim_label}"
 		} > "${output}"
 		;;
 	*)

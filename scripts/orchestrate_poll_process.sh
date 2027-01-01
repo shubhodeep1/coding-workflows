@@ -3380,6 +3380,7 @@ assemble_judge_static_context() {
   local judge_readme_context=""
   local judge_static_agents_requested="" judge_static_agents_effective=""
   local judge_static_agents_fallback="" judge_static_agents_absent=false
+  local judge_static_agents_trim_state=""
   local judge_static_agents_index_tmp="" judge_static_agents_indexed=false
   local judge_static_size_line="" judge_static_size_bytes=""
 
@@ -3456,10 +3457,12 @@ assemble_judge_static_context() {
       judge_agents_bytes="$(wc -c < "${judge_agents_file}" 2>/dev/null | tr -d '[:space:]')" || judge_agents_bytes=""
       if [[ "${judge_agents_bytes}" =~ ^[0-9]+$ ]] && [ "${judge_agents_bytes}" -gt 262144 ]; then
         judge_agents_trim_tmp="$(mktemp "${RUNTIME_DIR:-/tmp}/judge-agents-trim.XXXXXX" 2>/dev/null)" || judge_agents_trim_tmp=""
-        if [ -n "${judge_agents_trim_tmp}" ] && bash scripts/build_static_context.sh agents-trim "${judge_agents_trim_tmp}" "${judge_agents_file}" 262144 && [ -s "${judge_agents_trim_tmp}" ]; then
+        if [ -n "${judge_agents_trim_tmp}" ] && STATIC_CONTEXT_AGENTS_TRIM_LABEL=prompt_fallback bash scripts/build_static_context.sh agents-trim "${judge_agents_trim_tmp}" "${judge_agents_file}" 262144 && [ -s "${judge_agents_trim_tmp}" ]; then
           cat "${judge_agents_trim_tmp}"
+          judge_static_agents_trim_state=trimmed
         else
           echo "::warning::Static context agents file over 262144 bytes and trim unavailable; omitted." >&2
+          judge_static_agents_trim_state=omitted
         fi
         [ -z "${judge_agents_trim_tmp}" ] || rm -f "${judge_agents_trim_tmp}"
       # CLAUDE.md §30: fold pending agents.d/ fragments in; plain file on any failure.
@@ -3496,6 +3499,9 @@ assemble_judge_static_context() {
   fi
   if [ "${judge_static_agents_absent}" = true ]; then
     judge_static_size_line="${judge_static_size_line} agents=absent"
+  fi
+  if [ -n "${judge_static_agents_trim_state}" ]; then
+    judge_static_size_line="${judge_static_size_line} agents=${judge_static_agents_trim_state}"
   fi
   echo "${judge_static_size_line}" >&2
 }

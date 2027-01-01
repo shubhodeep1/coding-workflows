@@ -3478,7 +3478,10 @@ PY
 			:
 		else
 			triage_agents_rc=$?
-			log "warn untrusted_agents_md_rejected file=${triage_agents_file} rc=${triage_agents_rc}" >&2
+			# The size-cap rewrites below call this writer again; log only once.
+			if [ "${triage_prompt_rejection_logged:-false}" != true ]; then
+				log "warn untrusted_agents_md_rejected file=${triage_agents_file} rc=${triage_agents_rc}" >&2
+			fi
 		fi
 	done
 	echo "Repository: ${REPO}"
@@ -3525,7 +3528,9 @@ if [ "${triage_canonical_state}" = trimmed ]; then
 fi
 triage_prompt_context_file="${PR_CHECK_RUNS_CONTEXT_FILE}"
 triage_context_state=full
+triage_prompt_rejection_logged=false
 triage_write_diagnosis_prompt "${triage_prompt_canonical_arg}" "${triage_prompt_context_file}" > "${PROMPT_FILE}"
+triage_prompt_rejection_logged=true
 triage_prompt_bytes="$(triage_prompt_file_bytes "${PROMPT_FILE}")"
 if [ "${triage_prompt_bytes}" -gt "${triage_prompt_max_bytes}" ] && [ -n "${triage_prompt_canonical_arg}" ]; then
 	triage_prompt_canonical_arg=""
@@ -3542,8 +3547,15 @@ if [ "${triage_prompt_bytes}" -gt "${triage_prompt_max_bytes}" ] && [ -s "${PR_C
 	{
 		printf '%s\n' "${triage_context_shortened_marker}"
 		if [ "${triage_context_allowance}" -gt 0 ]; then
-			# Drop the partial first line (tail -c may also split a UTF-8 character).
-			tail -c "${triage_context_allowance}" "${PR_CHECK_RUNS_CONTEXT_FILE}" | tail -n +2
+			# Drop the partial first line (tail -c may also split a UTF-8 character),
+			# but keep the raw window when it holds at most one newline, so one
+			# long log line is never dropped whole.
+			triage_context_window_lines="$(tail -c "${triage_context_allowance}" "${PR_CHECK_RUNS_CONTEXT_FILE}" | wc -l | tr -d '[:space:]')" || triage_context_window_lines=0
+			if [[ "${triage_context_window_lines}" =~ ^[0-9]+$ ]] && [ "${triage_context_window_lines}" -gt 1 ]; then
+				tail -c "${triage_context_allowance}" "${PR_CHECK_RUNS_CONTEXT_FILE}" | tail -n +2
+			else
+				tail -c "${triage_context_allowance}" "${PR_CHECK_RUNS_CONTEXT_FILE}"
+			fi
 		fi
 	} > "${triage_prompt_context_file}"
 	triage_context_state=shortened
@@ -3551,6 +3563,9 @@ if [ "${triage_prompt_bytes}" -gt "${triage_prompt_max_bytes}" ] && [ -s "${PR_C
 	triage_prompt_bytes="$(triage_prompt_file_bytes "${PROMPT_FILE}")"
 fi
 log "prompt bytes=${triage_prompt_bytes} canonical=${triage_canonical_state} context=${triage_context_state}"
+if [ "${triage_prompt_bytes}" -gt "${triage_prompt_max_bytes}" ]; then
+	log "warn prompt_over_cap bytes=${triage_prompt_bytes} cap=${triage_prompt_max_bytes}"
+fi
 
 # Issue #12874: true when the Claude run ended with the prompt_too_long
 # outcome. Reads the AI_ENGINE_PROMPT_TOO_LONG_FILE marker when the isolated
@@ -3607,14 +3622,18 @@ if [ -f "${ISOLATED_HELPER}" ] && [ ! -L "${ISOLATED_HELPER}" ] &&
 	triage_engine_stderr_file="${RUNTIME_DIR}/triage_engine_stderr.txt"
 	rm -f "${triage_prompt_too_long_marker}" "${triage_engine_stderr_file}"
 	if [ "${triage_engine}" = "claude" ]; then
-		# stderr is captured to read the outcome token, then replayed unchanged.
+		# stderr streams to the job log and is also captured to read the outcome
+		# token. A pipeline (not a process substitution) so the capture is
+		# complete before it is read; fd 3 keeps the helper's stdout on stdout,
+		# and PIPESTATUS[0] is the helper's exit status, not tee's.
+		exec 3>&1
 		(cd "${TRUSTED_SUPPORT_DIR}" &&
 			env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET -u TG_ADMIN_CHAT_ID -u TG_CHAT_ID CLARIFY_SOURCE_ROOT="${SOURCE_ROOT}" CLARIFY_SNAPSHOT_OMIT_AGENT_INSTRUCTIONS=true \
 			SUPPORT_ROOT_DIR="${TRUSTED_SUPPORT_DIR}" SUPPORT_INSTRUCTIONS_FILE="${TRUSTED_SUPPORT_DIR}/unattended_system_instructions.md" \
 			MODEL_EDITOR="${MODEL_EDITOR:-openai/gpt-6-sol}" MODEL_REASONING_EFFORT="${MODEL_REASONING_EFFORT:-high}" \
 			AI_ENGINE_PROMPT_TOO_LONG_FILE="${triage_prompt_too_long_marker}" \
-			bash "${ISOLATED_HELPER}" "${PROMPT_FILE}" "${DIAG_FILE}" "${RUNTIME_DIR}/codex_log.txt" claude CHECK_TRIAGE) 2>"${triage_engine_stderr_file}" || triage_rc=$?
-		cat "${triage_engine_stderr_file}" >&2 2>/dev/null || true
+			bash "${ISOLATED_HELPER}" "${PROMPT_FILE}" "${DIAG_FILE}" "${RUNTIME_DIR}/codex_log.txt" claude CHECK_TRIAGE) 2>&1 1>&3 3>&- | tee "${triage_engine_stderr_file}" >&2 3>&- || triage_rc="${PIPESTATUS[0]}"
+		exec 3>&-
 		if [ "${triage_rc}" -eq 80 ]; then
 			# Claude capacity wait (issue #7370): file nothing, run no codex.
 			# Prepare-only mode writes no ready=true output, so the posting
