@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_plan_clarify_blocked_output.py:1946-1948 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: In `test_runtime_credential_rule_is_aligned_in_all_five_prompt_locations`, `rule = \" \".join(raw[rule_start:rule_end if rule_end != -1 else len(raw)].split())` falls back to `len(raw)` when the end marker (`\\n- ` or `\\n          10.`) is missing, so the \"inside the credential rule\" assertions silently check the rest of the prompt instead of the rule itself.\n  WHY: It cannot fail today because every source has its end marker, but a later prompt edit that removes a marker would weaken the test without any failure; both reviewers rated it SEVERITY: NIT (shown here as low, the lowest allowed value), with confidence 2 (sonnet) and 4 (glm); both suggest adding `assert rule_end != -1, name` and dropping the `len(raw)` fallback.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_plan_clarify_blocked_output.py:`test_runtime_credential_rule_is_aligned_in_all_five_prompt_locations`, the `rule_end = raw.find(...)` and `rule_end if rule_end != -1 else len(raw)` lines | severity=NIT | confidence=2\n  PROBLEM: If the end marker (`\\n- ` or `\\n          10.`) is ever missing, the slice widens to the rest of the prompt, and the \"inside the credential rule\" assertions then pass on text outside the rule.\n  WHY: It doesn't fail now because all five sources have the marker, but a later edit that removes the marker would weaken the test without a failure; test hardening only, previously declined as churn. Hardening suggestion: add `assert rule_end != -1, name` after the `raw.find(...)` call and drop the `len(raw)` fallback (2 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_plan_clarify_blocked_output.py:lines 1946-1948 (introduced in the last run diff): `rule_end = raw.find(\"\\n          10.\" if name.startswith(\".github\") else \"\\n- \", rule_start)` followed by `rule = \" \".join(raw[rule_start:rule_end if rule_end != -1 else len(raw)].split())` | severity=NIT | confidence=4\n  PROBLEM: When the rule-end marker is absent, `rule_end` falls back to `len(raw)` and the \"rule\" slice silently becomes the rest of the prompt, so `assert phrase in rule` at line 1951 turns into the same prompt-wide check already done via `text` at line 1952.\n  WHY: This is not a runtime failure but a test-only weakening: after an unrelated prompt edit, a regression could move the alignment phrases outside the credential rule while CI stays green. Hardening suggestion: add `assert rule_end != -1, name` before building `rule` and drop the `else len(raw)` fallback (2 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "92406f0aa7e8bc86aeeb9d990fbe7dfec599f3796761e5b13aaf6767259faa1d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12785,
+    "run_id": "53107208573",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53107208573",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101074538_54c558085a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12785,
+    "run_id": "53107208573"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T07:45:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
