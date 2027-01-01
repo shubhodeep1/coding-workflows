@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #12798 says `follow-normalize` runs in the implement commit step as well as the review commit step, so a live-only edit to a follow path moves to the template.\n  expected_change_site: `follow_normalize` in `scripts/sync_claude_live_copies.py`, implement phase, the `template_base == live_base` branch.\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: In the implement phase a live-only edit is kept and logged `kept_live_only`, and the first review round's normalize then moves it to the template; the reviewer says this is deliberate (documented in the code comment, the README row and the `agents.d` fragment, because the implement scope guards match staged paths literally), was accepted as residual in earlier rounds, is unchanged by the last run's diff, and rated it SEVERITY: NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_ci_main_delta.py:1672-1673 (test_shard_job_wiring)\n  PROBLEM: Two \"Issue #12798\" comment lines in a row say nearly the same thing; each autofix run added one.\n  WHY: It has no runtime effect; suggested fix is to merge them into one comment: \"Issue #12798: the follow-class preparation reads both switches (active only where the hold switch is on).\" (estimated lines changed: 1; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Issue #12798 says `follow-normalize` runs in the implement commit step as well as the review commit step, so a live-only edit to a follow path moves to the template.\n  Expected change site: `follow_normalize` in `scripts/sync_claude_live_copies.py`, implement phase, the `template_base == live_base` branch.\n  Evidence of absence: In the implement phase a live-only edit is kept and logged `kept_live_only`. The first review round's normalize then moves it to the template. This is deliberate and documented (code comment, README row, `agents.d` fragment) because the implement scope guards match staged paths literally. Earlier rounds accepted it as residual; the last run's diff does not change it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- HARDENING_SUGGESTION (not a finding): `tests/test_ci_main_delta.py`:lines 1672-1673\n  PROBLEM: Two adjacent \"Issue #12798\" comments, one added by each autofix run.\n  WHY: There is no runtime effect; suggested fix is to merge them into one comment (estimated lines changed: 1; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_ci_main_delta.py:lines 1672-1673\n  PROBLEM: two adjacent \"# Issue #12798\" comments added by consecutive autofix runs\n  WHY: no runtime effect; suggested fix is to merge into one comment line (estimated lines changed: 1; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "597ecf9e877df91cd57e383cd85ad9b5ef46b9b317ecf6ff57fcb0559b794072",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12819,
+    "run_id": "53127368638",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53127368638",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101113055_cba10378b4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12819,
+    "run_id": "53127368638"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T11:30:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
