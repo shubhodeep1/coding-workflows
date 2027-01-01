@@ -11462,7 +11462,71 @@ def test_intake_compose_payload_keys_match_validation_failure_keys() -> None:
 	match = re.search(r"jq '\{([^}]*)\}", body)
 	assert match, body
 	keys = {key.strip() for key in match.group(1).split(",")}
-	assert keys == set(heal.VALIDATION_FAILURE_PAYLOAD_KEYS)
+	assert keys == set(heal.VALIDATION_FAILURE_PAYLOAD_KEYS | heal.VALIDATION_FAILURE_OPTIONAL_PAYLOAD_KEYS)
+
+
+# --- Harness family (issue #12802) ------------------------------------------
+# A diagnosis_harness validation report may name the harness family the
+# validate run rendered, so the heal scope can list that family's templates.
+
+
+def test_validation_payload_harness_family_only_for_diagnosis_harness_and_known_family() -> None:
+	built = _val_payload(stage="diagnose", reason="diagnosis_harness", harness_family="node-hardhat-solidity")
+	assert built["harness_family"] == "node-hardhat-solidity"
+	assert set(built) == heal.VALIDATION_FAILURE_PAYLOAD_KEYS | heal.VALIDATION_FAILURE_OPTIONAL_PAYLOAD_KEYS
+	assert heal.validate_payload(built)["harness_family"] == "node-hardhat-solidity"
+	# The fingerprint inputs are unchanged, so the same failure keeps its key.
+	plain = _val_payload(stage="diagnose", reason="diagnosis_harness")
+	assert set(plain) == heal.VALIDATION_FAILURE_PAYLOAD_KEYS
+	assert plain["validation_signature"] == built["validation_signature"]
+	for family in ("unknown-family", "../x", "_shared", "node-runtime/../x", ""):
+		assert "harness_family" not in _val_payload(stage="diagnose", reason="diagnosis_harness", harness_family=family), family
+	assert "harness_family" not in _val_payload(stage="diagnose", reason="owner_paths", harness_family="node-runtime")
+
+
+def test_validate_payload_drops_unknown_harness_family_without_raising() -> None:
+	base = _val_payload(stage="diagnose", reason="diagnosis_harness")
+	for bad in ("unknown", "../../scripts", "_shared", 7, None, ["node-runtime"]):
+		payload = dict(base, harness_family=bad)
+		assert heal.validate_payload(payload)["harness_family"] is None, bad
+	other_reason = dict(_val_payload(stage="diagnose", reason="owner_paths"), harness_family="node-runtime")
+	assert heal.validate_payload(other_reason)["harness_family"] is None
+	assert heal.validate_payload(base)["harness_family"] is None
+	# Any other extra key is still refused.
+	with pytest.raises(ValueError):
+		heal.validate_payload(dict(base, harness_paths=["x"]))
+
+
+def test_validation_issue_body_shows_harness_family_only_when_set() -> None:
+	with_family = heal.validate_payload(_val_payload(stage="diagnose", reason="diagnosis_harness", harness_family="node-hardhat-solidity"))
+	lines = heal._context_lines(with_family, run_summaries=[])
+	index = lines.index("- **Validation reason:** `diagnosis_harness`")
+	assert lines[index + 1] == "- **Harness family:** `node-hardhat-solidity`"
+	without = heal.validate_payload(_val_payload(stage="diagnose", reason="diagnosis_harness"))
+	assert not any("Harness family" in line for line in heal._context_lines(without, run_summaries=[]))
+
+
+def test_validation_cli_passes_harness_family(tmp_path: Path) -> None:
+	signature = tmp_path / "sig.txt"
+	signature.write_text("harness failed\n")
+	common = ["build-validation-payload", "--repo", CONSUMER_REPO, "--issue-number", str(_VAL_TRACKING), "--run-id", _VAL_RUN_ID,
+		"--wrapper-sha", SHA_A, "--stage", "diagnose", "--reason", "diagnosis_harness", "--signature-file", str(signature)]
+	built = json.loads(_val_cli(*common, "--harness-family", "node-hardhat-solidity").stdout)
+	assert built["harness_family"] == "node-hardhat-solidity"
+	assert "harness_family" not in json.loads(_val_cli(*common, "--harness-family", "../x").stdout)
+	assert "harness_family" not in json.loads(_val_cli(*common).stdout)
+
+
+def test_intake_freezes_harness_family_behind_default_on_switch() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED:-true' in text
+	assert '--arg harness_family "${HARNESS_FAMILY_SCOPE}"' in text
+	assert '+ (($ARGS.named.harness_family // "") as $hf | if $hf != "" then {harness_family: $hf} else {} end)' in text
+	assert '+ (if $key == "self_workflows" and ((.harness_family // "") != "") then {harness_family: .harness_family} else {} end)' in text
+	freeze = text.split("HARNESS_FAMILY_SCOPE=\"\"\n", 1)[1].split("\n# In the freeze program below", 1)[0]
+	assert '"${SOURCE_KIND:-}" = "validation_failure"' in freeze and '"${VALIDATION_REASON:-}" = "diagnosis_harness"' in freeze
+	workflow = (REPO_ROOT / ".github" / "workflows" / "workflow-failure-heal-intake.yml").read_text(encoding="utf-8")
+	assert "HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED: ${{ vars.HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED || 'true' }}" in workflow
 
 
 # --- Linked runs (issue #8248) ----------------------------------------------

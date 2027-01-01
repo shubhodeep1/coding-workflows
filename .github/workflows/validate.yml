@@ -137,6 +137,8 @@ jobs:
       harness_stage: ${{ steps.collect_status.outputs.harness_stage }}
       harness_reason: ${{ steps.collect_status.outputs.harness_reason }}
       harness_fp: ${{ steps.collect_status.outputs.harness_fp }}
+      # Harness family (issue #12802): feeds the heal-report job's payload.
+      harness_family: ${{ steps.collect_status.outputs.harness_family }}
       harness_signature_b64: ${{ steps.collect_status.outputs.harness_signature_b64 }}
 
     env:
@@ -1578,6 +1580,7 @@ jobs:
               echo "harness_stage="
               echo "harness_reason="
               echo "harness_fp="
+              echo "harness_family="
               echo "harness_signature_b64="
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -1735,6 +1738,12 @@ jobs:
           if [ -z "${harness_stage}" ] || [ -z "${harness_reason}" ] || [ -z "${harness_fp}" ]; then
             harness_report="false"
           fi
+          # Harness family (issue #12802): a name token only, and only for a
+          # reported harness failure; the heal side re-checks it against the
+          # known family list.
+          harness_family="$(jq -r '(.harness_family // "") | tostring' "${STATUS_FILE_PATH}" 2>/dev/null || true)"
+          [[ "${harness_family}" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || harness_family=""
+          [ "${harness_report}" = "true" ] || harness_family=""
           # The heal-report job runs on another runner, so the signature file
           # travels as a base64 job output: exact bytes (the reporter recomputes
           # the fingerprint from them), at most 1024 bytes, base64 alphabet only.
@@ -1775,6 +1784,7 @@ jobs:
             echo "harness_stage=${harness_stage}"
             echo "harness_reason=${harness_reason}"
             echo "harness_fp=${harness_fp}"
+            echo "harness_family=${harness_family}"
             echo "harness_signature_b64=${harness_signature_b64}"
           } >> "$GITHUB_OUTPUT"
 
@@ -2266,6 +2276,7 @@ jobs:
       WORKFLOW_HEAL_VALIDATION_STAGE: ${{ needs.validate.outputs.harness_stage }}
       WORKFLOW_HEAL_VALIDATION_REASON: ${{ needs.validate.outputs.harness_reason }}
       WORKFLOW_HEAL_VALIDATION_FP: ${{ needs.validate.outputs.harness_fp }}
+      WORKFLOW_HEAL_VALIDATION_FAMILY: ${{ needs.validate.outputs.harness_family }}
       VALIDATION_SIGNATURE_B64: ${{ needs.validate.outputs.harness_signature_b64 }}
       REPORT_WORKFLOW_NAME: ${{ github.workflow }}
     steps:

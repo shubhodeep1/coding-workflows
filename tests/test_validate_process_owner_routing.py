@@ -348,6 +348,68 @@ def test_status_and_metadata_fields() -> None:
 		sb.cleanup()
 
 
+def test_status_and_metadata_carry_the_harness_family() -> None:
+	# Issue #12802: the rendered harness family (the manifest `type:`) rides the
+	# status and metadata files so the heal scope can list its templates.
+	_need_jq()
+	sb = _sandbox()
+	try:
+		base_status = {"status": "fail", "raw_status": "harness_error"}
+
+		def merged(owner: str, manifest: str | None) -> tuple[dict, dict]:
+			Path(sb.env["STATUS_FILE"]).write_text(json.dumps(base_status), encoding="utf-8")
+			Path(sb.env["METADATA_FILE"]).write_text(json.dumps(base_status), encoding="utf-8")
+			ai_dir = sb.consumer / ".ai"
+			if manifest is None:
+				shutil.rmtree(ai_dir, ignore_errors=True)
+			else:
+				ai_dir.mkdir(exist_ok=True)
+				(ai_dir / "validate.yml").write_text(manifest, encoding="utf-8")
+			sb.run(f"VALIDATION_OWNER_OWNER={owner} VALIDATION_OWNER_REASON=diagnosis_harness VALIDATION_OWNER_STAGE=diagnose VALIDATION_OWNER_FP={FP_A} VALIDATION_OWNER_REPORT=true\nvalidation_owner_merge_fields\n")
+			return (json.loads(Path(sb.env["STATUS_FILE"]).read_text(encoding="utf-8")),
+				json.loads(Path(sb.env["METADATA_FILE"]).read_text(encoding="utf-8")))
+
+		status, meta = merged("harness", "version: 1\ntype: node-hardhat-solidity  # family\n")
+		assert status["harness_family"] == "node-hardhat-solidity" and meta["harness_family"] == "node-hardhat-solidity"
+		status, meta = merged("mixed", "type: \"python-mongo-flask\"\n")
+		assert status["harness_family"] == "python-mongo-flask" and meta["harness_family"] == "python-mongo-flask"
+		for manifest in ("type: unknown-family\n", "type: ../../scripts\n", "type: _shared\n", "version: 1\n", None):
+			status, meta = merged("harness", manifest)
+			assert status["harness_family"] == "" and meta["harness_family"] == "", manifest
+		status, meta = merged("project", "type: node-runtime\n")
+		assert status["harness_family"] == "" and meta["harness_family"] == ""
+		# A symlinked manifest is never read.
+		target = sb.root / "elsewhere.yml"
+		target.write_text("type: node-runtime\n", encoding="utf-8")
+		shutil.rmtree(sb.consumer / ".ai", ignore_errors=True)
+		(sb.consumer / ".ai").mkdir()
+		os.symlink(target, sb.consumer / ".ai" / "validate.yml")
+		Path(sb.env["STATUS_FILE"]).write_text(json.dumps(base_status), encoding="utf-8")
+		sb.run(f"VALIDATION_OWNER_OWNER=harness VALIDATION_OWNER_FP={FP_A}\nvalidation_owner_merge_fields\n")
+		assert json.loads(Path(sb.env["STATUS_FILE"]).read_text(encoding="utf-8"))["harness_family"] == ""
+	finally:
+		sb.cleanup()
+
+
+def test_harness_family_list_matches_the_template_renderer_registry() -> None:
+	import importlib.util
+
+	spec = importlib.util.spec_from_file_location("render_validation_templates_owner", REPO_ROOT / "scripts" / "render_validation_templates.py")
+	assert spec and spec.loader
+	module = importlib.util.module_from_spec(spec)
+	# Dataclasses look their module up in sys.modules while the module loads.
+	import sys
+
+	sys.modules[spec.name] = module
+	try:
+		spec.loader.exec_module(module)
+	finally:
+		sys.modules.pop(spec.name, None)
+	match = re.search(r'^VALIDATION_OWNER_HARNESS_FAMILIES="([^"]*)"$', _block(), re.MULTILINE)
+	assert match, "VALIDATION_OWNER_HARNESS_FAMILIES not found in the owner routing block"
+	assert set(match.group(1).split()) == set(module.FAMILY_REGISTRY)
+
+
 def test_non_tracking_run_is_never_reported_or_read() -> None:
 	sb = _sandbox()
 	try:
