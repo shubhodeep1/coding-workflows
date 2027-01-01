@@ -1383,8 +1383,16 @@ jobs:
             fi
           fi
 
+      # Bounded cleanup (issue #12835): this step was cut off by the 5-minute
+      # job limit in runs 52943048895 and 53109454886. A rate-limit wait
+      # longer than 30 s gives up (curl_gh_api exit 75), the Telegram deletes
+      # share one 90 s budget across the PR and every linked issue, and the
+      # step has its own 3-minute limit. Cleanup is cosmetic, so it never
+      # fails the status sync.
       - name: Cleanup tracked Telegram messages
         if: always() && github.event.pull_request.merged == true
+        continue-on-error: true
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -1393,6 +1401,8 @@ jobs:
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "30"
+          TG_CLEANUP_BUDGET_SECS: "90"
         run: |
           set -euo pipefail
           if [ -z "${TG_BOT_SECRET:-}" ] || [ -z "${TG_ADMIN_CHAT_ID:-}" ]; then

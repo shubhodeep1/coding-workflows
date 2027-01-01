@@ -1185,3 +1185,20 @@ def test_check_triage_completion_contract() -> None:
 	# "not a target merge" skip.
 	assert update_step.index('target_merge_reason="managed_no_child_metadata"') < update_step.index('target_merge_reason="check_triage_pr_branch"')
 	assert update_step.index('target_merge_reason="check_triage_pr_branch"') < update_step.index("(not a target merge;")
+
+
+def test_tg_cleanup_step_is_bounded() -> None:
+	"""Issue #12835: the Telegram cleanup step can never fail the status sync."""
+	import yaml  # local: only this test needs PyYAML
+
+	workflow = yaml.safe_load(_workflow_text())
+	job = workflow["jobs"]["sync-issue-status"]
+	steps = [step for step in job["steps"] if step.get("name") == "Cleanup tracked Telegram messages"]
+	assert len(steps) == 1
+	step = steps[0]
+	assert step.get("continue-on-error") is True
+	assert step.get("timeout-minutes") == 3
+	env = step.get("env") or {}
+	assert env.get("GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS") == "30"
+	assert env.get("TG_CLEANUP_BUDGET_SECS") == "90"
+	assert int(job["timeout-minutes"]) > int(step["timeout-minutes"])
