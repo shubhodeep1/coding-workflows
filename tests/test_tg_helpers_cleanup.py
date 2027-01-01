@@ -101,7 +101,7 @@ if "api.telegram.org" in url:
 		sys.exit(28)
 	if mode == "slow":
 		import time
-		time.sleep(3)
+		time.sleep(5)
 		respond(200, '{"ok":true,"result":true}')
 	if mode == "ok":
 		respond(200, '{"ok":true,"result":true}')
@@ -472,11 +472,12 @@ def _budget_lines(result: subprocess.CompletedProcess) -> list[str]:
 
 
 def test_budget_stops_cleanup_and_keeps_remaining_comments(tmp_path: Path) -> None:
-	# The slow delete (3 s) outlasts the 2 s budget; whole-second clocks make a
-	# 1 s budget racy, so the margin keeps the first delete inside the budget.
+	# The slow delete (5 s) outlasts the 4 s budget. The deadline is
+	# floor(start) + 4 and is set before the identity read and the snapshot,
+	# so at least 3 s remain for that setup before the first delete.
 	pages = {1: [_comment(1, "<!-- tg_cleanup:21,22 -->"), _comment(2, "<!-- tg_cleanup:23 -->")]}
 	result, calls = _run(tmp_path, "tg_cleanup_msgs 42", pages, tg_modes={"21": "slow"},
-		TG_CLEANUP_BUDGET_SECS="2")
+		TG_CLEANUP_BUDGET_SECS="4")
 	assert _tg_ids(calls) == ["21"]
 	assert _deleted(calls) == []
 	assert _budget_lines(result) == ["::warning::TG_CLEANUP outcome=budget_exhausted issue=42 left=2"]
@@ -493,7 +494,7 @@ def test_budget_zero_deletes_nothing(tmp_path: Path) -> None:
 def test_budget_is_shared_across_calls(tmp_path: Path) -> None:
 	pages = {1: [_comment(1, "<!-- tg_cleanup:21,22 -->")]}
 	result, calls = _run(tmp_path, "tg_cleanup_msgs 42; tg_cleanup_msgs 43", pages, tg_modes={"21": "slow"},
-		TG_CLEANUP_BUDGET_SECS="2")
+		TG_CLEANUP_BUDGET_SECS="4")
 	first_tg = next(i for i, c in enumerate(calls) if c.startswith("TG "))
 	assert all(not c.startswith("GET ") for c in calls[first_tg:])
 	assert _tg_ids(calls) == ["21"]

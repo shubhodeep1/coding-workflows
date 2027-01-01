@@ -218,6 +218,7 @@ def _curl_env(tmp_path: Path, reset_in: int, **extra: str) -> dict[str, str]:
 	return env
 
 
+CURL_LAST_ATTEMPT_PREFIX = "::warning::curl_gh_api: still rate limited after "
 CURL_BODY = 'curl_gh_api -s "https://api.github.com/repos/o/r/issues/1/comments"; echo "rc=$?"'
 
 
@@ -236,12 +237,25 @@ def test_curl_gh_api_gives_up_when_reset_is_beyond_limit(tmp_path: Path) -> None
 def test_curl_gh_api_waits_when_reset_is_within_limit(tmp_path: Path) -> None:
 	env = _curl_env(tmp_path, 10, GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="30", GH_RETRY_MAX_ATTEMPTS="2")
 	res = _run(tmp_path, env, CURL_BODY)
-	# The last attempt, still rate limited, keeps exit 1.
-	assert "rc=1" in res.stdout, res.stdout + res.stderr
+	# With a limit set, the last attempt still rate limited gives up with 75
+	# (gh_retry parity, #12200) instead of the hard-failure exit 1.
+	assert "rc=75" in res.stdout, res.stdout + res.stderr
 	sleeps = [int(s) for s in _lines(tmp_path, "sleeps")]
 	assert len(sleeps) == 1 and 1 <= sleeps[0] <= 30, sleeps
 	assert len(_lines(tmp_path, "curl_calls")) == 2
 	assert _give_up_lines(res) == []
+	last = [line for line in res.stderr.splitlines() if line.startswith(CURL_LAST_ATTEMPT_PREFIX)]
+	assert len(last) == 1 and "GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=30s" in last[0], res.stderr
+	assert "failed after" not in res.stderr
+
+
+def test_curl_gh_api_single_attempt_rate_limited_gives_up(tmp_path: Path) -> None:
+	env = _curl_env(tmp_path, 1200, GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="30", GH_RETRY_MAX_ATTEMPTS="1")
+	res = _run(tmp_path, env, CURL_BODY)
+	assert "rc=75" in res.stdout, res.stdout + res.stderr
+	assert _lines(tmp_path, "sleeps") == []
+	assert len(_lines(tmp_path, "curl_calls")) == 1
+	assert "failed after" not in res.stderr
 
 
 @pytest.mark.parametrize("value", [None, "", "abc"])

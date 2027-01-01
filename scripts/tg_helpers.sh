@@ -1039,8 +1039,8 @@ tg_cleanup_phase_msgs()
 # (as the breaker does) and one line is printed to stderr:
 #   ::warning::TG_CLEANUP outcome=budget_exhausted issue=<n> left=<n|unknown>
 # left=unknown means the deadline had already passed when the call
-# started, so no GitHub reads were made. Unset, empty or non-numeric
-# means no limit (the old behaviour). A long-running caller that sets the
+# started, so no GitHub reads were made. Unset, empty, non-numeric or
+# longer than 6 digits means no limit (the old behaviour). A long-running caller that sets the
 # variable must `unset _TG_CLEANUP_BUDGET_DEADLINE` between cycles.
 # Usage: tg_cleanup_msgs 42
 # ---------------------------------------------------------------
@@ -1055,7 +1055,8 @@ tg_cleanup_msgs()
 	fi
 
 	# Shared time budget (#12835); see the header comment.
-	if [[ "${TG_CLEANUP_BUDGET_SECS:-}" =~ ^[0-9]+$ ]] && [ -z "${_TG_CLEANUP_BUDGET_DEADLINE:-}" ]; then
+	# At most 6 digits, so the addition cannot overflow; longer means no limit.
+	if [[ "${TG_CLEANUP_BUDGET_SECS:-}" =~ ^[0-9]{1,6}$ ]] && [ -z "${_TG_CLEANUP_BUDGET_DEADLINE:-}" ]; then
 		_TG_CLEANUP_BUDGET_DEADLINE=$(( $(date +%s) + 10#${TG_CLEANUP_BUDGET_SECS} ))
 	fi
 	local budget_deadline="${_TG_CLEANUP_BUDGET_DEADLINE:-}"
