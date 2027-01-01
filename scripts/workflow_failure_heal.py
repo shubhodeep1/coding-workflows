@@ -4701,6 +4701,36 @@ def cause_key(workflow: str, failing_step: str, shape: str) -> str:
 	return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+def _red_main_run_eligibility(
+	branch: str,
+	*,
+	default_branch: str,
+	event: str,
+	workflow_path: str,
+	allow_scheduled_check: bool,
+) -> str:
+	"""Whether a run is a default-branch run red-main grouping covers (#12803).
+
+	Returns ``ok``, ``not_default_branch_push`` (wrong event or branch; the
+	token predates #12803 and is kept, §10) or ``not_ci_workflow``. A
+	default-branch ``push`` or ``schedule`` run (CI_DEFAULT_BRANCH_RUN_EVENTS)
+	of a CI workflow (CI_WORKFLOW_FILES) is ``ok``. With
+	``allow_scheduled_check`` a ``schedule`` run of a scheduled self-check
+	workflow (SCHEDULED_CHECK_WORKFLOW_FILES) is ``ok`` too; only the test key
+	uses that, so nightly heals never get the job-level header (which also
+	exempts a heal from the budget and the stale-target retire scan). Pure.
+	"""
+	event_name = str(event or "")
+	if event_name not in CI_DEFAULT_BRANCH_RUN_EVENTS or not is_valid_branch(default_branch) or str(branch or "") != default_branch:
+		return "not_default_branch_push"
+	workflow_file = _run_workflow_file({"path": workflow_path})
+	if workflow_file in CI_WORKFLOW_FILES:
+		return "ok"
+	if allow_scheduled_check is True and event_name == "schedule" and workflow_file in SCHEDULED_CHECK_WORKFLOW_FILES:
+		return "ok"
+	return "not_ci_workflow"
+
+
 def red_main_group_reason(
 	workflow_name: str,
 	failing_job: str,
@@ -4710,12 +4740,44 @@ def red_main_group_reason(
 	event: str,
 	workflow_path: str,
 ) -> str:
-	"""Why red_main_group_key() does or does not return a key (log token)."""
-	if str(event or "") != "push" or not is_valid_branch(default_branch) or str(branch or "") != default_branch:
-		return "not_default_branch_push"
-	if _run_workflow_file({"path": workflow_path}) not in CI_WORKFLOW_FILES:
-		return "not_ci_workflow"
+	"""Why red_main_group_key() does or does not return a key (log token).
+
+	Eligible: a ``push`` or ``schedule`` run of a CI workflow on the default
+	branch (#12803 added scheduled CI runs). The scheduled nightly self-test
+	is not eligible for the job key; see red_main_test_group_reason().
+	"""
+	eligibility = _red_main_run_eligibility(
+		branch, default_branch=default_branch, event=event, workflow_path=workflow_path, allow_scheduled_check=False
+	)
+	if eligibility != "ok":
+		return eligibility
 	if not single_line(workflow_name, 200) or not single_line(failing_job, 200):
+		return "no_job"
+	return "ok"
+
+
+def red_main_test_group_reason(
+	workflow_name: str,
+	node_id: str,
+	branch: str,
+	*,
+	default_branch: str,
+	event: str,
+	workflow_path: str,
+) -> str:
+	"""Why red_main_test_group_key() does or does not return a key (log token).
+
+	Like red_main_group_reason(), with the node id standing in for the failing
+	job, but a ``schedule`` run of a scheduled self-check workflow
+	(SCHEDULED_CHECK_WORKFLOW_FILES) on the default branch is eligible too
+	(#12803), so a nightly failure of a test matches the CI heal for it.
+	"""
+	eligibility = _red_main_run_eligibility(
+		branch, default_branch=default_branch, event=event, workflow_path=workflow_path, allow_scheduled_check=True
+	)
+	if eligibility != "ok":
+		return eligibility
+	if not single_line(workflow_name, 200) or not single_line(node_id, 200):
 		return "no_job"
 	return "ok"
 
@@ -4746,8 +4808,8 @@ def red_main_group_key(
 	object: the repository's default branch, the run's ``event`` and its
 	workflow ``path`` (``.github/workflows/<file>``).
 
-	Output: 64 lowercase hex for a ``push`` run of a CI workflow
-	(CI_WORKFLOW_FILES) on the default branch, otherwise ``""``. The
+	Output: 64 lowercase hex for a ``push`` or ``schedule`` run (#12803) of
+	a CI workflow (CI_WORKFLOW_FILES) on the default branch, otherwise ``""``. The
 	``[cycle:<id>]`` run-name suffix is stripped as in fingerprint(), so every
 	red-main run failing in the same job shares one key whatever its error.
 
@@ -4813,21 +4875,22 @@ def red_main_test_group_key(
 	Input: the failing run's workflow name, the pytest node id from
 	:func:`red_main_test_node_id` and the head branch, plus the run facts of
 	:func:`red_main_group_key`. Output: 64 lowercase hex when the run is
-	eligible for red-main grouping (:func:`red_main_group_reason` with the node
-	id standing in for the failing job) and the node id is valid, otherwise
-	``""``. The material is ``red-main-test|<workflow>|<node id>|<branch>``,
-	so the same failing test keeps one key whichever CI job ran it.
+	eligible for red-main test grouping (:func:`red_main_test_group_reason`)
+	and the node id is valid, otherwise ``""``. The material is
+	``red-main-test|<node id>|<branch>`` (#12803 dropped the workflow name),
+	so the same failing test on the default branch keeps one key whichever
+	eligible run found it: a CI job on push or schedule, or the scheduled
+	nightly self-test. ``workflow_name`` is still required (``no_job``).
 
 	Pure: no API call, no I/O.
 	"""
 	if not isinstance(node_id, str) or not _RED_MAIN_TEST_NODE_ID_RE.fullmatch(node_id) or ".." in node_id:
 		return ""
-	if red_main_group_reason(
+	if red_main_test_group_reason(
 		workflow_name, node_id, branch, default_branch=default_branch, event=event, workflow_path=workflow_path
 	) != "ok":
 		return ""
-	stable_workflow_name = _CYCLE_RUN_NAME_SUFFIX_RE.sub("", single_line(workflow_name, 200))
-	material = "red-main-test|" + stable_workflow_name.lower() + "|" + node_id + "|" + branch
+	material = "red-main-test|" + node_id + "|" + branch
 	return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -16017,8 +16080,11 @@ def _cmd_red_main_group_key(args: argparse.Namespace) -> int:
 	if test_grouping:
 		failing_tests: Any = None
 		failing_tests_path = getattr(args, "failing_tests_json", "") or ""
-		# An ineligible run reports its group reason, as the job key does.
-		test_reason = reason if reason in ("not_default_branch_push", "not_ci_workflow") else ""
+		# An ineligible run reports its eligibility reason, as the job key
+		# does; the test key also covers the scheduled nightly self-test
+		# (#12803), so it checks eligibility on its own.
+		test_eligibility = _red_main_run_eligibility(args.branch, allow_scheduled_check=True, **run_facts)
+		test_reason = test_eligibility if test_eligibility != "ok" else ""
 		if not test_reason and failing_tests_path:
 			try:
 				failing_tests = _load_json_file(failing_tests_path)
@@ -16029,7 +16095,7 @@ def _cmd_red_main_group_key(args: argparse.Namespace) -> int:
 			if not node_id:
 				test_reason = "no_test"
 			else:
-				test_reason = red_main_group_reason(args.workflow_name, node_id, args.branch, **run_facts)
+				test_reason = red_main_test_group_reason(args.workflow_name, node_id, args.branch, **run_facts)
 				if test_reason == "ok":
 					test_key = red_main_test_group_key(args.workflow_name, node_id, args.branch, **run_facts)
 					if not test_key:
@@ -17470,7 +17536,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--intake-run-url", default="")
 	p.set_defaults(func=_cmd_compose_dropped_report)
 
-	p = sub.add_parser("red-main-group-key", help="Red-main grouping key for a default-branch push CI run as JSON; pure, no API call")
+	p = sub.add_parser("red-main-group-key", help="Red-main grouping key for a default-branch CI run (push or scheduled) as JSON; pure, no API call")
 	p.add_argument("--workflow-name", default="")
 	p.add_argument("--failing-job", default="")
 	p.add_argument("--branch", default="")
