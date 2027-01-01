@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/memory_maintenance_extract_learnings.py:507-509 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new `repo_root_invalid` path reuses `DISCOVERY_FAILURE_EXIT` (10), so the workflow's case statement reports an invalid `--repo-root` as \"source discovery failed\", conflating two distinct failure reasons in the run log with no distinguishing token.\n  WHY: This only happens when a caller passes a bad `--repo-root`, not on the wired path, which always passes the validated `${GITHUB_WORKSPACE}`. Log triage would still name the wrong stage. The reviewer rated it NIT, and the ledger records that as low.\n- .github/workflows/memory_maintenance.yml:244-260 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The env block of \"Extract repository learnings (fail-open)\" does not set SUPPORT_AI_MEMORY_DIR, so a consumer checkout with no ai-memory/ tree cannot have missing schemas or retrieval_profiles.v1.json filled in from the trusted checkout. The finding is a hardening suggestion, and the reviewer gave no severity or confidence. The ledger's low and 3 are defaults, not reviewer values.\n  WHY: If a needed schema is missing on the consumer's memory branch, the candidate write fails, and the step continues with \"candidate write produced no record id\" and loses the learning without any error. The suggested fix is to add `SUPPORT_AI_MEMORY_DIR: ${{ github.workspace }}/.codex-workflow-src/ai-memory`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/memory_maintenance.yml:244-260 | severity=low | confidence=3\n  PROBLEM: The env block of \"Extract repository learnings (fail-open)\" does not set SUPPORT_AI_MEMORY_DIR, so `_sync_memory_reference_files` (scripts/ai_memory_lib.py lines 244-313) cannot fill in missing schemas or retrieval_profiles.v1.json from the trusted checkout. The reviewer gave this as a hardening suggestion with no severity or confidence. The low and 3 here are defaults, not reviewer values.\n  WHY: If a needed schema is missing on the consumer's memory branch, the candidate write fails and the learning is lost without any error. The suggested fix is a 1-2 line env addition.\n- All other lenses (security, correctness, concurrency, error paths, performance, index/DB, naming, trust boundary, task completeness): NONE. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/memory_maintenance_extract_learnings.py:507-509 | severity=NIT | confidence=3\n  PROBLEM: The new `repo_root_invalid` path reuses `DISCOVERY_FAILURE_EXIT` (10). The workflow at .github/workflows/memory_maintenance.yml lines 341-343 then prints \"Repository learnings source discovery failed; continuing without extraction\". The log conflates two distinct failure reasons.\n  WHY: This only happens when a caller passes a bad `--repo-root`, not on the wired path. Log triage would name the wrong stage.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1181babf5f3d8b2a7ada55f193fbabfd3adfe1f9333769343be7d39d42072983",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12830,
+    "run_id": "53124208258",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53124208258",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101103324_b6b78f52dd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12830,
+    "run_id": "53124208258"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T10:33:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
