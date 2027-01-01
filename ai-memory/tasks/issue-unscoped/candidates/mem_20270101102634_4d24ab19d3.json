@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:3939 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The README row for `HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED` says \"a path the cap drops is counted in `heal_scope_truncated`\", but when the cap drops a harness template, the renderer counts it only in `templates_skipped` and reports it only through `WORKFLOW_HEAL warn heal_scope_harness_templates_truncated` (scripts/workflow_failure_heal.py:5752-5757, 5772-5773); the template is never added to `dropped`/`heal_scope_truncated`.\n  WHY: An operator who checks `heal_scope_truncated` for dropped templates, as the README says to, will not find them there, and the code comment at lines 5697-5701 and agents.d/12802-heal-scope-harness-templates.md both say \"a skipped one is not counted as dropped\"; this is a documentation mismatch only, and runtime behavior is as intended. All three reviewers rated it NIT, mapped here to low. Their confidence was 3, 5 and 5. anthropic_claude-opus-5_5 examined the same clause and judged it not a real problem. Its reasoning: non-template paths that templates push past the cap do go through `dropped += 1` (lines 5763-5765, reported at 5771), so the sentence is at most slightly ambiguous.\n- scripts/workflow_failure_heal_intake.sh:(no line given; new comment \"behind the subject reserve\") | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The new comment says templates sit \"behind the subject reserve\", which is loose wording: the code orders templates before the subject reserve and limits them so the reserve keeps its room.\n  WHY: This is documentation wording only, with no runtime effect; \"Yield to the subject reserve\" would be more accurate. It was reported as part of the README NIT finding (severity NIT, mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:row for `HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED`, the clause \"a path the cap drops is counted in `heal_scope_truncated`, and a skipped template logs `WORKFLOW_HEAL warn heal_scope_harness_templates_truncated`\" | severity=NIT | confidence=3\n  PROBLEM: If the clause is read as being about templates, it is wrong: in `render_heal_scope_marker` (scripts/workflow_failure_heal.py), `if is_template:` adds to `templates_skipped`, not `dropped`, so a skipped template never reaches `heal_scope_truncated`. The wording is ambiguous, and the last autofix run introduced it. A second, related point: the new scripts/workflow_failure_heal_intake.sh comment \"behind the subject reserve\" is loose and should say \"yield to the subject reserve\".\n  WHY: Nothing breaks at runtime, but an operator who checks `heal_scope_truncated` for skipped templates will not find them there. Suggested fix: reword the clause to say that `heal_scope_truncated` counts only other paths.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:3939; `scripts/workflow_failure_heal.py` lines 5752-5757 and 5770-5773 | severity=NIT | confidence=5\n  PROBLEM: The README says that templates the path cap leaves out are counted in `heal_scope_truncated`, but the renderer counts them in `templates_skipped` and reports them only with `heal_scope_harness_templates_truncated`.\n  WHY: Operators who follow the README will look for the count of omitted templates under `heal_scope_truncated`, where the renderer does not report it.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:line 3939 (row `HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED`), clause \"a path the cap drops is counted in `heal_scope_truncated`\" | severity=NIT | confidence=5\n  PROBLEM: The documentation says a harness template the path cap drops is counted in `heal_scope_truncated`, but the renderer records it only in `templates_skipped` and reports it only through `WORKFLOW_HEAL warn heal_scope_harness_templates_truncated` (scripts/workflow_failure_heal.py:5752-5757, 5772-5773). The template branch `continue`s at line 5758, before the drop counter at line 5765, and the comment at lines 5697-5701 says \"a skipped one is not counted as dropped\". The two clauses of the README sentence contradict each other.\n  WHY: An operator who checks `heal_scope_truncated` will see no record of dropped templates. This is a documentation-only mismatch. HARDENING_SUGGESTION: reword the clause to point to the harness-templates warning instead (a 1-line edit); HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "228b707841781bcee27d7a6e1f43deb788efc4fc9b90fd9dfe4572ba737967c4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12822,
+    "run_id": "53121344003",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53121344003",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101102634_4d24ab19d3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12822,
+    "run_id": "53121344003"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T10:26:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
