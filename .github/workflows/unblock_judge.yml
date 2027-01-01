@@ -76,8 +76,29 @@ jobs:
             exit 1
           fi
           if [ "${CALLER_REPOSITORY}" = "shubhodeep1/coding-workflows" ]; then
-            if ! support_main_json="$(gh api repos/shubhodeep1/coding-workflows/branches/main)" ||
-               ! jq -e '.protected == true' <<< "${support_main_json}" >/dev/null; then
+            support_main_rc=0
+            support_main_json="$(gh api repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+            # Issue #12836 (same as #12271 in issue_pr_status.yml): when the
+            # GH_PAT read fails, read main once more with the job token, which
+            # has its own allowance. This step has no retry helper and cannot
+            # tell a rate limit (rc 75) from other failures, so any failed read
+            # gets the one job-token read. Only in this repository: the
+            # dispatch wrapper grants `contents: read`, and a consumer's job
+            # token cannot read coding-workflows. Skipped when GH_TOKEN already
+            # is the job token. The protection and commit checks below apply
+            # unchanged to whichever read answered.
+            if [ "${support_main_rc}" -ne 0 ] && [ -n "${AI_COMMENT_JOB_TOKEN:-}" ] &&
+               [ "${AI_COMMENT_JOB_TOKEN}" != "${GH_TOKEN:-}" ]; then
+              support_main_rc=0
+              support_main_json="$(GH_TOKEN="${AI_COMMENT_JOB_TOKEN}" gh api repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+              [ "${support_main_rc}" -ne 0 ] || echo "SUPPORT_REF source=main_job_token"
+            fi
+            if [ "${support_main_rc}" -ne 0 ]; then
+              echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=main_read_failed"
+              echo "::error::Unblock support main branch could not be read."
+              exit 1
+            fi
+            if ! jq -e '.protected == true' <<< "${support_main_json}" >/dev/null; then
               echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=main_unprotected"
               echo "::error::Unblock support main branch is not confirmed protected."
               exit 1

@@ -40,11 +40,17 @@ PREPARE_IF = (
 	"(github.event_name == 'pull_request' && github.base_ref != 'stable')"
 	" || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-'))"
 	" || (github.event_name == 'workflow_dispatch' && env.CI_FINAL_PR_BASE_REF != 'stable')"
+	# Issue #12798: push CI on main prepares the follow class only.
+	" || (github.event_name == 'push' && github.ref == 'refs/heads/main')"
 )
 PREPARE_ENV = {
 	"PR_BASE_SHA": "${{ github.event.pull_request.base.sha || env.CI_FINAL_PR_BASE_SHA }}",
 	"PUSH_BEFORE_SHA": "${{ github.event.before }}",
 	"PYTHONDONTWRITEBYTECODE": "1",
+	"CLAUDE_LIVE_PREPARE_SCOPE": "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'follow' || 'all' }}",
+	# Issue #12798: the follow rule is active only where the hold switch is on.
+	"CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED": "${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}",
+	"CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED": "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}",
 }
 
 # (job id, step name, script, expected if, expected env, fragments the script keeps)
@@ -421,3 +427,26 @@ def test_expand_ci_step_scripts_reindents_and_rejects_unmarked_scripts() -> None
 	assert expand_ci_step_scripts(other) == other
 	with pytest.raises(AssertionError):
 		expand_ci_step_scripts("      source scripts/ci_poll_shard_judge.sh")
+
+
+def test_prepare_steps_also_run_on_push_to_main_with_the_follow_scope() -> None:
+	"""Issue #12798: push CI on main prepares only the follow class while a live-copy sync PR is pending."""
+	for job, name in (
+		("tests-hooks-and-orchestrator", "Prepare template-only PR live copies for parity tests"),
+		("tests-system-python", "Prepare template-only PR live copies for system-Python tests"),
+	):
+		step = _step(job, name)
+		condition = " ".join(step["if"].split())
+		assert "(github.event_name == 'push' && github.ref == 'refs/heads/main')" in condition, name
+		assert step["env"]["CLAUDE_LIVE_PREPARE_SCOPE"] == "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'follow' || 'all' }}"
+		assert step["env"]["CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED"] == "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}"
+
+
+def test_prepare_script_follow_scope_runs_first_without_history() -> None:
+	text = (ROOT / "scripts" / "ci_prepare_template_live_copies.sh").read_text(encoding="utf-8")
+	follow = text.index('if [ "${CLAUDE_LIVE_PREPARE_SCOPE:-all}" = "follow" ]; then')
+	branch = text[follow:text.index("\nfi\n", follow)]
+	assert follow < text.index('before="${PR_BASE_SHA:-${PUSH_BEFORE_SHA}}"')
+	assert "sync --dry-run --follow-class-only --before HEAD --after HEAD" in branch
+	assert "exit 0" in branch
+	assert "fetch" not in branch and "merge-base" not in branch

@@ -1669,6 +1669,10 @@ def test_shard_job_wiring() -> None:
 		"CI_MAIN_DELTA_SHARD_INDEX": "${{ matrix.main-delta-shard }}",
 		"CI_MAIN_DELTA_SHARD_COUNT": "${{ needs.tests-main-delta.outputs.shard_count }}",
 		"CI_MAIN_DELTA_SHARD_TESTS_JSON": "${{ needs.tests-main-delta.outputs.shard_tests }}",
+		# Issue #12798: the follow-class live-copy preparation reads the switch.
+		# Issue #12798: the follow rule is active only where the hold switch is on.
+		"CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED": "${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}",
+		"CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED": "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}",
 	}
 	# No token or secret reaches the legs, and nothing is expanded into `run:`.
 	assert "secrets." not in json.dumps(job) and "github.token" not in json.dumps(job)

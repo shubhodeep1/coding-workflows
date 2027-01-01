@@ -504,6 +504,20 @@ if [ "${sandbox_excluded_mirrored_count}" -gt 0 ] && [ -n "${RUNTIME_DIR:-}" ] \
   && [ -r "${RUNTIME_DIR}/review_claude_twin_mirrored.txt" ]; then
   sandbox_excluded_mirrored_list="${RUNTIME_DIR}/review_claude_twin_mirrored.txt"
 fi
+# Issue #12798: follow-class `.claude/` live copies (commands/ and docs/ `.md`
+# files not in claude_template_divergence.json) that lag their template in this
+# PR (${RUNTIME_DIR}/review_claude_follow_paths.txt, exported by the commit step
+# as REVIEW_CLAUDE_FOLLOW_PATHS_FILE) follow after the merge, so a declined
+# "sandbox-excluded path" bullet naming only mirrored or follow paths is
+# covered too (outcome=suppressed_follow, follow_covered=<n>). Same checks as
+# the mirrored list: a regular, readable file under RUNTIME_DIR, not a symlink;
+# anything else covers nothing (today's behaviour).
+sandbox_excluded_follow_list=""
+if [ -n "${REVIEW_CLAUDE_FOLLOW_PATHS_FILE:-}" ] && [ -n "${RUNTIME_DIR:-}" ] \
+  && [[ "${REVIEW_CLAUDE_FOLLOW_PATHS_FILE}" == "${RUNTIME_DIR}/"* ]] && [[ "${REVIEW_CLAUDE_FOLLOW_PATHS_FILE}" != *..* ]] \
+  && [ -f "${REVIEW_CLAUDE_FOLLOW_PATHS_FILE}" ] && [ ! -L "${REVIEW_CLAUDE_FOLLOW_PATHS_FILE}" ] && [ -r "${REVIEW_CLAUDE_FOLLOW_PATHS_FILE}" ]; then
+  sandbox_excluded_follow_list="${REVIEW_CLAUDE_FOLLOW_PATHS_FILE}"
+fi
 if [ -n "${COMMITTED_FILES_FILE:-}" ] && [ -f "${COMMITTED_FILES_FILE}" ] && [ -r "${COMMITTED_FILES_FILE}" ] \
   && ! grep -q -v -E '^[[:space:]]*$|^- none$|^- none \(edits withheld for safety: .*\)$|^- commit skipped \(.*\)$' "${COMMITTED_FILES_FILE}"; then
   sandbox_excluded_nothing_committed=1
@@ -553,7 +567,7 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
   fi
   # Paths go through the environment (awk -v would expand backslashes).
   # LC_ALL=C keeps substr() byte-based for the em dash check.
-  sandbox_excluded_counts="$(tr -d '\r' < "${EDITOR_SUMMARY_FILE}" | sandbox_excluded_issues_file="${sandbox_excluded_issues_file}" sandbox_excluded_ledger_file="${sandbox_excluded_ledger_file}" sandbox_excluded_mirrored_list="${sandbox_excluded_mirrored_list}" LC_ALL=C awk \
+  sandbox_excluded_counts="$(tr -d '\r' < "${EDITOR_SUMMARY_FILE}" | sandbox_excluded_issues_file="${sandbox_excluded_issues_file}" sandbox_excluded_ledger_file="${sandbox_excluded_ledger_file}" sandbox_excluded_mirrored_list="${sandbox_excluded_mirrored_list}" sandbox_excluded_follow_list="${sandbox_excluded_follow_list}" LC_ALL=C awk \
     -v issues_ok="${sandbox_excluded_issues_ok}" -v ledger_ok="${sandbox_excluded_ledger_ok}" '
     function trim_ws(v) {
       sub(/^[ \t]+/, "", v)
@@ -649,6 +663,14 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
         }
         close(mirrored)
       }
+      follow_covered = 0
+      followed = ENVIRON["sandbox_excluded_follow_list"]
+      if (followed != "") {
+        while ((getline line < followed) > 0) {
+          if (line ~ /^\.claude\/[A-Za-z0-9._\/-]+$/) fset[line] = 1
+        }
+        close(followed)
+      }
       open_blocks = 0
       hold_blocks = 0
       if (issues_ok == 1) {
@@ -720,25 +742,32 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
         rest = $0
         names = 0
         all = 1
+        via_follow = 0
         while (match(rest, /(workflow-templates\/)?\.claude\/[A-Za-z0-9._\/-]+/)) {
           p = substr(rest, RSTART, RLENGTH)
           rest = substr(rest, RSTART + RLENGTH)
           sub(/^workflow-templates\//, "", p)
           sub(/[.]+$/, "", p)
           names++
-          if (!(p in set)) all = 0
+          if (p in set) continue
+          if (p in fset) { via_follow = 1; continue }
+          all = 0
         }
-        if (names > 0 && all) covered++
+        if (names > 0 && all) { covered++; if (via_follow) follow_covered++ }
         else if (bullet_counts(value)) count++
         else stale++
       }
     }
-    END { print (status == "not-edited" ? count " " covered " " stale : "0 0 0") }
+    END { print (status == "not-edited" ? count " " covered " " stale " " follow_covered : "0 0 0 0") }
   ' 2>/dev/null || echo "0 0 0")"
   sandbox_excluded_findings=""
   sandbox_excluded_covered=""
   sandbox_excluded_stale=""
-  read -r sandbox_excluded_findings sandbox_excluded_covered sandbox_excluded_stale _ <<< "${sandbox_excluded_counts}" || true
+  sandbox_excluded_follow_covered=""
+  read -r sandbox_excluded_findings sandbox_excluded_covered sandbox_excluded_stale sandbox_excluded_follow_covered _ <<< "${sandbox_excluded_counts}" || true
+  case "${sandbox_excluded_follow_covered}" in
+    ''|*[!0-9]*) sandbox_excluded_follow_covered=0 ;;
+  esac
   case "${sandbox_excluded_findings}" in
     ''|*[!0-9]*) sandbox_excluded_findings=0 ;;
   esac
@@ -761,7 +790,9 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
   [[ "${sandbox_excluded_head}" =~ ^[0-9a-f]{40}$ ]] || sandbox_excluded_head="unknown"
   sandbox_excluded_pr="${PR_NUMBER:-}"
   [[ "${sandbox_excluded_pr}" =~ ^[0-9]+$ ]] || sandbox_excluded_pr="unknown"
-  if [ "${sandbox_excluded_findings}" -eq 0 ] && [ "${sandbox_excluded_covered}" -gt 0 ]; then
+  if [ "${sandbox_excluded_findings}" -eq 0 ] && [ "${sandbox_excluded_follow_covered}" -gt 0 ]; then
+    echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=0 mirrored_covered=$((sandbox_excluded_covered - sandbox_excluded_follow_covered)) follow_covered=${sandbox_excluded_follow_covered} outcome=suppressed_follow"
+  elif [ "${sandbox_excluded_findings}" -eq 0 ] && [ "${sandbox_excluded_covered}" -gt 0 ]; then
     echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=0 mirrored_covered=${sandbox_excluded_covered} outcome=suppressed_mirrored"
   elif [ "${sandbox_excluded_findings}" -eq 0 ] && [ "${sandbox_excluded_stale}" -gt 0 ]; then
     echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=0 outcome=no_open_finding stale=${sandbox_excluded_stale}"

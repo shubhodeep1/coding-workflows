@@ -196,8 +196,30 @@ jobs:
           if [ "${CALLER_REPOSITORY}" = "shubhodeep1/coding-workflows" ]; then
             # The event/workflow SHA can follow a dispatched source branch.
             # No earlier step has read the protected main branch in this job.
-            if ! support_main_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" ||
-               ! jq -e '.protected == true' <<< "${support_main_json}" >/dev/null; then
+            support_main_rc=0
+            support_main_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+            # Issue #12836 (same as #12271 in issue_pr_status.yml): when the
+            # GH_PAT read is still rate limited (75), read main once more with
+            # the job token, which has its own allowance. Only in this
+            # repository (the job has top-level `permissions: contents: read`);
+            # a consumer's job token cannot read coding-workflows. Skipped when
+            # GH_TOKEN already is the job token (no GH_PAT). The protection and
+            # commit checks below apply unchanged to whichever read answered.
+            # Without the retry helper (bootstrap unavailable) the plain
+            # `gh api` shim never returns 75, so any failed read gets the one
+            # job-token read there. The fallback read is capped at 2 attempts.
+            if { [ "${support_main_rc}" -eq 75 ] ||
+                 { [ -z "${GH_API_RETRY_HELPERS:-}" ] && [ "${support_main_rc}" -ne 0 ]; }; } &&
+               [ -n "${AI_COMMENT_JOB_TOKEN:-}" ] && [ "${AI_COMMENT_JOB_TOKEN}" != "${GH_TOKEN:-}" ]; then
+              support_main_rc=0
+              support_main_json="$(GH_TOKEN="${AI_COMMENT_JOB_TOKEN}" GH_RETRY_MAX_ATTEMPTS=2 gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+              [ "${support_main_rc}" -ne 0 ] || echo "SUPPORT_REF source=main_job_token"
+            fi
+            if [ "${support_main_rc}" -ne 0 ]; then
+              echo "::error::Security audit support main branch could not be read."
+              exit 1
+            fi
+            if ! jq -e '.protected == true' <<< "${support_main_json}" >/dev/null; then
               echo "::error::Security audit support main branch is not confirmed protected."
               exit 1
             fi

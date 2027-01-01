@@ -1,0 +1,301 @@
+<!-- issue-pr-audit: window_start=2026-12-31T06:31:56Z window_end=2027-01-01T06:19:44Z run=53097831482 repos=106 -->
+## Executive Summary
+- 42 flagged items and 3 new blocked items were reviewed across 106 audited repositories. Verdicts: 3 unnecessary, 4 incorrectly resolved (1 confirmed, 3 uncertain), 4 blocked (3 new, 1 known) and 35 false alarms.
+- **Stale audit fixes (AUD-001).** The audit-fix filer filed a fix plan from a report 13 days old. It had already been delivered by #11447, so the issue went through clarify and was closed as not planned (https://github.com/shubhodeep1/coding-workflows/issues/12677). The tier-1 rules also credit that issue to a person instead of the audit (AUD-002).
+- **Pre-push gate blames the change for flaky failures (AUD-003).** The gate reported test failures "caused by this change" on 5 coding-workflows merges whose check rollup was green. The same test files were blamed in unrelated PRs. This cost repair turns and drove most of this window's public `merged_acceptance_unmet` flags.
+- **Workflow-heal scope misses harness templates (AUD-004).** A heal for a consumer's validation-harness failure could not edit the harness template it needed (https://github.com/shubhodeep1/coding-workflows/issues/12754). The plan was held and re-filed for a person as #12769.
+- **Blocked.** https://github.com/shubhodeep1/coding-workflows/pull/12779 already has its `/release-claude-live` release; it was posted 7 minutes before the window closed. `private:97b772f2#6476` has been conflicting for 4 days and `private:64eb8aad#1009` is waiting for a plan decision.
+
+## Coverage
+- private:64eb8aad private pass: items=1 actions=1
+- private:97b772f2 private pass: items=1 actions=1
+- shubhodeep1/coding-workflows: items 139, flagged 12, deep-reviewed 12, blocked 1, read failures 0 (autopilot ok)
+- private:64eb8aad: items 26, flagged 5, deep-reviewed 5, blocked 1, read failures 0 (autopilot ok)
+- private:1e3b8be2: items 6, flagged 1, deep-reviewed 1, blocked 0, read failures 0 (autopilot ok)
+- private:aa1bda27: items 1, flagged 0, deep-reviewed 0, blocked 0, read failures 0 (autopilot no_status_issue)
+- private:f96a5f99: items 7, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ff011075: items 17, flagged 1, deep-reviewed 1, blocked 0, read failures 0 (autopilot ok)
+- private:56b362ee: items 2, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:fa127352: items 1, flagged 0, deep-reviewed 0, blocked 0, read failures 0 (autopilot no_status_issue)
+- private:57126e9c: items 36, flagged 8, deep-reviewed 8, blocked 0, read failures 0 (autopilot ok)
+- private:97b772f2: items 40, flagged 15, deep-reviewed 15, blocked 1, read failures 0 (autopilot ok)
+- private:d358a171: items 0, flagged 0, deep-reviewed 0, blocked 1, read failures 0
+- private:ededf892: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:93b4e916: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d3b0a60b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/axelar-configs: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f6d1069f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5668f5e5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:7f209803: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:65c42009: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/ccxt: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b55b4966: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:24ea2ca7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:3d02ce78: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f3124e14: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/freqtrade: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:78e941a7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6a6d1fa5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ab5e2d8f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1674e8f9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:bf594f45: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:62a8b826: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1a12ff5e: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6ce5e85a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0e317736: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f2f1edbb: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:29da452c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:2808a7f0: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:45ad16fa: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1f9ae246: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8c9a6b34: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1faefb40: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:78f38329: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:27fae29a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:47833e27: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c32401c9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:aee34434: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:3362a64b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b23baa89: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:97dbf470: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6fbdfab7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:725135b2: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b4bdd94d: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d50a6050: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a17ae4e2: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a8566cab: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0d70e9a9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:628047a6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5d57490c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0c7d4751: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:67503001: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:dbbb3b32: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:abaaa7dd: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:558c2d16: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:91fa4591: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:04117890: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:150f9389: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a64c9611: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0a47de6a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8fa0f406: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:18397c32: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8654e44a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:68c58cd6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0a9486bc: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ce2df271: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:90683527: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5219426b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:54b71b64: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:09c50986: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:e2a3f892: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6fcb8d06: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0ffdd245: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:73c1da30: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8283cd1e: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a0a74a70: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a7d344a1: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:817e133b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d111d998: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6dba2a5c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:787c63c6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c4450c33: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:83678c25: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:641fdf7f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d485ce79: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4149a181: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ce75fa04: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c1e3d9f5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:119e5578: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4acdd7c6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:49947757: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1dfdb202: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4978fd1c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:eebf006f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0219c49d: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- shubhodeep1/mailhub-site: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d2870d93: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f9436282: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- Gaps: every repository read with status ok, no cursor was clamped, no listing was truncated and no read failed. Two repositories have no autopilot status issue (`private:aa1bda27`, `private:fa127352`); that is a minor visibility gap only.
+- Discovery: 131 repositories discovered and 106 audited; 25 archived repositories skipped and 0 excluded. No repository was cut by the repository cap (`truncated_by_repo_cap=0`) and the repository listing did not fall back.
+- There are no open earlier audit report PRs, so this window re-reads no earlier window.
+
+## Unnecessary Items
+- https://github.com/shubhodeep1/coding-workflows/issues/12677 — creator shubhodeep1 via the issue/PR audit fix filer (`ai:audit-fix:v1` marker `report=2026-12-18 aud=AUD-002`, audit run 52912611050; tier-1 shows "none (person)") — filed to make `ai:priority` exempt from the WIP cap even when `PIPELINE_WIP_CAP_EXEMPT_LABELS` is set — #11447 had already delivered this (`PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS`, `scripts/plan_base_ci_gate.sh:519`, `:729-752`). The plan cited `:470-472`, which no longer matched the file. The issue ran clarify and an auto-answer, then was closed not planned 32 minutes later — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/12694 — creator shubhodeep1 via orchestrator (project #12690, SEC-001 batch B) — to add `persist-credentials: false` to GH_PAT support-source checkouts in 7 workflows — 16 minutes after it was created, planning reported "work is already on the planning ref; nothing to implement". The verify step did not confirm this (`baseline_timeout`). The unblock judge closed it as completed; #12741 later confirmed every GH_PAT checkout on the integration branch already sets the flag — observation
+- https://github.com/shubhodeep1/coding-workflows/issues/12741 — creator shubhodeep1 via orchestrator (judge-addition, cycle 4 of project #12690) — to restore `tests/test_workflow_checkout_credentials.py`, which the judge reported missing from `orchestrator/project-12690` — closed as completed 8 minutes after creation with no pull request (tier-1 `noop`, `fast_close`), which fits the file already existing where planning looked. The audit data has no close comment, so the judge's stale read is not confirmed — observation
+
+## Incorrectly Resolved Items
+- https://github.com/shubhodeep1/coding-workflows/issues/12754 — creator shubhodeep1 via workflow-heal:shubhodeep1 (source shubhodeep1/fun-token-multi-chain#1249) — a real harness defect: the Hardhat validation image is built on `node:20-bookworm`, but EDR needs Node 22 or later. The heal was expected to implement the one-line template fix — the plan changed only `workflow-templates/validation-harness/node-hardhat-solidity/Dockerfile.app.j2`. That file was not in the heal scope marker, so approval was withheld (`heal_scope_plan_out_of_scope`), the heal was closed not planned and the work was re-filed as #12769, where a maintainer must add `files_touched` and `/approved` — AUD-004
+- https://github.com/shubhodeep1/coding-workflows/pull/12708 — creator shubhodeep1 via ai-implement — a prompt change with a red-on-base done-check target in `tests/test_unblock_judge.py` — uncertain. It merged with the check rollup at FAILURE (read at audit time). The gate could not run its only direct test file (`tests/test_unblock_judge.py` timed out in the gate), and the red-on-base target stayed "not run". The audit data does not name the failing check and shows no follow-up fix — observation
+- private:64eb8aad#1121 — creator unknown (metadata only) — a merged pull request — uncertain. Tier-1 `follow_up_fix` means a later change fixed this one; no further detail is available for a private item — observation
+- private:1e3b8be2#652 — creator unknown (metadata only) — a merged pull request (22 files, 1 commit) — uncertain. It merged with the rollup at FAILURE (read at audit time); the failing check cannot be identified from metadata — observation
+
+## Blocked Items
+- private:64eb8aad#1009 — blocked since 2026-12-30T06:37:12Z — latch stalled_pipeline:ai:plan-decision — waiting on a human choice recorded through the plan-decision label; metadata only, no pipeline defect visible — observation
+  - Evidence: `stalled_pipeline:ai:plan-decision` latch for about 2 days. In this pipeline `ai:plan-decision` marks a plan-autopilot decision issue (`PLAN_DECISION_LABEL`, `scripts/issue_pr_audit.py:238`) that needs a maintainer to decide.
+- https://github.com/shubhodeep1/coding-workflows/pull/12779 — blocked since 2027-01-01T06:12:40Z — label ai:needs-human (`.claude` live-copy mirror hold on head 2df62815c609) — the intended safety hold after the review loop mirrored `.claude/commands/write-plan.md`; the owner posted `/release-claude-live 2df62815c609` at 06:12:40, 7 minutes before the window ended, so the poller had not yet cleared the label — observation
+  - Evidence: workflow-failure-heal comment (05:15:56) classified the escalation as `consumer-config` and cited the hold written by `_claude_live_copy_premerge_hold_apply_mirror` (`scripts/pr_checks_lib.sh:7311-7339`) and the merge-lease refusal (`:4111-4113`).
+  - Evidence: release comment `/release-claude-live 2df62815c609` at 2027-01-01T06:12:40Z, matching `MIRROR_RELEASE_COMMAND_RE` (`scripts/sync_claude_live_copies.py:1493`).
+  - Evidence: the implement pre-push gate reported 2 failures caused by the change (template/live parity, write-plan activation-gates section) and a `skip_added` on a pre-existing assertion in `tests/test_plan_commands_integration_branch_model.py`. The rollup is SUCCESS, but the added skip should be checked before release.
+- private:97b772f2#6476 — blocked since 2026-12-28T06:33:42Z — latch stalled_pr:conflict — a merge conflict that the conflict resolver has not cleared in 4 days (CONFLICTING, 8 commits, 8 reviews, rollup PENDING); cause not visible from metadata — observation
+  - Evidence: `stalled_pr:conflict` latch and mergeable=CONFLICTING. The previous audit's conflict-resolver plan (budget-only `unverified` pre-push result treated like an unknown one, so large selections never pass) may apply, but metadata cannot confirm it.
+- private:d358a171#18 — blocked since 2026-02-03T20:39:12Z — latch stalled_pr:conflict — known blocked item, about 332 days old (CONFLICTING, 15 commits, 0 reviews) — observation
+
+## Fix Plans
+### AUD-001: The audit-fix filer files plans from reports weeks old without checking them again
+- **Root cause:** `file_issues` (`scripts/issue_pr_audit_act.py:713-809`) walks every report not yet in `filed_reports`, newest first. A plan held back by `ISSUE_PR_AUDIT_ACT_MAX_ISSUES` or the open-backlog limit (`:753-756`) stays pending and is filed whenever there is room, however old its report is. The only staleness check is the delivered check (`:738-752`, #12595). It follows the timelines of the plan's evidence items to a merged PR, so it misses a fix that landed through a different issue that never linked those items: #11447 fixed the cause, but the plan's evidence was #11428, #11412 and #10541.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/issues/12677. Its marker says `report=2026-12-18`, but it was filed on 2026-12-31T06:46:54Z. It cited `scripts/plan_base_ci_gate.sh:470-472`, which had moved to `:729-752`. It was closed not planned with "Already delivered by #11447".
+- **Change:**
+  - `scripts/issue_pr_audit_act.py`: read a new `ISSUE_PR_AUDIT_ACT_MAX_REPORT_AGE_DAYS` next to `ISSUE_PR_AUDIT_ACT_MAX_ISSUES` (`:844`). Default 7, with the default inside the helper; 0 turns the check off.
+  - In `file_issues`, before the `capped` and create branches (`:778-784`), give a plan whose `_report_date(name)` (`:572`) is older than `_run_date(today_name)` minus the limit a new outcome, `expired`. Add `expired` to `OUTCOMES` and `COMPLETE_OUTCOMES` (`:168-169`) so the report completes. Log it through the existing `ISSUE_PR_AUDIT_ACT op=file_issue ... outcome=expired` line.
+  - Update the module docstring (`:1-80`). The next daily audit plans the cause again if it still happens.
+- **Tests:** `tests/test_issue_pr_audit_act.py`:
+  - a plan from a report 13 days old gets `expired`, no POST is made, and the report is listed in `complete_reports`;
+  - a plan 3 days old is filed;
+  - with the limit set to 0, the 13-day plan is filed;
+  - an invalid value falls back to 7.
+- **Expected saving:** one clarify, auto-answer and not-planned close cycle per stale plan. #12677 cost 4 pipeline comments and about 32 minutes of runs.
+- **Risk:** low. A still-valid old plan expires without being filed, but it reappears as a new plan if the audit sees the cause again.
+- **Existing tracking:** none (#12677 closed not planned; related #12595, #12669)
+
+### AUD-002: Tier-1 rules credit audit-fix issues to a person
+- **Root cause:** `creating_automation` (`scripts/issue_pr_audit.py:1091-1134`) recognises pipeline producers by `AUTOMATION_BODY_MARKERS` (`:218-224`). That list has no `ai:audit-fix:v1` entry, although `AUDIT_FIX_MARKER_RE` (`:368`) already parses the marker. As a result, audit-fix issues show "none (person)", count as `human_issue_clean`, and their waste signals are credited to a person.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/issues/12677. The first body line is `<!-- ai:audit-fix:v1 fp=827f4592f8b4 report=2026-12-18 aud=AUD-002 -->`, the author is trusted (OWNER), and the audit data reports "creating automation: none (person)".
+- **Change:** `scripts/issue_pr_audit.py:218-224`: add an `("issue-pr-audit-fix", ...)` entry whose regex matches the same marker as `AUDIT_FIX_MARKER_RE`, as a whole line in `re.MULTILINE` mode, defined before the tuple. Keep the existing trusted-author and `body_markers` (D7) gates at `:1122-1123`.
+- **Tests:** `tests/test_issue_pr_audit.py`:
+  - a trusted issue with the marker is attributed to `issue-pr-audit-fix` and gets clean category `issue_pr_audit_fix_issue_clean`;
+  - an untrusted author gets `""`;
+  - `body_markers=False` (a redacted repository) gets `""`.
+- **Expected saving:** correct creator attribution in every report, and audit-fix issues stop inflating `human_issue_clean`.
+- **Risk:** low. A new clean-category name appears in the counts.
+- **Existing tracking:** none
+
+### AUD-003: The pre-push gate blames the change for test failures that pass when re-run in isolation
+- **Root cause:**
+  - `classify_baseline` (`workflow-templates/.claude/hooks/prepush_affected_tests.py:1663` onward) re-runs only the failing units on the merge-base, in an isolated re-run. A unit that failed on the head tree during the full parallel run (shards, shared disk) and then passes on the base in isolation is counted as caused by the change.
+  - The head side is never re-run under the same isolated conditions. Load, disk and timing failures are therefore blamed on the change: the gate reports `fail`, a repair turn is spent, and the audit's acceptance-unmet exemption (`_acceptance_unmet_exempt`, `scripts/issue_pr_audit.py:1445-1466`) cannot apply.
+- **Evidence:**
+  - https://github.com/shubhodeep1/coding-workflows/pull/12652: 10 `tests/test_collect_workflow_logs.py` tests blamed on the change; rollup SUCCESS.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12717: a 14-line workflow change blamed for `tests/test_collect_workflow_logs.py` and 3 `tests/test_consumer_health_check.py` tests; rollup SUCCESS.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12733: the same 3 `test_consumer_health_check` tests blamed on an unrelated change; rollup SUCCESS.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12726: `tests/test_collect_workflow_logs.py` blamed at file level; its inherited entry shows `OSError: [Errno 28] No space left on device`, so the runner's disk was under pressure.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12705 (clean sample): the same pattern.
+  - CI ran the same test files green on each of these heads; `tests/test_ci_wires_every_test_file.py` requires every test file to be wired into CI.
+- **Change:**
+  - In `run_gate`, after `classify_baseline` (`prepush_affected_tests.py:2092-2114`), re-run the units classified as caused (not static units, not `baseline_skip` units) once on the head tree, the same way and within the same `baseline_deadline`.
+  - A unit that passes on that re-run goes to `unverified` with reason `head_rerun_pass`, keeping its failing names. A re-run that does not finish keeps today's result.
+  - Gate this with a new `PREPUSH_HEAD_RERUN_ENABLED` switch, default `true` inside the helper.
+  - Apply the change to both `workflow-templates/.claude/hooks/prepush_affected_tests.py` and `.claude/hooks/prepush_affected_tests.py`, because a parity test pairs them. The live `.claude` copy triggers the merge hold seen on #12779, so the PR will need a maintainer release.
+- **Tests:** `tests/test_prepush_affected_tests.py`:
+  - head fails, head re-run passes, base passes: `unverified` with `head_rerun_pass`, status not `fail`;
+  - head fails twice and base passes: still caused;
+  - switch off: today's behaviour;
+  - `tests/test_claude_template_live_parity.py` stays green.
+- **Expected saving:** 5 merges in this window reported 1-4 failures caused by the change while CI was green. Each ran a repair turn, and 3 of those turns ended "skipped (step time budget)". 4 of these merges produced false `merged_acceptance_unmet` flags.
+- **Risk:** medium-low. A change that introduces a genuinely flaky failure is reported as unverified instead of caused. The extra time is bounded by the existing baseline deadline.
+- **Existing tracking:** none (related #10249, #11785, #12368)
+
+### AUD-004: Heals for a consumer's validation-harness failure do not get the harness template family in scope
+- **Root cause:**
+  - For a consumer validation failure with `validation_reason=diagnosis_harness`, the heal scope marker is rendered by `_cmd_heal_scope` / `render_heal_scope_marker` (`scripts/workflow_failure_heal.py:14586-14633`, `:5591`). Its inputs are workflow paths, changed files, test subjects, step scripts, closure paths and rescope priority paths.
+  - `validate_process.sh` writes only consumer-relative `harness_paths` and `harness_reason` into the run metadata (`scripts/validate_process.sh:2804-2816`). It does not record which harness family it rendered.
+  - The family's templates under `workflow-templates/validation-harness/<family>/` (families listed in `scripts/render_validation_templates.py:110-119`) therefore never enter the scope. A correct plan is held with `heal_scope_plan_out_of_scope` and re-filed for a person.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/issues/12754. The plan's only change was `workflow-templates/validation-harness/node-hardhat-solidity/Dockerfile.app.j2`. Approval was withheld with `heal_scope_plan_out_of_scope`, and the work was re-filed as #12769, where a maintainer must add `files_touched` and `/approved`.
+- **Change:**
+  - `scripts/validate_process.sh:2804-2816`: add `harness_family` (the rendered family name) to the metadata.
+  - The heal intake passes that family into the scope-render input JSON only when `validation_reason` is `diagnosis_harness`.
+  - `_cmd_heal_scope` and `render_heal_scope_marker`: accept `harness_template_paths`. These are the regular files under `workflow-templates/validation-harness/<family>/`, plus the family's required `_shared` templates, that exist at the scope commit. Accept only a family name in the known family set, and cap the count.
+  - Show the family in the heal issue body next to **Validation reason** (`:9066`).
+  - Gate this with a new `HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED` switch, default `true` inside the helper.
+- **Tests:**
+  - `tests/test_workflow_failure_heal_scope_tests.py`: `diagnosis_harness` with `node-hardhat-solidity` puts `Dockerfile.app.j2` in the marker; an unknown family or a path-traversal name adds nothing; other reasons add nothing.
+  - `tests/test_validate_process_owner_routing.py`: the metadata carries `harness_family`.
+- **Expected saving:** one re-file, one manual `files_touched` edit and one `/approved` per harness heal, plus a full clarify/plan cycle (#12754 ran two `/reclarify` rounds before it was held).
+- **Risk:** medium-low. Heals can then edit harness templates that every consumer uses. This is limited to the one family directory named by the trusted validate run.
+- **Existing tracking:** none (#12769 carries only the Dockerfile fix; the #12667 project widened scope for linked runs and step scripts, not harness templates)
+
+## Observations
+- #12694 and #12741 (project #12690): both orchestrator items were closed within minutes because their work was already on the branch planning checked. The audit data does not show whether the decomposer or judge read a stale state of `orchestrator/project-12690`. #12694's "nothing to implement" close went ahead although its verify step ended `baseline_timeout`. If this repeats, the next audit should review the orchestrator judge and the unblock close path.
+- #12708 and `private:1e3b8be2#652`: both merged with a FAILURE rollup read at audit time. The failing checks are not in the audit data, so the merge decision cannot be judged.
+- #12779: the implementer added a skip to a pre-existing assertion (`skip_added` in `tests/test_plan_commands_integration_branch_model.py`). The `.claude` release hold worked as designed; whoever releases the head should check that skip.
+- #12725: all done-check rows in the body were "met" and the pre-push gate passed, yet `ai:acceptance-unmet` was still on the PR at merge after 8 review rounds. It is not flagged, because the AUD-005 (#12596) exemption applies. It may be a stale label left from a review round; evidence is not enough for a plan.
+- Private `merged_acceptance_unmet` flags: redacted repositories never get the acceptance-unmet exemption (D7, `scripts/issue_pr_audit.py:1456-1457`), so every private merge that still carries the advisory label is flagged even when the rollup is SUCCESS. The cost is expected noise in this report, not a pipeline defect.
+- `private:d358a171#18`: conflicting for about 332 days with 0 reviews; it looks abandoned rather than pipeline-managed.
+
+## Clean Items
+- Clean item counts from the audit data:
+  - ai_implement_pr_clean 61
+  - auto_update_workflows_4810f8e5f4e5_pr_clean 6
+  - ci_budget_watch_issue_clean 1
+  - generated_chore_clean 21
+  - human_issue_clean 45 (includes misattributed audit-fix issues; see AUD-002)
+  - human_pr_clean 18
+  - orchestrator_issue_clean 58
+  - orchestrator_pr_clean 10
+  - release_gate_fixture_clean 12
+  - review_unreachable_followup_issue_clean 1
+- Sample verdicts:
+  - https://github.com/shubhodeep1/coding-workflows/pull/12720 — clean: one gate timeout, all done-check rows met.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12705 — clean merge. The rollup is SUCCESS; the one failure the gate blamed on the change matches the AUD-003 pattern, so no tier-1 change is needed.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12782 — open and in progress, clean.
+  - The private sample items `private:64eb8aad#1130`, `private:64eb8aad#1132`, `private:aa1bda27#75`, `private:ff011075#1242`, `private:ff011075#1251`, `private:97b772f2#7309` and `private:97b772f2#7318` — clean on metadata.
+  - The tier-1 rules missed one problem in flagged item #12677: it was credited to a person (AUD-002).
+- Reviewed — no issue:
+  - https://github.com/shubhodeep1/coding-workflows/pull/12652 — rollup SUCCESS; the failures the gate blamed on the change were not reproduced by CI (AUD-003)
+  - https://github.com/shubhodeep1/coding-workflows/pull/12717 — rollup SUCCESS; blamed failures not reproduced by CI (AUD-003)
+  - https://github.com/shubhodeep1/coding-workflows/pull/12726 — rollup SUCCESS; blamed failures not reproduced by CI (AUD-003)
+  - https://github.com/shubhodeep1/coding-workflows/pull/12733 — rollup SUCCESS; blamed failures not reproduced by CI (AUD-003)
+  - https://github.com/shubhodeep1/coding-workflows/pull/12725 — many review rounds on an 811-line change; gate passed, done-check met
+  - https://github.com/shubhodeep1/coding-workflows/issues/12709 — orchestrator tracking issue; label churn is expected
+  - https://github.com/shubhodeep1/coding-workflows/issues/12667 — orchestrator tracking issue; label churn is expected
+  - The `merged_acceptance_unmet` flags below all have rollup SUCCESS (PENDING where noted). The label has been advisory since #11779, and the metadata shows no follow-up or revert:
+    - private:57126e9c#414
+    - private:57126e9c#421
+    - private:57126e9c#425
+    - private:57126e9c#427
+    - private:57126e9c#429
+    - private:57126e9c#435
+    - private:57126e9c#440
+    - private:97b772f2#7302
+    - private:97b772f2#7310
+    - private:97b772f2#7307
+    - private:97b772f2#7311 (PENDING)
+    - private:97b772f2#7323
+    - private:97b772f2#7324 (PENDING)
+    - private:97b772f2#7329
+    - private:97b772f2#7327
+    - private:97b772f2#7332
+    - private:97b772f2#7333
+    - private:64eb8aad#1122
+    - private:64eb8aad#1133
+    - private:64eb8aad#1137
+  - These were closed unmerged while conflicting, which fits supersession; metadata only, with no evidence of waste:
+    - private:64eb8aad#1124
+    - private:ff011075#1247
+    - private:97b772f2#7313
+    - private:97b772f2#7337
+  - These issues were closed not planned; metadata only, with no evidence of waste:
+    - private:97b772f2#7325
+    - private:97b772f2#7322
+    - private:97b772f2#7336
+  - private:57126e9c#412 — label churn on an issue closed completed
+
+## Actions
+- private:64eb8aad#1009 — report_only — product_decision — none — Issue waits on the ai:plan-decision label, a maintainer choice on a plan-autopilot decision; metadata only, no pipeline defect visible.
+- https://github.com/shubhodeep1/coding-workflows/pull/12779 — report_only — in_progress — none — The owner posted /release-claude-live 2df62815c609 at 06:12:40Z, 7 minutes before the window ended; the poller clears ai:needs-human on its next tick.
+- private:97b772f2#6476 — operator_step — operator_action — none — PR has conflicted with its base since 2026-12-28 and the conflict resolver has not cleared it; metadata does not show a pipeline defect to fix.
+
+## Metrics Appendix
+
+- API calls: rest=130 graphql=16 failed=0
+- Items in window: 275; flagged: 42; deep-reviewed: 42; blocked: 4
+- Left out at the model input size cap: new blocked 0; flagged 0; clean sample 0; known blocked 0
+- Open earlier audit report PRs (window re-read): 0
+- Queued behind the work-in-progress cap (not blocked): 0
+- Actions: actions=3 actions_dropped=0
+- Plan autopilot status not readable (no status issue, unreadable marker or parser unavailable): 2
+- engine rc: 0
+- model attempt: 1
+- model cost: unavailable
+- model seconds: 447
+- model tokens: unavailable

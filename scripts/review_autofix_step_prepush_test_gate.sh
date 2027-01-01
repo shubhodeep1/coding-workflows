@@ -611,6 +611,13 @@ review_prepush_test_gate_locate()
 			"${sd:+${sd}/review_untrusted_workspace.py}")"; then
 			install -m 0644 "${helper}" "${copy_dir}/review_untrusted_workspace.py" || true
 		fi
+		# Issue #12798: the wrapper prepares follow-class `.claude` live copies
+		# in its throwaway PR tree through its sibling sync_claude_live_copies.py
+		# (trusted copies only; best effort, a missing copy skips the preparation).
+		if helper="$(review_prepush_test_gate_pick "$(dirname -- "${found}")/sync_claude_live_copies.py" \
+			"${sd:+${sd}/sync_claude_live_copies.py}")"; then
+			install -m 0644 "${helper}" "${copy_dir}/sync_claude_live_copies.py" || true
+		fi
 	fi
 	if found="$(review_prepush_test_gate_pick \
 		"${pd:+${pd}/mode-implement-repair-tests.txt}" \

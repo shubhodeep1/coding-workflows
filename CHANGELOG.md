@@ -9747,6 +9747,14 @@ Refs #12633
 
 Refs #12591
 
+- The `node-hardhat-solidity` validation image now builds on `node:22-bookworm` instead of Node 20, so `npm ci` installs Hardhat's EDR native binding (`engines.node >= 22`) and the suite no longer fails with "Cannot find native binding". `node-runtime` stays on Node 20. Refs #12769, #12754.
+
+- **A failed Copilot review no longer stops the pipeline from merging an approved pull request.** Every project pull request had been held this way since 2027-01-01.
+
+On a base branch without required checks, such as an `orchestrator/project-*` branch, the review run withholds auto-merge when any check on the head has failed. GitHub's own `copilot-pull-request-reviewer` check began to fail on every pull request at 00:06 UTC on 2027-01-01 with `custom_instructions_too_large`. Approved pull requests with green CI, for example #12790, then ended with `AUTOFIX_AUTO_MERGE_CHECKS ... outcome=blocked reason=failing_check check=copilot-pull-request-reviewer` and stayed open. The orchestrator poller's ready-to-merge step refused them for the same failure. `scripts/pr_checks_lib.sh` now leaves that one check out of both rules. Every other failed check still withholds the merge, and `ORCH_FINAL_MERGE_REQUIRED_CHECKS=*` still counts every check.
+
+What this means for operators: pull requests in repositories or projects without required checks merge again after a passed review, whether or not Copilot could review them. Branch protection is not changed: a base that requires the Copilot check still waits for it.
+
 ### For contributors
 
 A size finding with no open issue now reads the closed `ai:ci-budget` listing, the same single read job-duration findings use. When the commit time cannot be read, nothing changes: no listing is read and the issue is opened.

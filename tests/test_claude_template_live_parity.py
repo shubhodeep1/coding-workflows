@@ -1210,6 +1210,9 @@ def test_release_gates_check_committed_tree_parity() -> None:
 		assert len(asset_steps) == 1, workflow
 		assert "tests/test_claude_template_live_parity.py" in asset_steps[0]["run"], workflow
 		assert all("sync_claude_live_copies.py" not in step.get("run", "") for step in steps), workflow
+		# Issue #12798: only the history-free follow-class preparation runs.
+		assert asset_steps[0]["env"]["CLAUDE_LIVE_PREPARE_SCOPE"] == "follow", workflow
+		assert "bash scripts/ci_prepare_template_live_copies.sh" in asset_steps[0]["run"], workflow
 		if workflow == "mark-stable.yml":
 			assert "validate-scripts" in jobs["release"]["needs"]
 		else:
@@ -1499,3 +1502,57 @@ def test_pr_dry_run_never_runs_auto_approval(tmp_path: Path, monkeypatch) -> Non
 	before, after = _commit(root, "workflow-templates/.claude/hooks/guard.py", "v2\n")
 	assert sync_mod.sync(root, before, after, dry_run=True) == 0
 	assert not (tmp_path / "review").exists()
+
+
+# --- Issue #12798: history-free follow-class preparation (push to main, release gates) ---
+
+
+def _follow_scratch(tmp_path: Path) -> Path:
+	root = _scratch_repo(tmp_path)
+	for base in ("workflow-templates/.claude", ".claude"):
+		(root / base / "commands").mkdir(parents=True)
+		(root / base / "commands" / "cmd.md").write_text("c1\n", encoding="utf-8")
+	_git(root, "add", "-A")
+	_git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add command")
+	(root / "workflow-templates/.claude/commands/cmd.md").write_text("c2\n", encoding="utf-8")
+	(root / "workflow-templates/.claude/hooks/guard.py").write_text("v2\n", encoding="utf-8")
+	return root
+
+
+def test_follow_only_dry_run_copies_follow_class_and_keeps_hook_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+	monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+	monkeypatch.setenv("CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY", "o/r")
+	monkeypatch.delenv("CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED", raising=False)
+	root = _follow_scratch(tmp_path)
+	assert sync_mod.main(["--root", str(root), "sync", "--dry-run", "--follow-class-only", "--before", "HEAD", "--after", "HEAD"]) == 0
+	assert (root / ".claude/commands/cmd.md").read_text(encoding="utf-8") == "c2\n"
+	assert (root / ".claude/hooks/guard.py").read_text(encoding="utf-8") == "v1\n"
+	assert sync_mod.mismatched(root) == ["hooks/guard.py"]
+	assert "CLAUDE_LIVE_SYNC dry_run_follow_only copied=1 kept_other=1" in capsys.readouterr().err
+
+
+def test_follow_only_dry_run_copies_nothing_with_the_switch_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+	monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+	monkeypatch.setenv("CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY", "o/r")
+	monkeypatch.setenv("CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED", "false")
+	root = _follow_scratch(tmp_path)
+	assert sync_mod.main(["--root", str(root), "sync", "--dry-run", "--follow-class-only", "--before", "HEAD", "--after", "HEAD"]) == 0
+	assert sorted(sync_mod.mismatched(root)) == ["commands/cmd.md", "hooks/guard.py"]
+	assert "reason=switch_off" in capsys.readouterr().err
+
+
+def test_follow_class_only_requires_dry_run(tmp_path: Path) -> None:
+	root = _follow_scratch(tmp_path)
+	with pytest.raises(SystemExit):
+		sync_mod.main(["--root", str(root), "sync", "--follow-class-only", "--before", "HEAD", "--after", "HEAD"])
+
+
+def test_follow_only_dry_run_names_a_repository_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+	"""A hold-repository mismatch is `not_sync_repository`, not `switch_off` (the follow switch is on)."""
+	monkeypatch.setenv("GITHUB_REPOSITORY", "o/consumer")
+	monkeypatch.setenv("CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY", "o/r")
+	monkeypatch.delenv("CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED", raising=False)
+	root = _follow_scratch(tmp_path)
+	assert sync_mod.main(["--root", str(root), "sync", "--dry-run", "--follow-class-only", "--before", "HEAD", "--after", "HEAD"]) == 0
+	assert sorted(sync_mod.mismatched(root)) == ["commands/cmd.md", "hooks/guard.py"]
+	assert "reason=not_sync_repository" in capsys.readouterr().err
