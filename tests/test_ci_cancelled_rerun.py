@@ -2709,8 +2709,9 @@ def test_backstop_rerun_blocker_reads_the_heads_runs_again(newer, others, return
 	({"status": "completed", "conclusion": "success", "updated_at": _iso_at(BACKSTOP_NOW - 5 * 60)}, False, "passed_run_on_head"),
 	({"status": "completed", "conclusion": "success", "updated_at": _iso_at(BACKSTOP_NOW - 5 * 60),
 		"display_title": "CI [pr:7] [delta]"}, False, "passed_run_on_head"),
-	# Finished in the same second the cancelled run was created: still overlapped.
-	({"status": "completed", "conclusion": "success", "updated_at": _iso_at(BACKSTOP_NOW - 26 * 60)}, False, "passed_run_on_head"),
+	# Finished in the same second the cancelled run was created: cannot be ordered, so the re-run is sent.
+	({"status": "completed", "conclusion": "success", "updated_at": _iso_at(BACKSTOP_NOW - 26 * 60)}, False, ""),
+	({"status": "completed", "conclusion": "success", "updated_at": _iso_at(BACKSTOP_NOW - 26 * 60 + 1)}, False, "passed_run_on_head"),
 	({"status": "completed", "conclusion": "success", "updated_at": _iso_at(BACKSTOP_NOW - 5 * 60),
 		"display_title": "CI [pr:8]"}, False, ""),
 	({"status": "completed", "conclusion": "success", "updated_at": _iso_at(BACKSTOP_NOW - 5 * 60),

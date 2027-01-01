@@ -4239,8 +4239,11 @@ def _ci_backstop_passed_run_of_pr(run: dict, runs: list) -> bool:
 	`_pr_final_ci_decision` (pr_checks_lib.sh) answers in_flight before success,
 	so the merge would wait for it (PR #12815). Other conclusions do not count.
 
-	Only a success that finished no earlier than the cancelled run was created
-	counts (the two overlapped). An older success is what the issue #12275
+	Only a success that finished strictly after the cancelled run was created
+	counts (the two overlapped). GitHub run timestamps have whole-second
+	precision, so a same-second tie cannot be ordered and sends the re-run: an
+	extra run only delays the merge, a skipped one can leave ci/final
+	unposted once the run ages out of the window. An older success is what the issue #12275
 	forced `unposted`/`infra` dispatch deliberately runs over; blocking that
 	run's attempt 2 on it would leave ci/final unposted. A missing or
 	unparsable `updated_at` or `created_at` does not count (sends the re-run).
@@ -4258,7 +4261,7 @@ def _ci_backstop_passed_run_of_pr(run: dict, runs: list) -> bool:
 		if other_title is None or (own_title is not None and other_title.group(1) != own_title.group(1)):
 			continue
 		other_finished = _iso_epoch(other.get("updated_at"))
-		if other_finished is None or other_finished < own_created:
+		if other_finished is None or other_finished <= own_created:
 			continue
 		return True
 	return False
