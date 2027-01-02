@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The workflow log analysis collector and the orchestrator's plan audit now default `CODEX_VERSION` to `v0.171.0`**, matching the isolated Codex image, instead of the stale `v0.114.0`. A new test, `tests/test_codex_version_default_parity.py`, keeps every `vars.CODEX_VERSION` fallback in `.github/workflows/*.yml` equal to the `ARG CODEX_VERSION=` default in `scripts/codex_isolated_exec.sh` and names the file and line of any that drift. Refs #12927.
