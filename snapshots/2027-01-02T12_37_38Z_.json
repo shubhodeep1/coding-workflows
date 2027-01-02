@@ -1,0 +1,145 @@
+{
+  "deferred": [],
+  "running": [
+    {
+      "github_issue": 12929,
+      "head_branch": "ai/issue-12929",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53297241341",
+      "issue_status": "merged",
+      "local_id": "prepush-repair-post-margin",
+      "phase": "ai:merged",
+      "run_id": 53297241341,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T12:26:55Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12931,
+      "head_branch": "ai/issue-12931",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53294249588",
+      "issue_status": "done",
+      "local_id": "codex-version-default-parity",
+      "phase": "ai:done",
+      "run_id": 53294249588,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T11:59:50Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "CI [pr:12940]"
+    },
+    {
+      "github_issue": 12932,
+      "head_branch": "ai/issue-12932",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53297343347",
+      "issue_status": "merged",
+      "local_id": "gh-helpers-permanent-failure-parity",
+      "phase": "ai:merged",
+      "run_id": 53297343347,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T12:27:53Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: Issue-PR Status Sync"
+    },
+    {
+      "github_issue": 12932,
+      "head_branch": "ai/issue-12932",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53297343362",
+      "issue_status": "merged",
+      "local_id": "gh-helpers-permanent-failure-parity",
+      "phase": "ai:merged",
+      "run_id": 53297343362,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T12:27:53Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12933,
+      "head_branch": "ai/issue-12933",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53297384733",
+      "issue_status": "merged",
+      "local_id": "tg-helpers-comments-read-hardening",
+      "phase": "ai:merged",
+      "run_id": 53297384733,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T12:28:16Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: Issue-PR Status Sync"
+    },
+    {
+      "github_issue": 12933,
+      "head_branch": "ai/issue-12933",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53297384788",
+      "issue_status": "merged",
+      "local_id": "tg-helpers-comments-read-hardening",
+      "phase": "ai:merged",
+      "run_id": 53297384788,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T12:28:16Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    }
+  ],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2027-01-02T12:37:38Z",
+  "totals": {
+    "deferred": 0,
+    "running": 6,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0
+    },
+    "tracking_issues": 2
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "1",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 1,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12923,
+      "project_complete": false,
+      "status": "waiting",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2027-01-01-3.md",
+      "total_waves": 5,
+      "wave_complete": true
+    },
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "6",
+      "issue_counts": {
+        "closed": 0,
+        "done": 2,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 5,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12927,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2027-01-02.md",
+      "total_waves": 6,
+      "wave_complete": false
+    }
+  ]
+}
