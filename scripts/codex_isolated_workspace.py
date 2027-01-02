@@ -16,14 +16,19 @@ Subcommands:
       at MAX_READONLY_FILES / MAX_READONLY_TOTAL (exceeding fails closed).
       Falls back to walking HOST when it is not a git work tree.
 
-  export-oversized HOST SCOPE_FILE DEST MAX_FILE_BYTES MAX_TOTAL_BYTES [SCOPE_MODE]
+  export-oversized HOST SCOPE_FILE DEST MAX_FILE_BYTES MAX_TOTAL_BYTES [SCOPE_MODE [CHUNK_FORMAT]]
       Export scoped files omitted by snapshot-readonly as bounded chunks,
       using its same credential and hidden-path filters. Filtered files are
       never exported; scoped filtered files are listed in the manifest's
       `filtered_scoped` (reason `credential_filter` or `hidden`) so the audit
       reports them as not inspected. The default explicit mode lists unscoped
       oversized files for coverage; all mode exports every eligible oversized
-      tracked file.
+      tracked file. CHUNK_FORMAT `raw` (default) writes the file bytes as is;
+      `numbered` (issue #12910, CS investigations only) writes every chunk
+      line as `<original line number><TAB><text>` and records
+      `chunk_format: line_numbered.v1` plus per-file `line_numbered` in the
+      manifest. A file whose numbered chunks would not fit the include budget
+      is exported raw (`line_numbered: false`), never dropped.
 
   snapshot-workspace HOST DEST MANIFEST
       Copy HOST except credential-looking paths and `.git` into DEST, keeping
@@ -195,6 +200,14 @@ MAX_NESTED_NODE_DEPTH = 4
 NESTED_NODE_LOCKS = (("package-lock.json", "npm-ci"), ("yarn.lock", "yarn"), ("pnpm-lock.yaml", "pnpm"))
 CHUNK = 1024 * 1024
 BINARY_SNIFF_BYTES = 8192
+# Issue #12910: numbered oversized chunks. A piece read for one numbered line
+# is at most CHUNK - 32 bytes, so its prefix (at most 10 bytes for a 256 MiB
+# file) never pushes a chunk file past CHUNK. The manifest reserve keeps the
+# numbered export, manifest included, inside MAX_INCLUDE_TOTAL.
+NUMBERED_PIECE_BYTES = CHUNK - 32
+NUMBERED_MANIFEST_RESERVE = 1024 * 1024
+OVERSIZED_CHUNK_FORMATS = ("raw", "numbered")
+NUMBERED_CHUNK_FORMAT_ID = "line_numbered.v1"
 
 DEPS_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?=$|[\s\[<>=!~;])")
 DEPS_HASH_RE = re.compile(r"--hash=(?:sha256|sha384|sha512):[a-fA-F0-9]+$")
@@ -843,9 +856,87 @@ def _looks_binary(node):
 		return b"\0" in handle.read(BINARY_SNIFF_BYTES)
 
 
-def export_oversized(host, scope_file, dest, max_file, max_total, scope_mode="explicit"):
+def _write_raw_oversized_chunks(handle, dest, folder):
+	"""Write ``handle`` as raw chunks under ``dest/folder``: (chunks, size, digest)."""
+	digest = hashlib.sha256()
+	chunks = []
+	line = 1
+	size = 0
+	while data := handle.read(CHUNK):
+		cut = data.rfind(b"\n") + 1
+		if cut >= CHUNK // 2 and cut < len(data):
+			handle.seek(cut - len(data), os.SEEK_CUR)
+			data = data[:cut]
+		part = f"{folder}/part-{len(chunks) + 1:04d}.txt"
+		(dest / part).write_bytes(data)
+		os.chmod(dest / part, 0o644)
+		digest.update(data)
+		size += len(data)
+		newlines = data.count(b"\n")
+		chunks.append({
+			"file": part, "start_line": line,
+			"end_line": line + newlines - int(data.endswith(b"\n")), "bytes": len(data),
+		})
+		line += newlines
+	return chunks, size, digest
+
+
+def _write_numbered_oversized_chunks(handle, dest, folder, allowance):
+	"""Write ``handle`` as line-numbered chunks (issue #12910): (chunks, size, digest), or None.
+
+	Every piece is written as ``<line>\\t<piece>``. A piece that continues a
+	line longer than NUMBERED_PIECE_BYTES keeps that line's number and starts a
+	new chunk, so every prefix sits at a chunk start or right after a newline
+	and stripping the prefixes gives back the original bytes. ``size`` and
+	``digest`` describe the original bytes. Returns None as soon as the chunk
+	bytes written would exceed ``allowance``; the caller removes the parts.
+	"""
+	digest = hashlib.sha256()
+	chunks = []
+	line = 1
+	size = 0
+	written = 0
+	pending = bytearray()
+	first_line = last_line = 1
+	continuation = False
+
+	def flush():
+		nonlocal written, pending
+		written += len(pending)
+		if written > allowance:
+			return False
+		part = f"{folder}/part-{len(chunks) + 1:04d}.txt"
+		(dest / part).write_bytes(bytes(pending))
+		os.chmod(dest / part, 0o644)
+		chunks.append({"file": part, "start_line": first_line, "end_line": last_line, "bytes": len(pending)})
+		pending = bytearray()
+		return True
+
+	while piece := handle.readline(NUMBERED_PIECE_BYTES):
+		prefixed = f"{line}\t".encode("ascii") + piece
+		if pending and (continuation or len(pending) + len(prefixed) > CHUNK):
+			if not flush():
+				return None
+		if not pending:
+			first_line = line
+		pending += prefixed
+		last_line = line
+		digest.update(piece)
+		size += len(piece)
+		continuation = not piece.endswith(b"\n")
+		if not continuation:
+			line += 1
+	if pending and not flush():
+		return None
+	return chunks, size, digest
+
+
+def export_oversized(host, scope_file, dest, max_file, max_total, scope_mode="explicit", chunk_format="raw"):
 	if scope_mode not in ("explicit", "all"):
 		raise Rejected("invalid oversized scope mode")
+	if chunk_format not in OVERSIZED_CHUNK_FORMATS:
+		raise Rejected("invalid oversized chunk format")
+	numbered = chunk_format == "numbered"
 	try:
 		file_cap, total_cap = int(str(max_file)), min(int(str(max_total)), MAX_INCLUDE_TOTAL)
 	except ValueError as exc:
@@ -942,40 +1033,46 @@ def export_oversized(host, scope_file, dest, max_file, max_total, scope_mode="ex
 	dest.mkdir(parents=True)
 	exported = []
 	chunk_count = 0
+	# Numbered mode: chunk bytes written so far and raw bytes still to come,
+	# so a file whose numbered chunks would not fit the include budget falls
+	# back to raw chunks instead of being dropped (issue #12910).
+	output_written = 0
+	raw_remaining = sum(info.st_size for _name, _node, info in scoped)
+	numbered_fallback = 0
 	for number, (name, node, info) in enumerate(scoped, 1):
 		folder = f"f{number:03d}"
 		(dest / folder).mkdir()
 		fd = os.open(node, os.O_RDONLY | os.O_NOFOLLOW)
-		digest = hashlib.sha256()
-		chunks = []
-		line = 1
-		size = 0
+		raw_remaining -= info.st_size
+		line_numbered = False
 		with os.fdopen(fd, "rb") as handle:
 			opened = os.fstat(handle.fileno())
 			if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
 				raise Rejected("oversized file changed during export")
-			while data := handle.read(CHUNK):
-				cut = data.rfind(b"\n") + 1
-				if cut >= CHUNK // 2 and cut < len(data):
-					handle.seek(cut - len(data), os.SEEK_CUR)
-					data = data[:cut]
-				part = f"{folder}/part-{len(chunks) + 1:04d}.txt"
-				(dest / part).write_bytes(data)
-				os.chmod(dest / part, 0o644)
-				digest.update(data)
-				size += len(data)
-				newlines = data.count(b"\n")
-				chunks.append({
-					"file": part, "start_line": line,
-					"end_line": line + newlines - int(data.endswith(b"\n")), "bytes": len(data),
-				})
-				line += newlines
-				chunk_count += 1
+			result = None
+			if numbered:
+				allowance = MAX_INCLUDE_TOTAL - NUMBERED_MANIFEST_RESERVE - output_written - raw_remaining
+				result = _write_numbered_oversized_chunks(handle, dest, folder, allowance)
+				if result is None:
+					numbered_fallback += 1
+					for leftover in (dest / folder).iterdir():
+						leftover.unlink()
+					handle.seek(0)
+				else:
+					line_numbered = True
+			if result is None:
+				result = _write_raw_oversized_chunks(handle, dest, folder)
+			chunks, size, digest = result
+			chunk_count += len(chunks)
+			output_written += sum(chunk["bytes"] for chunk in chunks)
 			closed = os.fstat(handle.fileno())
 			if size != info.st_size or closed.st_size != info.st_size or (closed.st_dev, closed.st_ino) != (info.st_dev, info.st_ino):
 				raise Rejected("oversized file changed during export")
-		exported.append({"path": name, "size": size, "sha256": digest.hexdigest(), "dir": folder, "chunks": chunks})
-	(dest / "manifest.json").write_text(json.dumps({
+		entry = {"path": name, "size": size, "sha256": digest.hexdigest(), "dir": folder, "chunks": chunks}
+		if numbered:
+			entry["line_numbered"] = line_numbered
+		exported.append(entry)
+	manifest = {
 		"schema_version": "oversized_readonly_export.v1", "threshold_bytes": MAX_READONLY_FILE,
 		"scope_mode": scope_mode,
 		"chunk_bytes": CHUNK, "scoped": exported, "unscoped_oversized": unscoped[:50],
@@ -984,8 +1081,13 @@ def export_oversized(host, scope_file, dest, max_file, max_total, scope_mode="ex
 		"unscoped_text_capped_count": len(unscoped_text_capped),
 		"filtered_scoped": filtered_scoped[:50],
 		"filtered_scoped_count": len(filtered_scoped),
-	}), encoding="utf-8")
-	log(f"export-oversized scoped={len(scoped)} scoped_bytes={total} chunks={chunk_count} unscoped={len(unscoped)} text_capped={len(unscoped_text_capped)} filtered_scoped={len(filtered_scoped)} mode={scope_mode}")
+	}
+	if numbered:
+		# Raw mode adds no key, so the security audit's manifest is unchanged.
+		manifest["chunk_format"] = NUMBERED_CHUNK_FORMAT_ID
+	(dest / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+	format_note = f" format=numbered numbered_fallback={numbered_fallback}" if numbered else ""
+	log(f"export-oversized scoped={len(scoped)} scoped_bytes={total} chunks={chunk_count} unscoped={len(unscoped)} text_capped={len(unscoped_text_capped)} filtered_scoped={len(filtered_scoped)} mode={scope_mode}{format_note}")
 
 
 def load_manifest(manifest):
@@ -2884,15 +2986,16 @@ def main():
 	arity = {"snapshot-readonly": 2, "export-oversized": 5, "snapshot-workspace": 3, "prep-finalize": 3, "stage-deps": 2, "handoff-nested-deps": 3, "transfer": 3, "seed-git": 2, "copy-include": 2,
 		"lockfile-regen-plan": 3, "lockfile-regen-stage": 4, "lockfile-regen-handoff": 5}
 	if command not in arity or (len(sys.argv) != arity[command] + 2
-		and not (command == "export-oversized" and len(sys.argv) == 8)
+		and not (command == "export-oversized" and len(sys.argv) in (8, 9))
 		and not (command == "seed-git" and len(sys.argv) == 5)
 		and not (command == "lockfile-regen-plan" and len(sys.argv) == 6)
 		and not (command == "lockfile-regen-handoff" and len(sys.argv) == 8)):
 		print("usage: codex_isolated_workspace.py <snapshot-readonly|export-oversized|snapshot-workspace|prep-finalize|stage-deps|handoff-nested-deps|transfer|seed-git|copy-include|lockfile-regen-plan|lockfile-regen-stage|lockfile-regen-handoff> ARGS", file=sys.stderr)
 		raise SystemExit(2)
 	args = [Path(value) for value in sys.argv[2:]]
-	if command == "export-oversized" and len(args) == 6:
-		args[-1] = str(args[-1])
+	if command == "export-oversized" and len(args) in (6, 7):
+		# SCOPE_MODE and CHUNK_FORMAT are words, not paths.
+		args[5:] = [str(value) for value in args[5:]]
 	if command == "seed-git" and len(args) == 3:
 		# BASE_REF is a git ref, not a path; an empty value means none.
 		args[-1] = sys.argv[4]
