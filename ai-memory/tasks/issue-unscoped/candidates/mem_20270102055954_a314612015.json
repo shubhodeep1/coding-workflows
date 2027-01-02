@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The contract text says each read takes the `x-ratelimit-*` headers of one `GET repos/<GITHUB_REPOSITORY>` call and `remaining=` is the lower of the two. The code now skips that header read when `/rate_limit` is already below the reserve (scripts/collect_workflow_logs.py:1720-1722) and when `GH_CORE_BUDGET_HEADER_READ_ENABLED=false` (scripts/collect_workflow_logs.py:1747-1748). The same omission is in changelog.d/wfopt-2027-01-01-collector-pat-reserve.md:2 and the `_CollectorReserveGuard` docstring at scripts/collect_workflow_logs.py:1687-1692.\n  WHY: Nothing breaks at runtime. But the fragment is contract text for a stable log prefix, so readers would misread `remaining=` (it is the `/rate_limit` count alone on those paths) and would not learn that the existing switch now also disables this collector's core call. All reviewers rated it NIT; the value is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 (also changelog.d/wfopt-2027-01-01-collector-pat-reserve.md, and the docstring at scripts/collect_workflow_logs.py lines 1687-1692) | severity=NIT | confidence=4\n  PROBLEM: The contract text omits two of the three conditions that skip the header read. They are `/rate_limit` already below the reserve (scripts/collect_workflow_logs.py lines 1720-1722) and `GH_CORE_BUDGET_HEADER_READ_ENABLED=false` (lines 1747-1748).\n  WHY: It does not fail at runtime. But the fragment becomes the contract for a stable log prefix, so `remaining=` would be misread.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 (also changelog.d/wfopt-2027-01-01-collector-pat-reserve.md) | severity=NIT | confidence=4\n  PROBLEM: The header read is now skipped when `/rate_limit` is below the reserve or when `GH_CORE_BUDGET_HEADER_READ_ENABLED=false`. The fragment and changelog name only the unset `GITHUB_REPOSITORY` skip, or none.\n  WHY: Nothing breaks. In those cases `remaining=` is the `/rate_limit` count alone, so the contract text overstates what the code does.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2; changelog.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=NIT | confidence=4\n  PROBLEM: The descriptions say `remaining` is the lower of the two values. But scripts/collect_workflow_logs.py:1720-1722 skips the header read when `/rate_limit` is already below the reserve, so the logged value is only the `/rate_limit` count.\n  WHY: The documented log contract misstates how `remaining` was obtained in this path, which makes the reserve diagnostic misleading.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 (also changelog.d/wfopt-2027-01-01-collector-pat-reserve.md and the docstring at scripts/collect_workflow_logs.py:1687-1690) | severity=NIT | confidence=4\n  PROBLEM: The fragment says `remaining=` is the lower of the two. But scripts/collect_workflow_logs.py:1720-1722 skips the header read when `/rate_limit` is already below the reserve, and scripts/collect_workflow_logs.py:1747-1748 skips it when `GH_CORE_BUDGET_HEADER_READ_ENABLED=false`. On both paths `remaining=` is the `/rate_limit` count alone.\n  WHY: There is no code failure. But operators reading the contractual log-prefix entry would assume the header read and lower-of-two semantics always apply, and would not know the existing switch now also turns off this collector's core call.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2ba7af61f0afc665c98c11ef3dad8722a625f48cec6f9cbbf74e69742e6c0b92",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12837,
+    "run_id": "53254492571",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53254492571",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102055954_a314612015",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12837,
+    "run_id": "53254492571"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T05:59:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
