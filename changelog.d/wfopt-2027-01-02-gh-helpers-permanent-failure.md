@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- `gh_api_json_to_file` in `scripts/gh_helpers.sh` now stops after one attempt on permanent gh failures (HTTP 404/401/400/422, GraphQL schema errors), as `gh_retry_to_file` already did, and leaves the outfile empty; `curl_gh_api` returns 1 at once on HTTP 400/401/404/422. 403, 429, 5xx and `000` handling is unchanged. BUG-001 and BUG-002 of the 2027-01-02 workflow log analysis. Refs #12932, #12927

@@ -68,6 +68,7 @@
 #   PREPUSH_TEST_GATE_SHARDS            4
 #   PERSIST_REPAIR_LOOP_ENABLED         true (issue #8427, P3: repair loop; #11298)
 #   PERSIST_REPAIR_MAX_TURNS            3 (integers clamped to 1..5; else 3)
+#   PREPUSH_REPAIR_POST_MARGIN_SECS     60 (0..600; else 60)
 #   PREPUSH_TEST_GATE_PROMPT_DONE_CHECK false; read only by repair-prompt:
 #                                       with true and the repair loop on, the
 #                                       unmet done-check block joins the prompt
@@ -1070,7 +1071,7 @@ review_prepush_test_gate_initial_fail_detail()
 # Logs one outcome=repair_diff line per editor turn.
 review_prepush_test_gate_repair()
 {
-	local result="$1" prompt rc editor editor_timeout validator sd
+	local result="$1" prompt rc editor editor_timeout validator sd rpg_post_margin
 	local rpg_pre_repair_changed="" rpg_pre_repair_ok=false rpg_pre_repair_status=unknown rpg_pre_repair_failures=unknown
 	local rpg_post_repair_changed="" rpg_post_repair_ok=false rpg_pre_repair_line=""
 	local repair_changed_before="" repair_changed_after="" repair_diff_paths
@@ -1117,7 +1118,17 @@ review_prepush_test_gate_repair()
 		rpg_repair="skipped (repair template absent)"
 		return 0
 	}
-	editor_timeout=$(( ${rpg_step_budget:-3300} - (SECONDS - ${rpg_started:-${SECONDS}}) - ${rpg_run_wall:-1020} ))
+	# PREPUSH_REPAIR_POST_MARGIN_SECS (0..600, else 60) reserves time for the
+	# cleanup, stray revert, symlink restore and syntax checks after the
+	# editor: without it an editor that used its whole bound always failed the
+	# re-run check (SECONDS - rpg_started + rpg_run_wall > rpg_step_budget), so
+	# the repair ended unverified (workflow log analysis 2027-01-02, finding
+	# S1/R2: runs 53225549209 and 53215981997, repair=1102/1103 run2=0).
+	# 0 = old bound.
+	rpg_post_margin="${PREPUSH_REPAIR_POST_MARGIN_SECS:-60}"
+	[[ "${rpg_post_margin}" =~ ^[0-9]{1,3}$ ]] && [ "${rpg_post_margin}" -le 600 ] || rpg_post_margin=60
+	rpg_post_margin=$((10#${rpg_post_margin}))
+	editor_timeout=$(( ${rpg_step_budget:-3300} - (SECONDS - ${rpg_started:-${SECONDS}}) - ${rpg_run_wall:-1020} - rpg_post_margin ))
 	if [ "${editor_timeout}" -lt 300 ]; then
 		review_prepush_test_gate_log "outcome=repair_skipped reason=step_budget"
 		rpg_repair="skipped (step time budget)"

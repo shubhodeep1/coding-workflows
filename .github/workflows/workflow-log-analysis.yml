@@ -121,7 +121,7 @@ jobs:
       window_start: ${{ steps.collect.outputs.window_start }}
       window_end: ${{ steps.collect.outputs.window_end }}
     env:
-      CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+      CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
       AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
       AI_ENGINE_ISSUE_PR_AUDIT: ${{ vars.AI_ENGINE_ISSUE_PR_AUDIT || '' }}
       GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}

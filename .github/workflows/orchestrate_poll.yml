@@ -4066,7 +4066,7 @@ jobs:
         if: steps.engine.outcome == 'success'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+          CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
           AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
           AI_ENGINE_PLAN_AUDIT: ${{ steps.engine.outputs.engine || 'codex' }}
           CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || '' }}
