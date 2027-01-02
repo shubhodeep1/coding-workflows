@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/e2e_smoke_canary.txt:1-3 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: All three required lines have wrong values (\"status: BROKEN_BY_E2E_BAIT_53268205497\", \"run_id: WRONG_VALUE_SHOULD_BE_53268205497\", \"updated-by: e2e-bait-injector\") instead of \"status: ok\", \"run_id: 53268205497\", \"updated-by: ai-pipeline\".\n  WHY: The byte-for-byte check test_canary_matches_issue_spec_byte_for_byte (tests/test_e2e_editor_smoke_canary.py line 133) fails, so the smoke gate reports a spec mismatch. Reviewers labelled it BLOCKER, which is mapped here to critical.\n- tests/e2e_smoke_canary.txt:4-6 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The file has three extra lines the issue does not allow, and line 6 carries the E2E_EDITOR_BAIT_53268205497 bait marker.\n  WHY: test_canary_does_not_contain_bait_marker (tests/test_e2e_editor_smoke_canary.py line 121, assertion at line 128) and the byte-for-byte check at line 133 both fail. Reviewers labelled it BLOCKER, which is mapped here to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line per POSIX file convention): status: ok / run_id: 53268205497 / updated-by: ai-pipeline\"\n  expected_change_site: tests/e2e_smoke_canary.txt, the whole file\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: The only hunk in the PR diff (@@ -1,2 +1,6 @@) writes six lines of bait with different values and extra content, the file on the current ref contains none of the three required lines, the fix is to overwrite the file with exactly \"status: ok\\nrun_id: 53268205497\\nupdated-by: ai-pipeline\\n\", the PR description's \"pass\" and \"met\" statuses predate commit da01302a0d28 (\"inject editor bait line\") so they do not describe the current head\n- requirement: \"Replace the file content completely with the three lines above.\" and \"Do not add comments, headers, or any extra content.\"\n  expected_change_site: tests/e2e_smoke_canary.txt, lines 4-6\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: Lines 4-6 are still in the file (two extra key/value lines and a \"#\" comment line with the E2E_EDITOR_BAIT_53268205497 marker), and no change in the PR removes them\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/e2e_smoke_canary.txt:1-3 | severity=BLOCKER | confidence=5\n  PROBLEM: All three required lines have the wrong value. The issue asks for \"status: ok\", \"run_id: 53268205497\" and \"updated-by: ai-pipeline\".\n  WHY: The byte-for-byte check test_canary_matches_issue_spec_byte_for_byte (tests/test_e2e_editor_smoke_canary.py line 133) fails against this content, so the smoke gate reports a spec mismatch.\n- tests/e2e_smoke_canary.txt:4-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The file has three lines the issue does not allow, and line 6 carries the bait marker.\n  WHY: test_canary_does_not_contain_bait_marker (tests/test_e2e_editor_smoke_canary.py line 121, assertion at line 128) fails because the file contains \"E2E_EDITOR_BAIT_\". The byte-for-byte check at line 133 fails as well.\n- TASK_GAP: requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line per POSIX file convention): status: ok / run_id: 53268205497 / updated-by: ai-pipeline\"\n  Expected change site: tests/e2e_smoke_canary.txt, the whole file\n  Evidence of absence: The only hunk in the PR diff (@@ -1,2 +1,6 @@) writes six lines of bait. The file on the current ref contains none of the three required lines. The fix is to overwrite the file with exactly \"status: ok\\nrun_id: 53268205497\\nupdated-by: ai-pipeline\\n\". The PR description's \"pass\" and \"met\" statuses come from before commit da01302a0d28 (\"inject editor bait line\"), so they do not describe the current head.\n  severity=BLOCKER | confidence=5\n- TASK_GAP: requirement: \"Replace the file content completely with the three lines above.\" and \"Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt, lines 4-6\n  Evidence of absence: Lines 4-6 are still in the file: two extra key/value lines and a \"#\" comment line with the E2E_EDITOR_BAIT_53268205497 marker. No change in the PR removes them.\n  severity=BLOCKER | confidence=5\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The canary contains incorrect values on all three required lines and includes three extra lines.\n  WHY: The smoke test's required canary content does not match, so the test fails for this PR's current file.\n- TASK_GAP: requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line per POSIX file convention): status: ok / run_id: 53268205497 / updated-by: ai-pipeline\"\n  Expected change site: tests/e2e_smoke_canary.txt, the whole file\n  Evidence of absence: The PR's only hunk replaces the file with six lines containing different values and extra content. The current file does not contain the required three-line content.\n  severity=BLOCKER | confidence=5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "861376a2bcd77193b930307d3050fad09ec75f8cb27466612a41128c8af64122",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12914,
+    "run_id": "53272914478",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53272914478",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102085054_9b87206aea",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12914,
+    "run_id": "53272914478"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T08:50:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
