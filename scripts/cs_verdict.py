@@ -30,6 +30,9 @@ Subcommands:
     ``--failed`` write the export-failed section and print ``0 0``. An invalid
     or unreadable manifest exits 1 and writes nothing. ``compose
     --oversized-note NOTE`` adds a non-empty note after the run context.
+    A manifest with ``chunk_format: line_numbered.v1`` (issue #12910) gets the
+    rule for chunk lines that start with ``<original line><TAB>``; files
+    recorded ``line_numbered: false`` keep the offset rule.
 
 Reply extraction (issue #11691) accepts, in order: the bare object
 (``bare``), a reply that is exactly one code fence (``fence``), the last fenced
@@ -90,6 +93,9 @@ MAX_OVERSIZED_PATH_CHARS = 400
 OVERSIZED_REASONS = ("binary", "over_file_cap", "over_total_cap")
 EXPORT_DIR_RE = re.compile(r"/[A-Za-z0-9_./-]{1,400}")
 OVERSIZED_CHUNK_RE = re.compile(r"f\d{3,6}/part-\d{4,6}\.txt")
+# Issue #12910: chunks whose every line starts with "<original line><TAB>".
+OVERSIZED_NUMBERED_FORMAT = "line_numbered.v1"
+OVERSIZED_PLAIN_SUFFIX = " (plain chunks, no line numbers: line = chunk start_line + offset - 1)"
 
 # Keywords the stdlib validator understands. Annotation keywords are ignored;
 # any other keyword in the schema fails closed (D5).
@@ -547,6 +553,16 @@ def oversized_note_lines(manifest: Any, export_dir: str) -> list[str]:
 		raise ValueError("invalid oversized manifest")
 	if len(omitted) > omitted_count:
 		raise ValueError("invalid oversized omitted count")
+	chunk_format = manifest.get("chunk_format")
+	if chunk_format is not None and chunk_format != OVERSIZED_NUMBERED_FORMAT:
+		raise ValueError("invalid oversized chunk format")
+	numbered_flags = []
+	for item in scoped:
+		flag = item.get("line_numbered") if isinstance(item, dict) else None
+		if flag is not None and not isinstance(flag, bool):
+			raise ValueError("invalid oversized line_numbered flag")
+		# line_numbered is honoured only when the manifest names the format.
+		numbered_flags.append(chunk_format is not None and flag is True)
 	if not scoped and omitted_count == 0:
 		return []
 	lines = _oversized_intro()
@@ -554,11 +570,25 @@ def oversized_note_lines(manifest: Any, export_dir: str) -> list[str]:
 		lines += [
 			"",
 			"These repository files are too large for the normal read-only copy. Their full contents are in the read-only chunks below.",
-			"In `root_path`, `root_function` and `evidence`, name the original repository path and line "
-			"(chunk start_line + offset - 1), never the chunk path. Read every chunk of a file before concluding that code is absent from it. "
-			f"{export_dir}/manifest.json has the full mapping.",
 		]
-		for item in scoped:
+		if any(numbered_flags):
+			lines.append(
+				"Each line of a numbered chunk starts with its line number in the original repository file, then a TAB; "
+				"a chunk that starts in the middle of a long line repeats that line's number. "
+				"In `root_path`, `root_function` and `evidence`, name the original repository path and the number printed at the start of the line, "
+				"never the chunk path. Ignore the line numbers that `grep -n` or a file viewer adds. "
+				"The number and TAB are not part of the code: never quote them as code. "
+				"Searches anchored with `^` must allow for the prefix (for example `^[0-9]+\\t` before the pattern with `rg` or `grep -P`, where `\\t` is a TAB character). "
+				"Read every chunk of a file before concluding that code is absent from it. "
+				f"{export_dir}/manifest.json has the full mapping."
+			)
+		if not all(numbered_flags):
+			lines.append(
+				"In `root_path`, `root_function` and `evidence`, name the original repository path and line "
+				"(chunk start_line + offset - 1), never the chunk path. Read every chunk of a file before concluding that code is absent from it. "
+				f"{export_dir}/manifest.json has the full mapping."
+			)
+		for item, item_numbered in zip(scoped, numbered_flags):
 			if not isinstance(item, dict) or not _is_count(item.get("size")) or not isinstance(item.get("chunks"), list):
 				raise ValueError("invalid oversized file record")
 			chunks = []
@@ -572,7 +602,8 @@ def oversized_note_lines(manifest: Any, export_dir: str) -> list[str]:
 				):
 					raise ValueError("invalid oversized chunk record")
 				chunks.append(f"{export_dir}/{chunk['file']} lines {chunk['start_line']}-{chunk['end_line']}")
-			lines.append(f"- {_oversized_path(item.get('path'))} ({item['size']} bytes): {', '.join(chunks) if chunks else 'no chunks'}")
+			plain_suffix = OVERSIZED_PLAIN_SUFFIX if chunk_format is not None and not item_numbered else ""
+			lines.append(f"- {_oversized_path(item.get('path'))} ({item['size']} bytes): {', '.join(chunks) if chunks else 'no chunks'}{plain_suffix}")
 	if omitted_count:
 		lines += [
 			"",
