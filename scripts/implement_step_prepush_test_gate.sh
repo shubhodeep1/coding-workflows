@@ -40,6 +40,7 @@
 #   PERSIST_REPAIR_MAX_TURNS            3 (integers clamped to 1..5; else 3)
 #   REMEDIATION_NO_CODE_GUARD_ENABLED   true (issue #12875: remediation precheck)
 #   PRIOR_PR_BASELINE_BRANCH            (empty)
+#   PREPUSH_REPAIR_POST_MARGIN_SECS     60 (0..600; else 60)
 #
 # Remediation precheck (issue #12875): when the commit step's remediation
 # no-code guard is sure to refuse the change (trusted guard exits 40), the
@@ -648,7 +649,7 @@ implement_prepush_test_gate_narrow_allow_list()
 # One isolated editor turn. Sets gate_repair to ran | skipped (...) | reverted (syntax).
 implement_prepush_test_gate_repair()
 {
-	local run_dir="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}" result="$1" prompt rc reasoning editor_timeout
+	local run_dir="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}" result="$1" prompt rc reasoning editor_timeout gate_post_margin
 	local isolated_exec="${run_dir}/codex_isolated_exec.sh" isolated_root="${CODEX_ISOLATED_IMPLEMENT_ROOT:-}" prepared_root=""
 	if [ -z "${run_dir}" ] || [ ! -f "${isolated_exec}" ] || [ ! -f "${run_dir}/codex_thread_reuse.sh" ]; then
 		implement_prepush_test_gate_log "outcome=repair_skipped reason=isolation_unavailable"
@@ -712,7 +713,16 @@ implement_prepush_test_gate_repair()
 	# Bound the turn so the step's 60-minute kill can never land before the
 	# rollback and syntax re-validation below (step_budget, gate_started and
 	# run_wall are implement_prepush_test_gate_main's locals).
-	editor_timeout=$(( ${step_budget:-3300} - (SECONDS - ${gate_started:-${SECONDS}}) - ${run_wall:-1020} ))
+	# PREPUSH_REPAIR_POST_MARGIN_SECS (0..600, else 60) also reserves time for
+	# the cleanup, stray revert, symlink restore and syntax checks after the
+	# editor: without it an editor that used its whole bound always failed the
+	# re-run check (SECONDS - gate_started + run_wall > step_budget), so the
+	# repair ended unverified (workflow log analysis 2027-01-02, finding S1/R2:
+	# runs 53225549209 and 53215981997, repair=1102/1103 run2=0). 0 = old bound.
+	gate_post_margin="${PREPUSH_REPAIR_POST_MARGIN_SECS:-60}"
+	[[ "${gate_post_margin}" =~ ^[0-9]{1,3}$ ]] && [ "${gate_post_margin}" -le 600 ] || gate_post_margin=60
+	gate_post_margin=$((10#${gate_post_margin}))
+	editor_timeout=$(( ${step_budget:-3300} - (SECONDS - ${gate_started:-${SECONDS}}) - ${run_wall:-1020} - gate_post_margin ))
 	if [ "${editor_timeout}" -lt 300 ]; then
 		[ -z "${prepared_root}" ] || bash "${isolated_exec}" cleanup --root "${prepared_root}" >/dev/null 2>&1 || true
 		implement_prepush_test_gate_log "outcome=repair_skipped reason=step_budget"
