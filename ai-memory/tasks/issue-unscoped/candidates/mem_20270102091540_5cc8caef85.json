@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:281,1300-1307 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: In `AUTO_HEAD_KIND_RE` at line 281, the alternatives `[0-9]+` and `[0-9a-f]{7,40}` overlap because both match all-digit segments of 7 to 40 characters, and the lazy `[a-z0-9-]+?` capture adds more paths, so a failed match backtracks exponentially.\n  WHY: A PR author controls the head ref, and `_auto_head_kind` runs on every PR with no length or trust check (called at lines 1657, 1704 and 1337); a ref such as \"auto/x\" plus 30 copies of \"-1111111\" plus \"Z\" takes about 2^31 steps per call, which can push the collect-logs job of workflow-log-analysis.yml past its 135-minute timeout and stop every later step. Both reviewers rated it MAJOR.\n- scripts/issue_pr_audit.py:1300-1307,1687,1701-1706 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: `_auto_head_kind` gives every `auto/` head that fails `AUTO_HEAD_KIND_RE` the same kind, \"branch\", so unrelated heads (upper case, underscores, dots) compare as the same kind.\n  WHY: For same-title PRs on such heads whose lifetimes did not overlap, the same-kind test at lines 1704 and 1687 runs `_forward_merge_overlap`, which sets same=False and drops `duplicate_title` for a real duplicate; the suggested fix is to return \"\" instead of \"branch\" (the test at line 846 asserts \"branch\" on purpose). Both reviewers rated it NIT.\n- scripts/issue_pr_audit.py:1335-1344 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: In `next_recent_titles`, when a listed PR has no known head ref (for example, it is past ISSUE_PR_AUDIT_MAX_DETAIL_ITEMS (500) or its detail read failed), the code overwrites the stored row's `auto_hash` and `ended_at` with empty strings.\n  WHY: On the next run, the state peer has no `auto_hash`, so the check at line 1687 is skipped and a later same-kind PR that did not overlap is flagged `duplicate_title` again, which brings back the false positive this change removes. Both reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/issue_pr_audit.py:line 281, AUTO_HEAD_KIND_RE = re.compile(r\"^auto/([a-z0-9-]+?)(?:-(?:[0-9]+|[0-9a-f]{7,40}))*$\"). It is called through _auto_head_kind (lines 1300-1307) from waste_signals line 1657 (item_auto_kind = _auto_head_kind(item_head)), from waste_signals line 1704 (_auto_head_kind(peer_head or \"\")), and from next_recent_titles line 1337. | severity=MAJOR | confidence=4\n  PROBLEM: The alternatives `[0-9]+` and `[0-9a-f]{7,40}` overlap on all-digit segments of 7 to 40 characters, and the lazy capture can also end at every later \"-\", so a failed match takes 2^k backtracking paths. Python's re module does not memoize.\n  WHY: The author of a fork PR controls the head ref, and nothing checks trust or length before the call. A ref of about 247 characters (\"auto/x\" plus 30 copies of \"-1111111\" plus \"Z\") needs about 2^31 steps, and each such PR costs at least two calls per run. This can push the collect-logs job of workflow-log-analysis.yml past its 135-minute timeout and stop later steps, including the web egress review. Hardening fix: use `[0-9]{1,6}`, return '' when len(head) > 200, and add a fast-return test (about 3 lines).\n- scripts/issue_pr_audit.py:_auto_head_kind, lines 1300-1307 (return match.group(1) if match else \"branch\"), used at lines 1687 and 1704 | severity=NIT | confidence=3\n  PROBLEM: Every `auto/` head that does not fit the pattern gets the kind \"branch\" and the same persisted kind hash, `_auto_kind_hash(\"branch\")`, although such heads are not pipeline heads of one kind.\n  WHY: Unrelated same-title PRs whose lifetimes did not overlap compare as the same kind at line 1704 or 1687, so `_forward_merge_overlap` drops `duplicate_title` for a real duplicate. This only loses an advisory flag, and the test at line 846 asserts \"branch\". Fix: return \"\" (about 1 line).\n- scripts/issue_pr_audit.py:next_recent_titles, lines 1335-1344 (auto_hash = ended_at = \"\" ... by_number[item[\"number\"]] = (fmt_time(created), title_hash(key), heal_fp, heal_group, auto_hash, ended_at)) | severity=NIT | confidence=3\n  PROBLEM: When the head ref is not known (past ISSUE_PR_AUDIT_MAX_DETAIL_ITEMS (500), or the detail read failed), the row replaces the prior `by_number` row without carrying over its `auto_hash` and `ended_at`.\n  WHY: On the next run, the check at line 1687 is skipped, so a later same-kind PR that did not overlap is flagged `duplicate_title` again. This fails toward flagging. Fix: reuse the prior `auto_hash` (index 4) and recompute `ended_at` from `merged_at` or `closed_at` (about 4 lines).\n- TASK COMPLETENESS / INTENT GAPS: NONE. All three items in the issue's \"Change\" list are in the diff (lines 1702-1706; RECENT_TITLE_RE, `_recent_title_row`, `recent_title_peers`; lines 1684-1688), and the tests, README and changelog are present.\n- HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:281; `_auto_head_kind` at lines 1300-1307 | severity=MAJOR | confidence=4\n  PROBLEM: `AUTO_HEAD_KIND_RE` has overlapping alternatives: all-digit suffixes of 7 to 40 characters match both `[0-9]+` and `[0-9a-f]{7,40}`, so a malformed `auto/` ref with many such suffixes causes exponential backtracking.\n  WHY: A contributor-controlled head such as `auto/x-1111111-1111111-...-Z` can use up the scheduled audit job's runtime and stop later steps. Hardening fix: limit the numeric alternative to 1-6 digits (about 1 line).\n- scripts/issue_pr_audit.py:`_auto_head_kind` at lines 1300-1307; same-kind comparison at lines 1701-1706 | severity=NIT | confidence=4\n  PROBLEM: Every `auto/` ref that fails `AUTO_HEAD_KIND_RE` gets the kind \"branch\", so different unrecognized refs compare as the same kind.\n  WHY: For same-title PRs on such heads that did not overlap, `_forward_merge_overlap` suppresses `duplicate_title`, so unrelated PRs escape the audit.\n- scripts/issue_pr_audit.py:`next_recent_titles`, lines 1335-1343 | severity=NIT | confidence=4\n  PROBLEM: When a listed PR has no head ref (its detail was left out by the `max_detail_items` cap), the assignment overwrites the existing `auto_hash` and `ended_at` with empty strings.\n  WHY: A later same-kind PR that did not overlap then sees a state peer without `auto_hash` and falls back to the title-hash comparison, which brings back the false `duplicate_title` flag.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n- HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "2b9bf923d7fa3464b205ff458cbbb45ee29458b76badaab420b41ed1f6ba7ba0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12901,
+    "run_id": "53274733770",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53274733770",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102091540_5cc8caef85",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12901,
+    "run_id": "53274733770"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T09:15:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
