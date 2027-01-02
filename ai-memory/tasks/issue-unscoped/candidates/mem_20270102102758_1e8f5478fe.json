@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/tg_group_pool.py:756-764 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: validate_proposals_detail counts only `float` failures from `validate_item` as shape mismatches, so shaped-kind items rejected as `int_range` are dropped without updating `seen` or `shape_mismatch`.\n  WHY: If every proposal of a shaped kind has an integer outside the generic safe range, `validate_item` returns `int_range` before `shape_ok` runs, so no `TG_GROUP_POOL_DROP` line is emitted and the shell skips the required all-dropped warning; the source severity is NIT, recorded here as low; anthropic_claude-opus-5_5 raised the same root cause only as a hardening suggestion (HARDENING_RISK_SCORE: 1), not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/tg_group_pool.py | validate_proposals_detail, the line `if item_reason == \"float\" and item[\"kind\"] in KIND_SHAPES:`\n  PROBLEM: A shaped-kind item that the generic check rejects for int_range is dropped without being counted for its kind. An example is a telegram_user_id or candidates entry above 2**53-1, which _check_value marks as int_range at lines 353 and 359.\n  WHY: If every item of a kind fails this way, both the TG_GROUP_POOL_DROP line and the all-dropped warning are missing. This is the same silent drop the last run fixed for floats. Reading item[\"kind\"] is equally safe here because int_range also comes only after the key, kind and data checks. Suggested fix: change the condition to `item_reason in (\"float\", \"int_range\")` and update the docstring and the agents.d seen/shape_mismatch wording (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/tg_group_pool.py:validate_proposals_detail, lines 756-764 | severity=NIT | confidence=4\n  PROBLEM: Only `float` failures from `validate_item` are counted as shape mismatches. `int_range` failures for shaped kinds are dropped without updating `seen` or `shape_mismatch`.\n  WHY: If every proposal of a shaped kind contains an integer outside the generic safe range, `validate_item` returns `int_range` before `shape_ok` runs. No `TG_GROUP_POOL_DROP` line is emitted, so the shell does not issue the required all-items-dropped warning.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "187135e9ba1afdb3370d4a9e08243c3e91c5c37340a54d5e4101ea499ce86107",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12919,
+    "run_id": "53282779995",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53282779995",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102102758_1e8f5478fe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12919,
+    "run_id": "53282779995"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-02T10:27:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
