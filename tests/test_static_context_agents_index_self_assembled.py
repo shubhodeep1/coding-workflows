@@ -541,3 +541,52 @@ def test_agents_fragment_documents_the_switch_and_log_prefixes() -> None:
 	assert "LOG_PREFIX.name=STATIC_CONTEXT_SIZE" in text
 	assert "LOG_PREFIX.name=STATIC_CONTEXT_AGENTS" in text
 	assert "STATIC_CONTEXT_AGENTS_MODE" in text
+
+
+def _oversized_agents_text() -> str:
+	parts = ["# Agents\nOVERSIZED_FIRST_SENTINEL\n"]
+	index = 0
+	while sum(len(part) for part in parts) < 600_000:
+		parts.append(f"## Section {index}\n" + "filler architecture text line\n" * 200)
+		index += 1
+	parts.append("## Last section\nOVERSIZED_LAST_SENTINEL\n")
+	return "".join(parts)
+
+
+@pytest.mark.parametrize("site", ["orchestrate", "clarify_respond", "judge"])
+@pytest.mark.parametrize("trim_works", [True, False])
+def test_failed_index_trims_an_oversized_agents_file(site: str, trim_works: bool) -> None:
+	"""Issue #12874: a file over 262144 bytes is trimmed, never inlined whole."""
+	with tempfile.TemporaryDirectory() as tmp:
+		stub = Path(tmp) / "stub.sh"
+		trim_rule = "" if trim_works else 'if [ "${1:-}" = agents-trim ]; then exit 1; fi\n'
+		stub.write_text(
+			'#!/usr/bin/env bash\n'
+			'if [ "${1:-}" = agents-index ]; then exit 2; fi\n'
+			+ trim_rule
+			+ 'exec bash "$(dirname "${BASH_SOURCE[0]}")/real_build_static_context.sh" "$@"\n',
+			encoding="utf-8",
+		)
+		repo_dir = Path(tmp) / "repo"
+		repo_dir.mkdir()
+		root = _repo(str(repo_dir), script_source=stub, lower=False)
+		(root / SITES[site][1]).write_text(_oversized_agents_text(), encoding="utf-8")
+		text, stderr = _run_site(site, root)
+		assert "=== AGENTS.MD ===\n" in text
+		assert "OVERSIZED_LAST_SENTINEL" not in text
+		# One header from the caller; the trim adds a note line, never a second
+		# header, a "trusted copy"/"judge" label or a sandbox claim.
+		assert text.count("=== AGENTS.MD") == (2 if trim_works else 1)
+		assert "trusted copy" not in text and "judge prompt" not in text
+		assert "not readable in this sandbox" not in text
+		if trim_works:
+			assert "=== AGENTS.MD ===\n(trimmed to fit the prompt: " in text
+			assert "=== AGENTS.MD: REMAINING SECTIONS (not inlined) ===\n" in text
+			assert "OVERSIZED_FIRST_SENTINEL" in text
+			assert "trim unavailable" not in stderr
+			assert _size_lines(stderr)[0].endswith(" agents=trimmed")
+		else:
+			assert "OVERSIZED_FIRST_SENTINEL" not in text
+			assert "::warning::Static context agents file over 262144 bytes and trim unavailable; omitted." in stderr
+			assert _size_lines(stderr)[0].endswith(" agents=omitted")
+		assert len(text.encode("utf-8")) < 300_000

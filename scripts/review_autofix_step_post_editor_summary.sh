@@ -42,6 +42,37 @@ clean_marker_must_fix_hold_active()
   [ "${cm_state}" != "clear" ]
 }
 
+# Issue #12765: loads pr_checks_lib.sh for the durable security hold
+# (_pr_unreachable_security_hold, _pr_security_hold_release_post) when it is
+# not loaded yet. Returns 1 when the library is not staged.
+security_hold_lib_loaded()
+{
+  if ! type _pr_unreachable_security_hold >/dev/null 2>&1 && [ -f "${SUPPORT_SCRIPTS_DIR:-}/pr_checks_lib.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${SUPPORT_SCRIPTS_DIR}/pr_checks_lib.sh" >/dev/null 2>&1 || true
+  fi
+  type _pr_unreachable_security_hold >/dev/null 2>&1
+}
+
+# Issue #12765: true while the durable security hold stands for $1 (the
+# clean-marker head) or cannot be read (fail closed), so a restored ledger
+# that lost the entry cannot let a clean marker land. A support directory
+# without pr_checks_lib.sh warns and does not hold here, for the same reason
+# as clean_marker_must_fix_hold_active: every merge path that acts on the
+# clean marker needs that library and fails closed without it.
+clean_marker_security_hold_active()
+{
+  case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) return 1 ;;
+  esac
+  if ! security_hold_lib_loaded; then
+    echo "::warning::pr_checks_lib.sh is not staged; the durable security hold is not checked for the clean marker (the merge paths hold without the library)."
+    return 1
+  fi
+  _pr_unreachable_security_hold "${AUTOFIX_STEP_REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" "${1:-}" >/dev/null || true
+  [ "${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}" != "clear" ]
+}
+
 # Empty-editor-output short-circuit.
 #
 # If the editor produced no structured summary AND no file
@@ -217,8 +248,25 @@ EOF
   if [ "${autofix_empty_failure_reason}" = "provider_unavailable" ]; then
     NOOP_BODY="${NOOP_BODY/produced no output — will retry/paused — model provider unavailable}"
   fi
+  # Issue #12765: this branch exits before the carry block further down, so
+  # a security-hold record whose own POST failed rides on this comment
+  # instead (same guard; the failure marker stays last).
+  if [ -n "${RUNTIME_DIR:-}" ] && [ -e "${RUNTIME_DIR}/review_security_hold_record_failed" ] \
+    && [ -f "${RUNTIME_DIR}/review_security_hold_record_pending.md" ] && [ ! -L "${RUNTIME_DIR}/review_security_hold_record_pending.md" ] \
+    && [ -s "${RUNTIME_DIR}/review_security_hold_record_pending.md" ]; then
+    NOOP_BODY+=$'\n\n'"$(head -c 20000 "${RUNTIME_DIR}/review_security_hold_record_pending.md")"
+    echo "UNREACHABLE_SECURITY_HOLD op=record pr=${PR_NUMBER:-?} entries=$(grep -c '^<!-- ai:security-hold:v1 ' "${RUNTIME_DIR}/review_security_hold_record_pending.md" || true) outcome=carried"
+  fi
   NOOP_BODY+="${AUTOFIX_FAILURE_MARKER_SUFFIX}"
-  gh_retry gh api "repos/${AUTOFIX_STEP_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${NOOP_BODY}" >/dev/null 2>&1 || true
+  if ! gh_retry gh api "repos/${AUTOFIX_STEP_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${NOOP_BODY}" >/dev/null 2>&1; then
+    # Issue #12765: this comment was the only carrier of a security-hold
+    # record whose own POST failed; make the lost record visible (the
+    # pending file stays in place, this job's flag still holds the merge).
+    if [ -n "${RUNTIME_DIR:-}" ] && [ -e "${RUNTIME_DIR}/review_security_hold_record_failed" ] \
+      && [ -s "${RUNTIME_DIR}/review_security_hold_record_pending.md" ]; then
+      echo "::error::UNREACHABLE_SECURITY_HOLD op=record pr=${PR_NUMBER:-?} outcome=carry_failed"
+    fi
+  fi
   echo "AUTOFIX_EDITOR_EMPTY_NOOP=true" >> "$GITHUB_ENV"
   exit 1
 fi
@@ -1009,6 +1057,26 @@ if [ "${editor_summary_is_real}" = "1" ]; then
     END { print status }
   ' 2>/dev/null || true)"
 fi
+# Issue #12765: post the security-hold release that
+# review_security_hold_release_decide (scripts/review_apply_fixes.sh) chose,
+# only for a real editor summary, no commit (a commit moves the head, so the
+# reviewed head is not the PR's head any more), no partial finalize (the
+# soft-deadline, refusal and recoverable-failure paths write a synthetic
+# summary) and the same head.
+security_hold_release_file="${RUNTIME_DIR:-}/review_security_hold_release.tsv"
+if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${security_hold_release_file}" ] && [ ! -L "${security_hold_release_file}" ] && [ -s "${security_hold_release_file}" ]; then
+  security_hold_release_head="$(awk -F '\t' 'NR == 1 { print $2 }' "${security_hold_release_file}" 2>/dev/null | tr 'A-F' 'a-f')"
+  if [ "${editor_summary_is_real}" != "1" ] || [ "${DID_COMMIT:-}" = "true" ] \
+    || [ "${AUTOFIX_PARTIAL_FINALIZE_REQUESTED:-false}" = "true" ] \
+    || ! [[ "${clean_marker_head}" =~ ^[0-9a-f]{40}$ ]] || [ "${security_hold_release_head}" != "${clean_marker_head}" ]; then
+    echo "UNREACHABLE_SECURITY_HOLD op=release pr=${PR_NUMBER:-?} head=${security_hold_release_head:-unknown} entries=0 outcome=skipped"
+  elif security_hold_lib_loaded && type _pr_security_hold_release_post >/dev/null 2>&1; then
+    _pr_security_hold_release_post "${AUTOFIX_STEP_REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" "${clean_marker_head}" "${AUTOFIX_STEP_RUN_ID:-}" "${security_hold_release_file}" \
+      || echo "::warning::Could not post the security-hold release for PR #${PR_NUMBER:-?}; the PR stays held until the next full review of this head."
+  else
+    echo "UNREACHABLE_SECURITY_HOLD op=release pr=${PR_NUMBER:-?} head=${clean_marker_head} entries=0 outcome=skipped"
+  fi
+fi
 if [ "${editor_summary_is_real}" != "1" ]; then
   clean_marker_reason="fallback"
 elif [ -n "${claude_twin_section}" ]; then
@@ -1022,11 +1090,20 @@ elif [ "${sandbox_excluded_nothing_committed}" != "1" ] || [ "${DID_COMMIT:-}" =
 elif [ -n "${sandbox_excluded_marker_suffix}" ] || [ "${sandbox_excluded_findings:-0}" != "0" ]; then
   clean_marker_reason="sandbox_excluded"
 elif [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_all.tsv" ] \
+  && { grep -qixE 'false|0|no|off' <<<"${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" || ! security_hold_lib_loaded; } \
   && awk -F '\t' '$5 == "true" { found = 1 } END { exit !found }' "${RUNTIME_DIR}/review_unreachable_all.tsv" 2>/dev/null; then
   # Issue #10057: an unreachable security finding (ledger UNREACHABLE_SECURITY
   # true, kept across rounds even when no reviewer re-raises it) keeps the PR
   # blocked, so the head is never marked clean while it stands.
   clean_marker_reason="unreachable_security_hold"
+elif [[ "${clean_marker_head}" =~ ^[0-9a-f]{40}$ ]] && clean_marker_security_hold_active "${clean_marker_head}"; then
+  # Issue #12765: the durable record (PR comments) holds even when the
+  # restored ledger has no security entry; unreadable holds too.
+  clean_marker_reason="unreachable_security_hold"
+  # The raw TSV check above is only the fallback for a missing
+  # pr_checks_lib.sh (or the switch off): here a valid release lifts the
+  # sticky entry, while a re-raise (re-posted record) or a TSV entry with no
+  # record still holds.
 elif ! [[ "${clean_marker_head}" =~ ^[0-9a-f]{40}$ ]]; then
   clean_marker_reason="head_unavailable"
 elif ! [[ "${clean_marker_base}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -1252,6 +1329,17 @@ review_blocked_stale_clear_after_clean()
 unreachable_summary_section=""
 if [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_summary.md" ]; then
   unreachable_summary_section=$'\n\n'"$(head -c 20000 "${RUNTIME_DIR}/review_unreachable_summary.md")"
+fi
+# Issue #12765: the security-hold record POST failed earlier in this job
+# (_pr_security_hold_record_post in scripts/pr_checks_lib.sh). Carry the
+# record lines in this comment, so the hold is durable for the poller and
+# later runs too, not only through this job's local flag. Same comment, no
+# extra API call.
+if [ -n "${RUNTIME_DIR:-}" ] && [ -e "${RUNTIME_DIR}/review_security_hold_record_failed" ] \
+  && [ -f "${RUNTIME_DIR}/review_security_hold_record_pending.md" ] && [ ! -L "${RUNTIME_DIR}/review_security_hold_record_pending.md" ] \
+  && [ -s "${RUNTIME_DIR}/review_security_hold_record_pending.md" ]; then
+  unreachable_summary_section="${unreachable_summary_section}"$'\n\n'"$(head -c 20000 "${RUNTIME_DIR}/review_security_hold_record_pending.md")"
+  echo "UNREACHABLE_SECURITY_HOLD op=record pr=${PR_NUMBER:-?} entries=$(grep -c '^<!-- ai:security-hold:v1 ' "${RUNTIME_DIR}/review_security_hold_record_pending.md" || true) outcome=carried"
 fi
 
 if gh_retry gh api repos/${AUTOFIX_STEP_REPOSITORY}/issues/"${PR_NUMBER}"/comments -f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${unreachable_summary_section}${claude_twin_mirror_section}${claude_twin_section}${sandbox_excluded_marker_suffix}${claude_twin_marker_suffix}${clean_marker_suffix}" >/dev/null; then

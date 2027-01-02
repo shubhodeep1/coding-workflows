@@ -38,6 +38,12 @@ fi
 
 type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 
+# Issue #12869: wait and read again (30 s, 120 s, 420 s; at most 570 s per
+# call) when the base-freshness read fails (outcome unknown), instead of
+# deferring at once. Call-scoped on the two _pr_base_fresh_for_merge calls
+# below, never exported, so the library's other callers do not wait.
+REVIEW_EAM_FRESHNESS_UNKNOWN_RETRY_DELAYS="30 120 420"
+
 # Merge-base freshness gate (scripts/pr_checks_lib.sh, operator decision
 # Q35: A): a reviewed head whose base moved under files this PR touches is
 # updated from the base instead of auto-merged, so CI and review run on the
@@ -181,29 +187,40 @@ reviewed_head_is_current_for_labels()
 }
 
 # Issue #10057: a security finding on a path the review editor may not change
-# (ledger STATUS: unreachable with UNREACHABLE_SECURITY: true, written by
-# scripts/review_issue_ledger.sh) keeps the PR blocked. Checked before every
-# path that posts the head-gate success, allows merge labels or enables
-# auto-merge. The durable ledger is the source, so a same-head partial resume
-# keeps the hold; the runtime TSV is read too. Off with
-# REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false (the ledger then has no such
-# entries either). A missing ledger means no hold was ever recorded.
+# keeps the PR blocked. Checked before every path that posts the head-gate
+# success, allows merge labels or enables auto-merge. Issue #12765: the one
+# reader _pr_unreachable_security_hold (scripts/pr_checks_lib.sh) decides for
+# the reviewed head from the durable PR-comment records, the follow-up state
+# and the release markers; a local ledger / runtime TSV security entry with
+# no record holds too (record_missing), so a same-head partial resume keeps
+# the hold. held and unreadable return 0 (hold); a missing library holds
+# (fail closed). Off with REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false.
 review_unreachable_security_hold_active()
 {
-	local hold_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${PR_NUMBER:-0}.txt}"
+	REVIEW_SECURITY_HOLD_STATE="unreadable"
 	case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
-		false|0|no|off) return 1 ;;
+		false|0|no|off) REVIEW_SECURITY_HOLD_STATE="clear"; return 1 ;;
 	esac
-	if [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_all.tsv" ] \
-		&& awk -F '\t' '$5 == "true" { found = 1 } END { exit !found }' "${RUNTIME_DIR}/review_unreachable_all.tsv" 2>/dev/null; then
+	if ! type _pr_unreachable_security_hold >/dev/null 2>&1; then
+		echo "::warning::pr_checks_lib.sh is not loaded; the security hold cannot be read, so the merge of PR #${PR_NUMBER:-?} is held (fail closed)."
 		return 0
 	fi
-	[ -f "${hold_ledger}" ] || return 1
-	awk '/^=== ENTRY / { st = 0; sec = 0 } /^STATUS: unreachable$/ { st = 1 } /^UNREACHABLE_SECURITY: true$/ { sec = 1 } /^=== END ENTRY ===$/ { if (st && sec) found = 1 } END { exit !found }' "${hold_ledger}" 2>/dev/null
+	_pr_unreachable_security_hold "${GITHUB_REPOSITORY:-}" "${PR_NUMBER:-}" "${INITIAL_HEAD_SHA:-}" >/dev/null || true
+	REVIEW_SECURITY_HOLD_STATE="${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}"
+	# Issue #12765: a local security entry with no durable record holds and
+	# this run writes the missing record (the hold stands either way).
+	if [ "${PR_UNREACHABLE_SECURITY_HOLD_REASON:-}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+		_pr_security_hold_record_missing_post "${GITHUB_REPOSITORY:-}" "${PR_NUMBER:-}" >/dev/null 2>&1 || true
+	fi
+	[ "${REVIEW_SECURITY_HOLD_STATE}" != "clear" ]
 }
 if review_unreachable_security_hold_active; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA:-unknown} action=refuse reason=unreachable_security_hold"
-	echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: a security finding on a file the review editor may not change is still open (review ledger status unreachable, security hold). It is tracked in the PR's follow-up issue; the PR stays open."
+	if [ "${REVIEW_SECURITY_HOLD_STATE:-unreadable}" = "held" ]; then
+		echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: a security finding on a file the review editor may not change is still open (security hold, reason ${PR_UNREACHABLE_SECURITY_HOLD_REASON:-unknown}, follow-up #${PR_UNREACHABLE_SECURITY_HOLD_FOLLOWUP:-0}, tracker #${PR_UNREACHABLE_SECURITY_HOLD_TRACKER:-0}). The hold ends when the follow-up is closed as completed and a full review of the current head no longer raises it; the PR stays open."
+	else
+		echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: the security-hold state could not be read (reason ${PR_UNREACHABLE_SECURITY_HOLD_REASON:-library_unavailable}), so the merge is held for this attempt (fail closed); the PR stays open."
+	fi
 	# Auto-merge armed by an earlier round would still fire once checks pass,
 	# and the head gate withdraws it only on synchronize. Withdraw it here
 	# (best effort: one PR read, plus the disable call only when armed).
@@ -498,7 +515,7 @@ PR_CHECKS_HEAD_REF="${_orch_pr_head_ref}"
 # "updated, waiting" (the helper hands the PR to a review run).
 _orch_pr_base_ref="$(printf '%s' "${_ORCH_PR_META_JSON}" | jq -r '.base.ref // ""' 2>/dev/null || echo "")"
 if ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
-	&& ! { MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL="${_mc_fast_skip_label}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
+	&& ! { PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${REVIEW_EAM_FRESHNESS_UNKNOWN_RETRY_DELAYS}" MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL="${_mc_fast_skip_label}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=defer reason=$(base_freshness_defer_reason)"
 	# Issue #12389: no stand-down line when this step updated the branch itself.
 	[ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "accepted" ] || [ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
@@ -509,7 +526,7 @@ if ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<
 	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "release_gate_hold" ]; then
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: a release-mode test-and-mark-stable.yml run for ${_orch_pr_base_ref:-the base} is in flight; merge deferred until it ends (the review sweep or the next review round retries)."
 	else
-		echo "Auto-merge not enabled for PR #${PR_NUMBER}: base freshness could not be verified (${PR_BASE_FRESHNESS_LAST_REASON:-unknown}); no branch update was requested. The review sweep or the next review round retries."
+		echo "Auto-merge not enabled for PR #${PR_NUMBER}: base freshness could not be verified (${PR_BASE_FRESHNESS_LAST_REASON:-unknown}); no branch update was requested. Stall recovery or the next review round picks the PR up."
 	fi
 	exit 0
 fi
@@ -552,7 +569,7 @@ _auto_merge_open_guard_head="${INITIAL_HEAD_SHA}"
 # opts in too (call-scoped PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true).
 if [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \
 	&& ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
-	&& ! { MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL="${_mc_fast_skip_label}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
+	&& ! { PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${REVIEW_EAM_FRESHNESS_UNKNOWN_RETRY_DELAYS}" MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL="${_mc_fast_skip_label}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=defer reason=$(base_freshness_defer_reason)"
 	# Issue #12389: no stand-down line when this step updated the branch itself.
 	[ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "accepted" ] || [ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
@@ -563,7 +580,7 @@ if [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \
 	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "release_gate_hold" ]; then
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: a release-mode test-and-mark-stable.yml run for ${_orch_pr_base_ref:-the base} is in flight; merge deferred until it ends (the review sweep or the next review round retries)."
 	else
-		echo "Auto-merge not enabled for PR #${PR_NUMBER}: base freshness could not be verified after the checks wait (${PR_BASE_FRESHNESS_LAST_REASON:-unknown}); no branch update was requested. The review sweep or the next review round retries."
+		echo "Auto-merge not enabled for PR #${PR_NUMBER}: base freshness could not be verified after the checks wait (${PR_BASE_FRESHNESS_LAST_REASON:-unknown}); no branch update was requested. Stall recovery or the next review round picks the PR up."
 	fi
 	exit 0
 fi

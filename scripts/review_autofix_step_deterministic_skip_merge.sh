@@ -48,6 +48,13 @@ gh_retry() {
   done
 }
 
+# Issue #12869: wait and read again (30 s, 120 s, 420 s; at most 570 s per
+# call) when the base-freshness read fails (outcome unknown), instead of
+# deferring at once: a det-skip PR may never get another review run.
+# Call-scoped on the four _pr_base_fresh_for_merge calls below, never
+# exported, so the library's other callers do not wait.
+DET_SKIP_FRESHNESS_UNKNOWN_RETRY_DELAYS="30 120 420"
+
 ensure_label_exists() {
   local label="$1" repo="$2" color="$3" desc="$4"
   gh_retry gh label create "${label}" --repo "${repo}" --color "${color}" --description "${desc}" >/dev/null 2>&1 || true
@@ -233,6 +240,34 @@ deterministic_skip_must_fix_hold_active()
   return 0
 }
 
+# Issue #12765: true while the #10057 security hold stands for the
+# gate-observed head or cannot be read, including an unverified support
+# checkout or a missing library (fail closed). The one reader is
+# _pr_unreachable_security_hold (scripts/pr_checks_lib.sh): durable
+# PR-comment records, the follow-up state and the release markers. Checked
+# before the must-fix hold. REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns it
+# off (the deterministic-skip-merge job maps the repository variable).
+deterministic_skip_security_hold_active()
+{
+  DET_SKIP_SECURITY_HOLD_STATE="unreadable"
+  DET_SKIP_SECURITY_HOLD_REASON="library_unavailable"
+  case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) DET_SKIP_SECURITY_HOLD_STATE="clear"; return 1 ;;
+  esac
+  if [ "${freshness_helper_verified}" = "true" ] && type _pr_unreachable_security_hold >/dev/null 2>&1; then
+    _pr_unreachable_security_hold "${REPOSITORY}" "${PR_NUMBER}" "${PR_HEAD_SHA:-}" >/dev/null || true
+    DET_SKIP_SECURITY_HOLD_STATE="${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}"
+    DET_SKIP_SECURITY_HOLD_REASON="${PR_UNREACHABLE_SECURITY_HOLD_REASON:-unknown}"
+    # A local security entry with no durable record holds, and this run writes
+    # the missing record (issue #12765). This job restores no ledger or runtime
+    # TSV today, so the writer finds no rows and posts nothing.
+    if [ "${DET_SKIP_SECURITY_HOLD_REASON}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+      _pr_security_hold_record_missing_post "${REPOSITORY}" "${PR_NUMBER}" >/dev/null 2>&1 || true
+    fi
+  fi
+  [ "${DET_SKIP_SECURITY_HOLD_STATE}" != "clear" ]
+}
+
 deterministic_skip_head_ref_is_integration_pr()
 {
   local deterministic_skip_pattern_match_rc
@@ -269,6 +304,12 @@ elif [[ "${PR_HEAD_REF}" =~ ^auto/update-workflows-[0-9a-f]{12}(-r[2-5])?$ ]]; t
   # Consumer-updater PRs (#7004): only update_workflows.yml's verify job enables auto-merge.
   auto_merge_summary="SUPPRESSED (consumer-updater PR head ref '${PR_HEAD_REF}'; the update_workflows.yml verify job owns the merge)"
   echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA:-unknown} action=refuse reason=updater_pr_verify_job_owns_merge"
+elif deterministic_skip_security_hold_active; then
+  # Issue #12765: no merge labels and no auto-merge while an unreachable
+  # security finding holds the PR (or its state is unreadable).
+  auto_merge_summary="REFUSED (unreachable security hold: ${DET_SKIP_SECURITY_HOLD_STATE}, reason ${DET_SKIP_SECURITY_HOLD_REASON})"
+  echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA:-unknown} action=refuse reason=unreachable_security_hold"
+  echo "::warning::Deterministic-skip merge refused for PR #${PR_NUMBER}: a security finding on a file the review editor may not change holds the merge (state ${DET_SKIP_SECURITY_HOLD_STATE}, reason ${DET_SKIP_SECURITY_HOLD_REASON}). It ends when the follow-up is closed as completed and a full review of the current head no longer raises it."
 elif deterministic_skip_must_fix_hold_active; then
   # Issue #12533: no merge labels and no auto-merge while a must-fix
   # follow-up routed to this PR's head branch is open (or unreadable).
@@ -304,7 +345,7 @@ elif [ -n "${PR_HEAD_REF}" ] && <<<"${PR_HEAD_REF}" grep -Eq '^auto/forward-merg
     if ! det_skip_merge_open_guard start; then
       # #10260: closed, draft or moved before the lease or a branch update.
       :
-    elif ! PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" "" && ! { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${REPOSITORY}" "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}" && PR_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; then
+    elif ! PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${DET_SKIP_FRESHNESS_UNKNOWN_RETRY_DELAYS}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" "" && ! { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${REPOSITORY}" "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}" && PR_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; then
       if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
         auto_merge_summary="DEFERRED (base moved under this PR's files; branch update requested, the synchronize run re-validates)"
         echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=base_moved_overlap"
@@ -312,7 +353,7 @@ elif [ -n "${PR_HEAD_REF}" ] && <<<"${PR_HEAD_REF}" grep -Eq '^auto/forward-merg
         auto_merge_summary="DEFERRED (waiting for the merge lease held by or queued for PR #${MERGE_LEASE_BLOCKER:-?}; the merge-train release re-dispatches this PR when the lease is granted)"
         echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=merge_lease_wait"
       else
-        auto_merge_summary="DEFERRED (base freshness could not be verified; no branch update requested, the review sweep retries)"
+        auto_merge_summary="DEFERRED (base freshness could not be verified after retries; no branch update requested; stall recovery picks the PR up)"
         echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=base_freshness_unknown"
       fi
     elif ! _pr_wait_for_required_checks "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_REF:-}"; then
@@ -322,7 +363,7 @@ elif [ -n "${PR_HEAD_REF}" ] && <<<"${PR_HEAD_REF}" grep -Eq '^auto/forward-merg
       # #10260: one live read after the checks wait, before the post-wait
       # freshness/lease re-check and the merge call.
       :
-    elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null && ! _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" ""; then
+    elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null && ! PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${DET_SKIP_FRESHNESS_UNKNOWN_RETRY_DELAYS}" _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" ""; then
       if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
         auto_merge_summary="DEFERRED (base moved during the checks wait; branch update requested)"
         echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=base_moved_overlap"
@@ -330,7 +371,7 @@ elif [ -n "${PR_HEAD_REF}" ] && <<<"${PR_HEAD_REF}" grep -Eq '^auto/forward-merg
         auto_merge_summary="DEFERRED (waiting for the merge lease held by or queued for PR #${MERGE_LEASE_BLOCKER:-?}; the merge-train release re-dispatches this PR when the lease is granted)"
         echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=merge_lease_wait"
       else
-        auto_merge_summary="DEFERRED (base freshness could not be verified; no branch update requested, the review sweep retries)"
+        auto_merge_summary="DEFERRED (base freshness could not be verified after retries; no branch update requested; stall recovery picks the PR up)"
         echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=base_freshness_unknown"
       fi
     elif ! det_skip_followup_merge_guard; then
@@ -357,7 +398,7 @@ else
   if ! det_skip_merge_open_guard start; then
     # #10260: closed, draft or moved before the lease or a branch update.
     :
-  elif ! PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" "" && ! { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${REPOSITORY}" "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}" && PR_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; then
+  elif ! PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${DET_SKIP_FRESHNESS_UNKNOWN_RETRY_DELAYS}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" "" && ! { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${REPOSITORY}" "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}" && PR_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; then
     if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
       auto_merge_summary="DEFERRED (base moved under this PR's files; branch update requested, the synchronize run re-validates)"
       echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=base_moved_overlap"
@@ -365,7 +406,7 @@ else
       auto_merge_summary="DEFERRED (waiting for the merge lease held by or queued for PR #${MERGE_LEASE_BLOCKER:-?}; the merge-train release re-dispatches this PR when the lease is granted)"
       echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=merge_lease_wait"
     else
-      auto_merge_summary="DEFERRED (base freshness could not be verified; no branch update requested, the review sweep retries)"
+      auto_merge_summary="DEFERRED (base freshness could not be verified after retries; no branch update requested; stall recovery picks the PR up)"
       echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=base_freshness_unknown"
     fi
   elif ! _pr_wait_for_required_checks "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_REF:-}"; then
@@ -375,7 +416,7 @@ else
     # #10260: one live read after the checks wait, before the post-wait
     # freshness/lease re-check and the merge call.
     :
-  elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null && ! _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" ""; then
+  elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null && ! PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${DET_SKIP_FRESHNESS_UNKNOWN_RETRY_DELAYS}" _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" ""; then
     if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
       auto_merge_summary="DEFERRED (base moved during the checks wait; branch update requested)"
       echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=base_moved_overlap"
@@ -383,7 +424,7 @@ else
       auto_merge_summary="DEFERRED (waiting for the merge lease held by or queued for PR #${MERGE_LEASE_BLOCKER:-?}; the merge-train release re-dispatches this PR when the lease is granted)"
       echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=merge_lease_wait"
     else
-      auto_merge_summary="DEFERRED (base freshness could not be verified; no branch update requested, the review sweep retries)"
+      auto_merge_summary="DEFERRED (base freshness could not be verified after retries; no branch update requested; stall recovery picks the PR up)"
       echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=defer reason=base_freshness_unknown"
     fi
   elif ! det_skip_followup_merge_guard; then

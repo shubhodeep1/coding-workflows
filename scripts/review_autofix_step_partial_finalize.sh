@@ -352,8 +352,11 @@ def optional_path(name: str) -> Path | None:
 def rearm_reason(name: str) -> str:
     # Issue #12039: the reason the gate re-armed this head's chain of rounds
     # (set by the restore step); anything else is stored as "".
+    # Issue #12765: security_hold_resume is the security-hold sweep's
+    # dispatch; keep this list in step with ALLOWED_REARM_REASONS in
+    # scripts/review_autofix_step_restore_partial_resume.sh.
     raw = os.environ.get(name, "").strip()
-    return raw if raw in ("force_review", "final_ci_failed", "stall_retrigger") else ""
+    return raw if raw in ("force_review", "final_ci_failed", "stall_retrigger", "security_hold_resume") else ""
 
 
 def prune_same_head_round_dirs(marker_root: Path, head_sha: str) -> tuple[int, bool]:

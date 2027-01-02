@@ -7,7 +7,8 @@ two legs still took 85 and 78 minutes (run 50933949825), so #11674 runs
 5 orchestrate-poll legs (CI's group split) and 6 unit-tests legs (the
 `NR % total == index` slice of scripts/release_gate_validate_scripts_leg.sh's
 command list), keeping the job id, step names and the aggregate result
-`validate` waits on.
+`validate` waits on. #12880 raised the orchestrate-poll legs to 8 after run
+53180218556 had orchestrate-poll leg 2 at 33m48s of 45 minutes.
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ GATE = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
 LEG_SCRIPT = REPO_ROOT / "scripts" / "release_gate_validate_scripts_leg.sh"
 LEGS = ["orchestrate-poll", "unit-tests"]
 # #11674: legs per suite; the step env counts must match these.
-POLL_LEGS = 5
+# #12880: 5 -> 8 orchestrate-poll legs.
+POLL_LEGS = 8
 UNIT_LEGS = 6
 LEG_COUNTS = {"orchestrate-poll": POLL_LEGS, "unit-tests": UNIT_LEGS}
 TIMEOUT_MINUTES = 45
@@ -38,6 +40,9 @@ LEG_TARGET_MINUTES = 25
 # 51341789738, see the timeout comment in test-and-mark-stable.yml) is above
 # it. The timeout must still keep 25% headroom over the top of that estimate.
 LONGEST_LEG_ESTIMATE_MINUTES_11819 = 34
+# #12880: run 53180218556 had orchestrate-poll leg 2 at 33m48s with 5 legs;
+# with 8 legs the longest orchestrate-poll leg is about 33.8 x 5/8 = 21 min.
+LONGEST_LEG_ESTIMATE_MINUTES_12880 = 21
 # #11819: each promote-cycle file is its own entry; the tail order sets these
 # legs so the two heavy files run apart on the legs with the most headroom
 # (run 51341789738).
@@ -229,11 +234,13 @@ def test_job_is_an_eleven_leg_matrix_with_a_45_minute_budget() -> None:
 	assert job["timeout-minutes"] == TIMEOUT_MINUTES
 	assert job["timeout-minutes"] >= 1.25 * LEG_TARGET_MINUTES
 	assert job["timeout-minutes"] >= 1.25 * LONGEST_LEG_ESTIMATE_MINUTES_11819
+	assert job["timeout-minutes"] >= 1.25 * LONGEST_LEG_ESTIMATE_MINUTES_12880
 	assert "name" not in job, "a job name would change the leg names budget watch and operator tooling match"
 	strategy = job["strategy"]
 	expected = [{"leg": leg, "index": index} for leg in LEGS for index in range(LEG_COUNTS[leg])]
 	assert strategy["matrix"] == {"include": expected}
-	assert strategy["max-parallel"] == POLL_LEGS + UNIT_LEGS == 11
+	# 14 legs since #12880 (8 orchestrate-poll + 6 unit-tests); the name keeps "eleven" (§10).
+	assert strategy["max-parallel"] == POLL_LEGS + UNIT_LEGS == 14
 	assert strategy["fail-fast"] is False
 
 
@@ -400,7 +407,7 @@ def test_timeout_comment_keeps_history_and_records_the_split() -> None:
 	assert "#10220" in comment
 	assert "max-parallel: 2" in comment
 	assert "scripts/ci_budget_watch.py" in comment
-	for marker in ("#11674", "50933949825", "50870271514", "max-parallel: 11", "#11819", "51341789738", "#12066", "51869967899"):
+	for marker in ("#11674", "50933949825", "50870271514", "max-parallel: 11", "#11819", "51341789738", "#12066", "51869967899", "#12880", "53180218556"):
 		assert marker in comment, marker
 
 

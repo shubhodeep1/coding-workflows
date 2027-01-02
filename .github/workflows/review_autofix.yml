@@ -3447,6 +3447,9 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           TOOL_CALL_BUDGET_JUDGE: ${{ vars.TOOL_CALL_BUDGET_JUDGE || '60' }}
           REVIEW_CONVERGENCE_AUTOFIX_COUNT: ${{ steps.retrigger_guard.outputs.autofix_iteration }}
+          # Issue #12765: only a full review (no delta base, no resolution-only
+          # remerge diff) may release a security hold.
+          REVIEW_SECURITY_HOLD_REVIEW_SCOPE: ${{ needs.gate.outputs.review_remerge_head != '' && 'remerge' || (needs.gate.outputs.review_diff_base_sha == '' && 'full' || 'delta') }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_apply_fixes_editor.sh"
           [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_apply_fixes_editor.sh"
