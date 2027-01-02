@@ -673,6 +673,131 @@ MERGE_DETECT_RESULT_LINE = re.compile(
 )
 MERGE_DETECT_RESULT_RC_MAX = 255
 MERGE_DETECT_RESULT_LINE_MAX = 100000
+# workflow-optimization-2027-01-01-3 R2/C1 (Refs #12924): failure reasons that
+# plan_autopilot.py and the integration-ref resolve steps log at the source.
+# Head of both lines: optional Actions timestamp, then an optional
+# error/warning/notice annotation (live "::x::" or archived "##[x]" form).
+# Anchored at both ends and used with fullmatch on the stripped line, like
+# IMPLEMENT_RUN_RESULT_LINE, so "+ echo" traces and echoed script text never
+# match; bounded quantifiers keep the match linear.
+FAILURE_REASON_LINE_HEAD = (
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?"
+    r"(?:::error::|::warning::|::notice::|##\[error\]|##\[warning\]|##\[notice\])?"
+)
+# scripts/plan_autopilot.py log_line():
+#   PLAN_AUTOPILOT outcome=<token> reason=<token> [stage=<token>] [k=v ...]
+# The literal space after PLAN_AUTOPILOT keeps the longer prefixes
+# (PLAN_AUTOPILOT_DECISION, _GUARD_HOLD, _AUTO_DECIDE, _AUDIT_SIZE,
+# _PROJECT_WAIT, ...) from ever matching.
+PLAN_AUTOPILOT_RESULT_PREFIX = "PLAN_AUTOPILOT outcome="
+PLAN_AUTOPILOT_RESULT_LINE = re.compile(
+    FAILURE_REASON_LINE_HEAD
+    + r"PLAN_AUTOPILOT (outcome=\S{1,64}(?: [a-z_]{1,32}=\S{0,128}){0,16})$"
+)
+# Closed token sets read from the emitters (tests check them against
+# scripts/plan_autopilot.py and .github/workflows/orchestrate_poll.yml).
+# Any other token becomes "other".
+PLAN_AUTOPILOT_OUTCOMES = frozenset({
+    "skip",
+    "error",
+    "dispatched",
+    "maintenance_pr",
+    "no_change",
+    "idle_all_done",
+    "idle_blocked",
+})
+PLAN_AUTOPILOT_ERROR_OUTCOMES = frozenset({"error"})
+PLAN_AUTOPILOT_STAGES = frozenset({"collect", "audit", "apply", "decisions", "dispatch"})
+PLAN_AUTOPILOT_REASONS = frozenset({
+    # ApplyError reasons.
+    "diff_outside_allowlist",
+    "diff_unparsable",
+    "git_failed",
+    "no_result",
+    "pr_body_lint",
+    "push_failed",
+    "result_mismatch",
+    # _audit_fail reasons (engine_rc_<rc> is matched by pattern below).
+    "no_output",
+    "prompt_render",
+    "result_invalid",
+    "timeout",
+    # Other error paths.
+    "read_failed",
+    "write_failed",
+    "dispatch_failed",
+    "audit_incomplete",
+    "unknown",
+    # run_gate reasons, plus support_missing from orchestrate_poll.yml.
+    "no_plans",
+    "no_orchestrator",
+    "project_open",
+    "maintenance_pr_open",
+    "dispatch_pending",
+    "stale_checkout",
+    "own_maintenance_only",
+    "idle",
+    "support_missing",
+    # decide_outcome skip/result reasons.
+    "default_branch_moved",
+    "capacity_wait",
+    "recommendation",
+    "changes",
+    "not_dispatched",
+    "no_open_plans",
+    "no_candidate",
+    # run_dispatch skip reasons.
+    "no_recommendation",
+    "plan_decision_waiting",
+    "recommended_plan_edited",
+    "recommended_plan_in_flight",
+    "recommended_plan_missing",
+    "none",
+})
+PLAN_AUTOPILOT_ENGINE_RC_REASON_RE = re.compile(r"engine_rc_([0-9]{1,3})")
+PLAN_AUTOPILOT_ENGINE_RC_MAX = 255
+# INTEGRATION_REF_RESOLVE lines printed by the "Resolve integration ref" steps
+# of plan.yml, clarify.yml, implement.yml, orchestrate_clarify_respond.yml and
+# validate.yml, and by scripts/resolve_integration_ref.sh. reason= sits at
+# different positions (or is absent), and several lines end with free text
+# after ";", so reason is read from the bounded tail separately.
+# INTEGRATION_REF_RESOLVE_RETRY never matches (needs " outcome=").
+INTEGRATION_REF_RESOLVE_PREFIX = "INTEGRATION_REF_RESOLVE outcome="
+INTEGRATION_REF_RESOLVE_LINE = re.compile(
+    FAILURE_REASON_LINE_HEAD
+    + r"INTEGRATION_REF_RESOLVE outcome=([^\s;]{1,64})((?:[ ;].{0,480})?)$"
+)
+INTEGRATION_REF_RESOLVE_REASON_RE = re.compile(r"(?:^| )reason=([^\s;]*)")
+INTEGRATION_REF_OUTCOMES = frozenset({
+    "resolver_unavailable",
+    "rate_limited",
+    "hold_failed",
+    "skip",
+    "held",
+    "deferred",
+    "api_unavailable",
+    "released",
+})
+INTEGRATION_REF_ERROR_OUTCOMES = frozenset({
+    "resolver_unavailable",
+    "rate_limited",
+    "hold_failed",
+    "api_unavailable",
+})
+INTEGRATION_REF_REASONS = frozenset({
+    "pin_failed",
+    "script_missing",
+    "stage_failed",
+    "identity_unavailable",
+    "comments_unavailable",
+    "comment_failed",
+    "label_failed",
+    "label_missing",
+    "label_missing_untrusted_comment",
+    "rate_limited",
+    "none",
+})
+FAILURE_REASON_OTHER_TOKEN = "other"
 # Loose head of a marker line (optional Actions timestamp, optional warning
 # annotation): _last_marker_match uses it to pick the LAST marker line before
 # the strict pattern is applied, so a malformed last line drops the field
@@ -1197,6 +1322,63 @@ def _cached_merge_detect_result(row: dict[str, Any] | None) -> dict[str, Any] | 
     if not isinstance(row, dict):
         return None
     return _sanitized_merge_detect_result(row.get("merge_detect_result"))
+
+
+def _plan_autopilot_reason_allowed(value: Any) -> bool:
+    """True for an allowlisted plan-autopilot reason, "other", or engine_rc_<0..255>."""
+    if not isinstance(value, str):
+        return False
+    if value in PLAN_AUTOPILOT_REASONS or value == FAILURE_REASON_OTHER_TOKEN:
+        return True
+    engine_rc = PLAN_AUTOPILOT_ENGINE_RC_REASON_RE.fullmatch(value)
+    return engine_rc is not None and int(engine_rc.group(1)) <= PLAN_AUTOPILOT_ENGINE_RC_MAX
+
+
+def _sanitized_plan_autopilot(value: Any) -> dict[str, Any] | None:
+    """Rebuild a plan_autopilot dict holding only outcome, reason and stage
+    (Refs #12924). Each value must be in its allowlist or be "other"; stage may
+    also be "none". Returns None when any field fails."""
+    if not isinstance(value, dict):
+        return None
+    outcome = value.get("outcome")
+    reason = value.get("reason")
+    stage = value.get("stage")
+    if not isinstance(outcome, str) or (outcome not in PLAN_AUTOPILOT_OUTCOMES and outcome != FAILURE_REASON_OTHER_TOKEN):
+        return None
+    if not _plan_autopilot_reason_allowed(reason):
+        return None
+    if not isinstance(stage, str) or (stage not in PLAN_AUTOPILOT_STAGES and stage not in ("none", FAILURE_REASON_OTHER_TOKEN)):
+        return None
+    return {"outcome": outcome, "reason": reason, "stage": stage}
+
+
+def _cached_plan_autopilot(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's plan_autopilot (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_plan_autopilot(row.get("plan_autopilot"))
+
+
+def _sanitized_integration_ref(value: Any) -> dict[str, Any] | None:
+    """Rebuild an integration_ref dict holding only outcome and reason
+    (Refs #12924). Each value must be in its allowlist or be "other".
+    Returns None when any field fails."""
+    if not isinstance(value, dict):
+        return None
+    outcome = value.get("outcome")
+    reason = value.get("reason")
+    if not isinstance(outcome, str) or (outcome not in INTEGRATION_REF_OUTCOMES and outcome != FAILURE_REASON_OTHER_TOKEN):
+        return None
+    if not isinstance(reason, str) or (reason not in INTEGRATION_REF_REASONS and reason != FAILURE_REASON_OTHER_TOKEN):
+        return None
+    return {"outcome": outcome, "reason": reason}
+
+
+def _cached_integration_ref(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's integration_ref (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_integration_ref(row.get("integration_ref"))
 
 
 def _heal_prompt_count_field(value: Any, maximum: int) -> int | str | None:
@@ -2290,7 +2472,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s", "claude_cost_by_step"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s", "claude_cost_by_step", "plan_autopilot", "integration_ref"):
         row.pop(key, None)
     # Refs #12731: flat pre-push gate timing fields are log-derived too.
     for key in PREPUSH_GATE_TIMING_RUN_FIELDS:
@@ -2655,6 +2837,12 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_merge_detect_result = _cached_merge_detect_result(cached_row)
     if carried_merge_detect_result is not None:
         row["merge_detect_result"] = carried_merge_detect_result
+    carried_plan_autopilot = _cached_plan_autopilot(cached_row)
+    if carried_plan_autopilot is not None:
+        row["plan_autopilot"] = carried_plan_autopilot
+    carried_integration_ref = _cached_integration_ref(cached_row)
+    if carried_integration_ref is not None:
+        row["integration_ref"] = carried_integration_ref
     carried_heal_prompt = _cached_heal_prompt(cached_row)
     if carried_heal_prompt is not None:
         row["heal_prompt"] = carried_heal_prompt
@@ -5082,6 +5270,126 @@ def _apply_merge_detect_result_from_full_logs(run: dict[str, Any], full_logs: li
         run.pop("merge_detect_result", None)
 
 
+def _failure_reason_marker_lines(full_logs: Any, prefix: str, line_re: "re.Pattern[str]") -> list["re.Match[str]"]:
+    """Every fullmatch of line_re, in full_logs order, over the steps whose
+    content contains prefix (Refs #12924)."""
+    matches: list["re.Match[str]"] = []
+    if not isinstance(full_logs, list):
+        return matches
+    for step in full_logs:
+        if not isinstance(step, dict):
+            continue
+        content = step.get("content")
+        if not isinstance(content, str) or prefix not in content:
+            continue
+        for line in content.splitlines():
+            match = line_re.fullmatch(line.rstrip())
+            if match is not None:
+                matches.append(match)
+    return matches
+
+
+def _plan_autopilot_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse PLAN_AUTOPILOT outcome= lines into {outcome, reason, stage}
+    (Refs #12924).
+
+    Tokens outside the allowlists become "other"; a missing reason or stage
+    (or stage=none) gives "none". A line with a duplicate key or a token with
+    no "=" is skipped. The last error-outcome line decides, else the last
+    line. When the deciding line has no stage, the stage of the last error
+    line with a real stage and the same reason is used (the report step
+    repeats the apply/audit error without stage=). Returns None when no line
+    matched. Fails open: any error yields None.
+    """
+    try:
+        entries: list[dict[str, str]] = []
+        for match in _failure_reason_marker_lines(full_logs, PLAN_AUTOPILOT_RESULT_PREFIX, PLAN_AUTOPILOT_RESULT_LINE):
+            fields: dict[str, str] = {}
+            valid = True
+            for token in match.group(1).split(" "):
+                key, sep, value = token.partition("=")
+                if not sep or key in fields:
+                    valid = False
+                    break
+                fields[key] = value
+            if not valid:
+                continue
+            outcome = fields.get("outcome", "")
+            if outcome not in PLAN_AUTOPILOT_OUTCOMES:
+                outcome = FAILURE_REASON_OTHER_TOKEN
+            reason = fields.get("reason", "none")
+            if not _plan_autopilot_reason_allowed(reason):
+                reason = FAILURE_REASON_OTHER_TOKEN
+            stage = fields.get("stage", "none")
+            if stage != "none" and stage not in PLAN_AUTOPILOT_STAGES:
+                stage = FAILURE_REASON_OTHER_TOKEN
+            entries.append({"outcome": outcome, "reason": reason, "stage": stage})
+        if not entries:
+            return None
+        error_entries = [entry for entry in entries if entry["outcome"] in PLAN_AUTOPILOT_ERROR_OUTCOMES]
+        deciding = dict(error_entries[-1] if error_entries else entries[-1])
+        if deciding["stage"] == "none":
+            for entry in reversed(error_entries):
+                if entry["stage"] in PLAN_AUTOPILOT_STAGES and entry["reason"] == deciding["reason"]:
+                    deciding["stage"] = entry["stage"]
+                    break
+        return _sanitized_plan_autopilot(deciding)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _integration_ref_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse INTEGRATION_REF_RESOLVE outcome= lines into {outcome, reason}
+    (Refs #12924). Tokens outside the allowlists become "other"; a line with no
+    reason= gives "none". The last error-outcome line decides, else the last
+    line. Returns None when no line matched. Fails open: any error yields None."""
+    try:
+        entries: list[dict[str, str]] = []
+        for match in _failure_reason_marker_lines(full_logs, INTEGRATION_REF_RESOLVE_PREFIX, INTEGRATION_REF_RESOLVE_LINE):
+            outcome = match.group(1)
+            if outcome not in INTEGRATION_REF_OUTCOMES:
+                outcome = FAILURE_REASON_OTHER_TOKEN
+            reason_match = INTEGRATION_REF_RESOLVE_REASON_RE.search(match.group(2))
+            reason = "none" if reason_match is None else reason_match.group(1)
+            if reason not in INTEGRATION_REF_REASONS:
+                reason = FAILURE_REASON_OTHER_TOKEN
+            entries.append({"outcome": outcome, "reason": reason})
+        if not entries:
+            return None
+        error_entries = [entry for entry in entries if entry["outcome"] in INTEGRATION_REF_ERROR_OUTCOMES]
+        return _sanitized_integration_ref(error_entries[-1] if error_entries else entries[-1])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_plan_autopilot_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["plan_autopilot"] for a trusted-origin run with a matching line; otherwise drop the key."""
+    autopilot_result: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        autopilot_result = _plan_autopilot_from_full_logs(full_logs)
+    if autopilot_result is not None:
+        run["plan_autopilot"] = autopilot_result
+    else:
+        run.pop("plan_autopilot", None)
+
+
+def _apply_integration_ref_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["integration_ref"] for a trusted-origin run with a matching line; otherwise drop the key."""
+    integration_result: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        integration_result = _integration_ref_from_full_logs(full_logs)
+    if integration_result is not None:
+        run["integration_ref"] = integration_result
+    else:
+        run.pop("integration_ref", None)
+
+
 def _heal_prompt_value(group: str) -> int | str:
     """Turn a matched digit group into an int; keep "unknown" as a string."""
     return "unknown" if group == "unknown" else int(group)
@@ -5502,6 +5810,8 @@ def export_categorized_logs(
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_auto_merge_wait_from_full_logs(run, full_logs)
                 _apply_merge_detect_result_from_full_logs(run, full_logs)
+                _apply_plan_autopilot_from_full_logs(run, full_logs)
+                _apply_integration_ref_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
                 _apply_prepush_gate_timing_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
@@ -5916,6 +6226,16 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["merge_detect_result"] = reused_merge_detect_result
                 else:
                     row_copy.pop("merge_detect_result", None)
+                reused_plan_autopilot = _cached_plan_autopilot(row_copy)
+                if reused_plan_autopilot is not None:
+                    row_copy["plan_autopilot"] = reused_plan_autopilot
+                else:
+                    row_copy.pop("plan_autopilot", None)
+                reused_integration_ref = _cached_integration_ref(row_copy)
+                if reused_integration_ref is not None:
+                    row_copy["integration_ref"] = reused_integration_ref
+                else:
+                    row_copy.pop("integration_ref", None)
                 reused_slowest_step = _valid_cached_slowest_step(row_copy.get("slowest_step"))
                 if reused_slowest_step is not None:
                     row_copy["slowest_step"] = reused_slowest_step
@@ -6159,6 +6479,12 @@ def main(argv: list[str] | None = None) -> int:
                     cached_merge_detect_result = _cached_merge_detect_result(cached_row)
                     if cached_merge_detect_result is not None:
                         run["merge_detect_result"] = dict(cached_merge_detect_result)
+                    cached_plan_autopilot = _cached_plan_autopilot(cached_row)
+                    if cached_plan_autopilot is not None:
+                        run["plan_autopilot"] = dict(cached_plan_autopilot)
+                    cached_integration_ref = _cached_integration_ref(cached_row)
+                    if cached_integration_ref is not None:
+                        run["integration_ref"] = dict(cached_integration_ref)
                     cached_heal_prompt = _cached_heal_prompt(cached_row)
                     if cached_heal_prompt is not None:
                         run["heal_prompt"] = dict(cached_heal_prompt)
@@ -6193,6 +6519,10 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["auto_merge_wait"] = dict(cached_auto_merge_wait)
                         if cached_merge_detect_result is not None:
                             canonical["merge_detect_result"] = dict(cached_merge_detect_result)
+                        if cached_plan_autopilot is not None:
+                            canonical["plan_autopilot"] = dict(cached_plan_autopilot)
+                        if cached_integration_ref is not None:
+                            canonical["integration_ref"] = dict(cached_integration_ref)
                         if cached_heal_prompt is not None:
                             canonical["heal_prompt"] = dict(cached_heal_prompt)
                         if cached_prepush_gate_timing is not None:
@@ -6233,6 +6563,8 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_auto_merge_wait_from_full_logs(run, full_logs)
                 _apply_merge_detect_result_from_full_logs(run, full_logs)
+                _apply_plan_autopilot_from_full_logs(run, full_logs)
+                _apply_integration_ref_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
                 _apply_prepush_gate_timing_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
@@ -6249,6 +6581,8 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("implement_commit", None)
                 run.pop("auto_merge_wait", None)
                 run.pop("merge_detect_result", None)
+                run.pop("plan_autopilot", None)
+                run.pop("integration_ref", None)
                 run.pop("heal_prompt", None)
                 for prepush_timing_field in PREPUSH_GATE_TIMING_RUN_FIELDS:
                     run.pop(prepush_timing_field, None)
@@ -6300,7 +6634,7 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["implement_commit"] = dict(run["implement_commit"])
                 else:
                     canonical.pop("implement_commit", None)
-                for log_signal_key in ("auto_merge_wait", "merge_detect_result"):
+                for log_signal_key in ("auto_merge_wait", "merge_detect_result", "plan_autopilot", "integration_ref"):
                     if log_signal_key in run:
                         canonical[log_signal_key] = dict(run[log_signal_key])
                     else:
@@ -6359,7 +6693,7 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["implement_commit"] = dict(run["implement_commit"])
                         else:
                             merged_row.pop("implement_commit", None)
-                        for merged_signal_key in ("auto_merge_wait", "merge_detect_result"):
+                        for merged_signal_key in ("auto_merge_wait", "merge_detect_result", "plan_autopilot", "integration_ref"):
                             if merged_signal_key in run:
                                 merged_row[merged_signal_key] = dict(run[merged_signal_key])
                             else:
