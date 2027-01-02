@@ -35,6 +35,8 @@ semble_install_now_ms()
 
 SEMBLE_INSTALL_START_MS="$(semble_install_now_ms)"
 semble_neutral_dir=""
+# Why attempt_pip_install failed; main passes it to mark_unavailable (#12946).
+semble_install_failure_detail=""
 
 semble_python()
 (
@@ -149,7 +151,14 @@ mark_available()
 mark_unavailable()
 {
 	local semble_install_elapsed_ms=0
-	if [ -n "${SEMBLE_INSTALL_RESULT_FILE:-}" ]; then printf 'unavailable\n' > "${SEMBLE_INSTALL_RESULT_FILE}" || true; fi
+	local semble_install_detail_token="other"
+	# Closed cause token, written as the result file's second line (#12946).
+	# The first line stays `unavailable`; any other argument maps to `other`.
+	case "${1:-}" in
+		neutral_cwd|python_missing|mktemp_failed|pip_failed|pin_mismatch) semble_install_detail_token="$1" ;;
+		*) semble_install_detail_token="other" ;;
+	esac
+	if [ -n "${SEMBLE_INSTALL_RESULT_FILE:-}" ]; then printf 'unavailable\n%s\n' "${semble_install_detail_token}" > "${SEMBLE_INSTALL_RESULT_FILE}" || true; fi
 	semble_install_elapsed_ms="$(( $(semble_install_now_ms) - SEMBLE_INSTALL_START_MS ))"
 	# A clock that fails mid-run reads 0; never report a negative duration.
 	[ "${semble_install_elapsed_ms}" -ge 0 ] || semble_install_elapsed_ms=0
@@ -165,6 +174,7 @@ attempt_pip_install()
 
 	if ! command -v "${SEMBLE_PYTHON_BIN}" >/dev/null 2>&1; then
 		log "${SEMBLE_PYTHON_BIN} is unavailable; cannot install ${SEMBLE_SPEC}."
+		semble_install_failure_detail="python_missing"
 		return 1
 	fi
 
@@ -174,6 +184,7 @@ attempt_pip_install()
 	pip_log="$(mktemp 2>/dev/null || true)"
 	if [ -z "${pip_log}" ]; then
 		log "mktemp unavailable; skipping install attempt for ${SEMBLE_SPEC}."
+		semble_install_failure_detail="mktemp_failed"
 		return 1
 	fi
 
@@ -200,6 +211,7 @@ attempt_pip_install()
 
 	log "pip install failed for ${SEMBLE_SPEC}: $(tail -n 1 "${pip_log}" 2>/dev/null || printf 'unknown-error')"
 	rm -f "${pip_log}"
+	semble_install_failure_detail="pip_failed"
 	return 1
 }
 
@@ -211,7 +223,7 @@ main()
 	semble_neutral_dir="$(mktemp -d 2>/dev/null || true)"
 	if [ -z "${semble_neutral_dir}" ]; then
 		log "neutral cwd unavailable"
-		mark_unavailable
+		mark_unavailable neutral_cwd
 		return 0
 	fi
 	trap 'rm -rf -- "${semble_neutral_dir}"' EXIT
@@ -231,12 +243,18 @@ main()
 		log "Semble not found; attempting install of ${SEMBLE_SPEC}."
 	fi
 
-	if attempt_pip_install && binary_matches_pin; then
-		mark_available
+	semble_install_failure_detail=""
+	if attempt_pip_install; then
+		if binary_matches_pin; then
+			mark_available
+			return 0
+		fi
+		mark_unavailable pin_mismatch
 		return 0
 	fi
 
-	mark_unavailable
+	# An unset cause (a future return path) is reported as `other`.
+	mark_unavailable "${semble_install_failure_detail:-other}"
 	return 0
 }
 

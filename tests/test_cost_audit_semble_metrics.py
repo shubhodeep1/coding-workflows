@@ -29,6 +29,7 @@ from cost_audit import (  # noqa: E402
 	sanitize_semble_fallback_reasons,
 	sanitize_semble_fallback_targets,
 	sanitize_semble_bootstrap_failed_stages,
+	sanitize_semble_bootstrap_install_details,
 )
 from openrouter_prompt_cache import format_openrouter_usage_line  # noqa: E402
 import analyze_soft_errors  # noqa: E402
@@ -1505,6 +1506,90 @@ def test_sanitize_semble_bootstrap_failed_stages_drops_forged_entries() -> None:
 	every_stage = {stage: 1 for stage in sorted(cost_audit.SEMBLE_BOOTSTRAP_FAILED_STAGES)}
 	assert sanitize_semble_bootstrap_failed_stages(every_stage) == every_stage
 	assert len(cost_audit.SEMBLE_BOOTSTRAP_FAILED_STAGES) == 12
+
+
+def test_parse_log_counts_semble_bootstrap_install_details() -> None:
+	log = "\n".join([
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=5 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable install_detail=pip_failed run=9-1",
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=install_unavailable run=9-1 sources=0",
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=5 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable install_detail=pip_failed",
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=5 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable install_detail=pin_mismatch",
+		# A value outside the allowlist becomes other.
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable install_detail=$(rm",
+		# Legacy line without the field: counted as a stage, not as a detail.
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable",
+		# Contract-test lines are ignored.
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable install_detail=neutral_cwd context=contract-test",
+		# Ready lines, other stages and fallback lines never count a detail.
+		"SEMBLE_BOOTSTRAP mode=lazy state=ready install_ms=0 index_ms=0 stage=install_unavailable install_detail=mktemp_failed",
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=install_failed install_detail=python_missing",
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=install_unavailable install_detail=python_missing sources=0",
+		# Echo line from another run is dropped by the run_key filter.
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable install_detail=neutral_cwd run=8-1",
+	])
+	parsed = parse_log(log, run_key="9-1")
+	assert parsed["semble_bootstrap_install_details"] == {
+		"pip_failed": 2,
+		"pin_mismatch": 1,
+		"other": 1,
+	}
+	# The trailing field does not change the stage= value the stage parser reads.
+	assert parsed["semble_bootstrap_failed_stages"]["install_unavailable"] == 5
+	assert parsed["semble_bootstrap_failed_stages"]["install_failed"] == 1
+	for token in ("neutral_cwd", "python_missing", "mktemp_failed", "pip_failed", "pin_mismatch", "other"):
+		line = f"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable install_detail={token}"
+		assert parse_log(line)["semble_bootstrap_install_details"] == {token: 1}
+		assert parse_log(line)["semble_bootstrap_failed_stages"] == {"install_unavailable": 1}
+
+
+def test_parse_log_legacy_lines_give_empty_install_details() -> None:
+	legacy = "SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=5 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable"
+	assert parse_log(legacy)["semble_bootstrap_install_details"] == {}
+	assert build_run_cost_telemetry(legacy)["semble_bootstrap_install_details"] == {}
+	assert build_run_cost_telemetry("tokens used\n1")["semble_bootstrap_install_details"] == {}
+
+
+def test_run_cost_telemetry_carries_semble_bootstrap_install_details() -> None:
+	log = "SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=5 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable install_detail=python_missing"
+	telemetry = build_run_cost_telemetry(log)
+	assert telemetry["semble_bootstrap_install_details"] == {"python_missing": 1}
+	assert json.loads(json.dumps(telemetry))["semble_bootstrap_install_details"] == {"python_missing": 1}
+
+	fields = list(RUN_COST_TELEMETRY_FIELDS)
+	assert fields.index("semble_bootstrap_install_details") == fields.index("semble_bootstrap_failed_stages") + 1
+	assert fields.index("semble_bootstrap_install_details") < fields.index("wall_clock_p99_ms")
+	assert "semble_bootstrap_install_details" not in cost_audit.AGGREGATABLE_COST_FIELDS
+	assert "semble_bootstrap_install_details" not in cost_audit.FALLBACK_REASON_MAP_FIELDS
+	assert RUN_COST_TELEMETRY_FIELDS[-6] == "claude_cost_usd"
+	assert list(telemetry)[:len(RUN_COST_TELEMETRY_FIELDS)] == list(RUN_COST_TELEMETRY_FIELDS)
+
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": telemetry}])
+	assert "semble_bootstrap_install_details" not in aggregate
+
+
+def test_sanitize_semble_bootstrap_install_details_drops_forged_entries() -> None:
+	forged = {
+		"pip_failed": 2,
+		"$(rm -rf /)": 1,
+		"Pip_Failed": 1,
+		"pin-mismatch": 1,
+		7: 1,
+		"neutral_cwd": -1,
+		"python_missing": 0,
+		"mktemp_failed": 1.5,
+		"pin_mismatch": True,
+		"other": 10**12,
+	}
+	snapshot = dict(forged)
+	result = sanitize_semble_bootstrap_install_details(forged)
+	assert result == {"pip_failed": 2, "other": cost_audit.SEMBLE_FALLBACK_REASON_COUNT_MAX}
+	assert forged == snapshot
+	assert result is not forged
+	for bad in (None, [], ["pip_failed"], "pip_failed=1", 5, True):
+		assert sanitize_semble_bootstrap_install_details(bad) == {}
+	every_token = {token: 1 for token in sorted(cost_audit.SEMBLE_BOOTSTRAP_INSTALL_DETAILS)}
+	assert sanitize_semble_bootstrap_install_details(every_token) == every_token
+	assert len(cost_audit.SEMBLE_BOOTSTRAP_INSTALL_DETAILS) == 6
 
 
 def main() -> int:
