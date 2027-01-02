@@ -68,7 +68,11 @@ also compares against items outside the window. A trusted heal issue's row
 adds ``|heal=<fp12>[.<group12>]`` (the first 12 hex characters of its heal
 fingerprint and red-main group, #12600), so a kept heal peer is compared by
 heal identity rather than by its fixed title; older three-field rows still
-parse and compare by title hash. A deep-reviewed flagged item
+parse and compare by title hash. A PR on an ``auto/`` head adds
+``|auto=<12-hex>[|end=<ISO>]`` (a hash of its head kind, with numeric and
+hex-SHA suffixes stripped, and its merge or close time, #12897), so a kept
+peer of the same kind is a duplicate only while both were open; a row with no
+``end=`` counts as still open. A deep-reviewed flagged item
 left out at the model input size cap holds its repository's cursor at the
 item's earliest in-window event (``state_update``), so the next run reviews it.
 
@@ -260,6 +264,12 @@ AUDIT_HEAL_FP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:fp=([0-9a-f]{64}
 AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:red-main-group=([0-9a-f]{64}) -->")
 # Forward-merge PR heads (AUD-007): one fixed title by design.
 FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
+# AUD-003 (#12897): pipeline ``auto/`` heads of one kind reuse a fixed title by
+# design (the consumer updater's ``auto/update-workflows-<release-sha-12>``).
+# The kind strips trailing ``-<digits>`` and ``-<7-40 hex>`` segments, unlike
+# creating_automation's slug, which keeps a hex release SHA and so differs
+# per release. Same-kind PRs are duplicates only while both were open.
+AUTO_HEAD_KIND_RE = re.compile(r"^auto/([a-z0-9-]+?)(?:-(?:[0-9]+|[0-9a-f]{7,40}))*$")
 # Stall-recovery and no-op/validation re-issues (scripts/orchestrate_poll_process.sh,
 # the "**⚠️ Re-issued from #<n>**" footers) copy the original's title and body
 # (AUD-004, #11991). Pattern copied from scripts/files_touched_scope_guard.py and
@@ -325,10 +335,13 @@ EARLIER_REPORT_MAX_PRS = 3
 EARLIER_REPORT_MAX_ITEMS = 300
 RECENT_TITLE_DAYS = 7
 RECENT_TITLE_MAX = 300
-# Optional ``|heal=<fp12>[.<group12>]`` suffix on trusted heal rows (#12600).
+# Optional ``|heal=<fp12>[.<group12>]`` suffix on trusted heal rows (#12600),
+# then optional ``|auto=<12-hex kind hash>[|end=<ISO>]`` on PRs with an ``auto/``
+# head (#12897); ``end=`` is only accepted after ``auto=``.
 RECENT_TITLE_RE = re.compile(
 	r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\|([0-9]{1,9})\|([0-9a-f]{12})"
-	r"(?:\|heal=([0-9a-f]{12})(?:\.([0-9a-f]{12}))?)?$"
+	r"(?:\|heal=([0-9a-f]{12})(?:\.([0-9a-f]{12}))?)?"
+	r"(?:\|auto=([0-9a-f]{12})(?:\|end=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z))?)?$"
 )
 REPORT_HEADINGS = (
 	"Executive Summary",
@@ -1182,7 +1195,9 @@ def recent_title_peers(entry: Any) -> list[dict[str, Any]]:
 	created in the last RECENT_TITLE_DAYS that may be outside this window.
 	Each entry is ``<created ISO>|<number>|<title hash>``: no title text. A
 	trusted heal row adds ``|heal=<fp12>[.<group12>]`` (#12600), read back as
-	``heal_fp`` and ``heal_group``."""
+	``heal_fp`` and ``heal_group``. A PR on an ``auto/`` head adds
+	``|auto=<kind hash>[|end=<ISO>]`` (#12897), read back as ``auto_hash`` and
+	``ended_at``."""
 	peers: list[dict[str, Any]] = []
 	for raw in (entry.get("recent_titles") if isinstance(entry, dict) and isinstance(entry.get("recent_titles"), list) else []):
 		match = RECENT_TITLE_RE.match(raw) if isinstance(raw, str) else None
@@ -1192,15 +1207,36 @@ def recent_title_peers(entry: Any) -> list[dict[str, Any]]:
 				peer["heal_fp"] = match.group(4)
 				if match.group(5):
 					peer["heal_group"] = match.group(5)
+			if match.group(6):
+				peer["auto_hash"] = match.group(6)
+				if match.group(7):
+					peer["ended_at"] = match.group(7)
 			peers.append(peer)
 	return peers
 
 
-def _recent_title_row(created: str, number: int, digest: str, heal_fp: str, heal_group: str) -> str:
+def _recent_title_row(created: str, number: int, digest: str, heal_fp: str, heal_group: str, auto_hash: str = "", ended_at: str = "") -> str:
 	row = f"{created}|{number}|{digest}"
 	if heal_fp:
 		row += f"|heal={heal_fp}" + (f".{heal_group}" if heal_group else "")
+	if auto_hash:
+		row += f"|auto={auto_hash}" + (f"|end={ended_at}" if ended_at else "")
 	return row
+
+
+def _auto_head_kind(head: str) -> str:
+	"""The kind of a pipeline ``auto/`` head (AUTO_HEAD_KIND_RE, #12897):
+	``"branch"`` when the head does not fit the pattern, ``""`` when it is not
+	an ``auto/`` head at all."""
+	if not isinstance(head, str) or not head.startswith("auto/"):
+		return ""
+	match = AUTO_HEAD_KIND_RE.match(head)
+	return match.group(1) if match else "branch"
+
+
+def _auto_kind_hash(kind: str) -> str:
+	"""The 12-hex hash of an ``auto/`` head kind kept in ``recent_titles`` (no branch text)."""
+	return title_hash(f"auto:{kind}")
 
 
 def next_recent_titles(old_peers: list[dict[str, Any]], items: list[dict[str, Any]], now: dt.datetime, settings: dict[str, Any] | None = None) -> list[str]:
@@ -1208,21 +1244,31 @@ def next_recent_titles(old_peers: list[dict[str, Any]], items: list[dict[str, An
 	7-day comparison window and keep the newest RECENT_TITLE_MAX.
 
 	With ``settings``, a trusted heal issue (``_heal_identity``) also keeps the
-	short form of its heal identity (#12600); without it, rows are written as
-	before."""
+	short form of its heal identity (#12600), and a PR on an ``auto/`` head
+	keeps its head-kind hash and, once closed, its merge or close time
+	(#12897); without it, rows are written as before."""
 	floor = now - dt.timedelta(days=RECENT_TITLE_DAYS)
 	by_number = {
-		peer["number"]: (peer["created_at"], peer["title_hash"], peer.get("heal_fp", ""), peer.get("heal_group", ""))
+		peer["number"]: (peer["created_at"], peer["title_hash"], peer.get("heal_fp", ""), peer.get("heal_group", ""), peer.get("auto_hash", ""), peer.get("ended_at", ""))
 		for peer in old_peers
 	}
+	head_refs = (settings.get("peer_head_refs") or {}) if settings is not None else {}
 	for item in items:
 		key = normalize_title(item.get("title", ""))
 		created = parse_time(item.get("created_at"))
 		if key and created is not None and isinstance(item.get("number"), int):
 			heal = _heal_identity(item, settings) if settings is not None else None
 			heal_fp, heal_group = _heal_identity_short(heal) if heal is not None else ("", "")
-			by_number[item["number"]] = (fmt_time(created), title_hash(key), heal_fp, heal_group)
-	rows = sorted(((created, number, digest, heal_fp, heal_group) for number, (created, digest, heal_fp, heal_group) in by_number.items() if (parse_time(created) or floor - dt.timedelta(seconds=1)) >= floor), reverse=True)
+			auto_hash = ended_at = ""
+			if settings is not None and item.get("is_pr"):
+				kind = _auto_head_kind(item.get("head_ref") or head_refs.get(item["number"], ""))
+				if kind:
+					auto_hash = _auto_kind_hash(kind)
+					# An open (or reopened) PR has no end: the row counts as still open.
+					end = (parse_time(item.get("merged_at")) or parse_time(item.get("closed_at"))) if item.get("state") == "closed" else None
+					ended_at = fmt_time(end) if end is not None else ""
+			by_number[item["number"]] = (fmt_time(created), title_hash(key), heal_fp, heal_group, auto_hash, ended_at)
+	rows = sorted(((created, number, *fields) for number, (created, *fields) in by_number.items() if (parse_time(created) or floor - dt.timedelta(seconds=1)) >= floor), reverse=True)
 	return [_recent_title_row(*row) for row in rows[:RECENT_TITLE_MAX]]
 
 
@@ -1532,6 +1578,8 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		item_heal = _heal_identity(item, settings)
 		item_head = detail.get("head_ref") or item.get("head_ref") or ""
 		item_forward_merge = bool(item["is_pr"]) and bool(FORWARD_MERGE_REF_RE.match(item_head))
+		# AUD-003 (#12897): same-kind pipeline auto/ PRs need overlapping lifetimes too.
+		item_auto_kind = _auto_head_kind(item_head) if item["is_pr"] else ""
 		peer_head_refs = settings.get("peer_head_refs") or {}
 		item_reissue_sources = _reissue_source_numbers(item, settings)
 		# AUD-005 (#12468): trusted plan-decision issues compare their plan= marker.
@@ -1558,6 +1606,11 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				# fixed session title in the state is not a duplicate.
 				if same and item_fixed_session and peer.get("title_hash") in FIXED_SESSION_TITLE_HASHES:
 					same = False
+				# #12897: a kept auto/ PR of the same kind is a duplicate only while
+				# both were open; no ended_at means still open, and a row without
+				# auto_hash (saved before) keeps the title-hash comparison.
+				if same and item_auto_kind and peer.get("auto_hash") == _auto_kind_hash(item_auto_kind):
+					same = _forward_merge_overlap(item, {"created_at": peer["created_at"], "closed_at": peer.get("ended_at", "")})
 			elif item_heal is not None and peer_heal is not None:
 				same = item_heal[0] == peer_heal[0] or (bool(item_heal[1]) and item_heal[1] == peer_heal[1])
 			elif item_plan_decision is not None and (peer_plan_decision := _plan_decision_identity(peer, settings)) is not None:
@@ -1571,7 +1624,10 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				# limit). A spoofed forked head can at most drop one advisory flag;
 				# concurrent PRs are still flagged.
 				peer_head = peer.get("head_ref") or peer_head_refs.get(peer.get("number"), "")
-				if same and item_forward_merge and peer.get("is_pr") and FORWARD_MERGE_REF_RE.match(peer_head or ""):
+				if same and peer.get("is_pr") and (
+					(item_forward_merge and FORWARD_MERGE_REF_RE.match(peer_head or ""))
+					or (item_auto_kind and item_auto_kind == _auto_head_kind(peer_head or ""))
+				):
 					same = _forward_merge_overlap(item, peer)
 				if same and item_fixed_session and peer.get("is_pr") and normalize_title(peer.get("title", "")) in FIXED_SESSION_TITLE_KEYS \
 					and peer_head and peer_head != item_head:
