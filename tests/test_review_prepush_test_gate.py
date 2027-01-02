@@ -2504,8 +2504,12 @@ def test_run1_in_time_keeps_the_full_run2(tmp_path):
 	{k: v for k, v in RERUN_TIMED_OUT.items() if k != "not_run"},
 	dict(RERUN_TIMED_OUT, not_run="7"),
 	dict(RERUN_TIMED_OUT, unverified=[{"item": "ruff", "reason": "timeout"}]),
-	dict(RERUN_TIMED_OUT, unverified=[{"item": "assertion_diff", "reason": "hard_end_reached"}]),
-], ids=["lint_unit", "parent_traversal", "not_run_missing", "not_run_forged", "timed_out_static_unit", "non_file_check"])
+	dict(RERUN_TIMED_OUT, unverified=[{"item": "plan_units", "reason": "hard_end_reached"}]),
+	dict(RERUN_TIMED_OUT, unverified=[{"item": "ruff", "reason": "tool_unavailable"}]),
+	dict(RERUN_TIMED_OUT, unverified="tests/test_b.py"),
+	dict(RERUN_TIMED_OUT, unverified=["tests/test_b.py"]),
+], ids=["lint_unit", "parent_traversal", "not_run_missing", "not_run_forged", "timed_out_static_unit", "non_file_check",
+	"tool_unavailable", "unverified_not_a_list", "unverified_entry_not_a_dict"])
 def test_unbuildable_rerun_list_falls_back_to_full(tmp_path, run1):
 	proc = _run_rerun_case(tmp_path, run1)
 	assert all("/gate/tests.txt" not in line for line in _docker_run_lines(tmp_path))
@@ -2557,3 +2561,15 @@ def test_scoped_run2_is_noted_in_the_summary_only(tmp_path):
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "Repair turn: ran; re-run scoped to the first run's failed and unfinished tests (2 listed)" in text
 	assert " repair=ran selected=" in _final_review_gate_line(proc)
+
+
+def test_assertion_diff_hard_end_does_not_block_a_scoped_run2(tmp_path):
+	# assertion_diff runs again in the scoped run2 (same --base and baseline
+	# tree), so its hard end in run1 is skipped rather than failing the list.
+	run1 = dict(RERUN_TIMED_OUT, unverified=[*RERUN_TIMED_OUT["unverified"],
+		{"item": "assertion_diff", "reason": "hard_end_reached"}])
+	proc = _run_rerun_case(tmp_path, run1)
+	listing = tmp_path / "runtime" / "prepush_gate" / "run2_tests.txt"
+	assert listing.read_text(encoding="utf-8") == "tests/test_a.py\ntests/test_b.py\n"
+	assert "--tests-only /gate/tests.txt" in _docker_run_lines(tmp_path)[1]
+	assert "PREPUSH_TEST_GATE phase=review outcome=rerun_scope rerun_scope=failed_and_not_run listed=2" in proc.stderr.splitlines()

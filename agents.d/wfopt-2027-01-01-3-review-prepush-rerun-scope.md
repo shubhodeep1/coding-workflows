@@ -12,9 +12,12 @@
   `rpg_acceptance_tests` / `rpg_donecheck_only` path (wrapper `--tests-only`).
   Fail safe: `not_run=unknown`, a failure or unverified item that is not a
   whole test file by the hook's `is_test_file` rule (lint, registry or command
-  units such as `ruff` or `prepush_test_command`, checks such as
-  `assertion_diff`), a bad path, an empty list or one over 500 entries /
-  256 KiB, or a run1 that finished in time keep the full run2. After a scoped
+  units such as `ruff` or `prepush_test_command`, a `tool_unavailable`
+  static tool, checks such as `plan_units`), a malformed `failures` or
+  `unverified` field, a bad path, an empty list or one over 500 entries /
+  256 KiB, or a run1 that finished in time keep the full run2. An
+  `assertion_diff` `hard_end_reached` item is skipped, since the scoped run2
+  (same `--base` and baseline tree) runs `assertion_diff` again. After a scoped
   run2 the summary's "Repair turn:" line adds `; re-run scoped to the first
   run's failed and unfinished tests (<n> listed)`; the final line's `repair=`
   field is unchanged.

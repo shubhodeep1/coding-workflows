@@ -557,9 +557,10 @@ def main(argv):
 		# replaces the run1 result, so nothing run1 left unresolved may drop out.
 		# result.json comes from the container, so any entry that is not a
 		# whole test file (lint, registry or command unit such as ruff or
-		# prepush_test_command, a check such as assertion_diff, bad path)
-		# fails the whole list and writes nothing: the caller then runs the
-		# full selection.
+		# prepush_test_command, a tool_unavailable static tool, a check such
+		# as plan_units, bad path, malformed entry) fails the whole list and
+		# writes nothing: the caller then runs the full selection. Only the
+		# assertion_diff hard end is skipped (it runs again in run2).
 		result = load(argv[2])
 		rerun_path_re = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,1023}$")
 		raw_failures = result.get("failures")
@@ -570,7 +571,18 @@ def main(argv):
 			if not isinstance(entry, dict) or entry.get("file") != entry.get("test"):
 				return 1
 			rerun_items.append(entry.get("file"))
-		for entry in entries(result, "unverified"):
+		# Validated like failures: a malformed unverified field fails the list
+		# instead of silently dropping unfinished tests from the scoped run2.
+		raw_unverified = result.get("unverified")
+		if raw_unverified is not None and not isinstance(raw_unverified, list):
+			return 1
+		for entry in raw_unverified or []:
+			if not isinstance(entry, dict):
+				return 1
+			# assertion_diff runs again in the scoped run2 (same --base, changed
+			# files and baseline tree), so its hard end is no unfinished test.
+			if entry.get("item") == "assertion_diff" and entry.get("reason") == "hard_end_reached":
+				continue
 			rerun_items.append(entry.get("item"))
 		rerun_out = []
 		for value in rerun_items:
