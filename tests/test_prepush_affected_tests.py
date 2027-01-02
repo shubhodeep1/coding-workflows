@@ -3897,7 +3897,9 @@ def test_wrapper_removes_the_container_on_every_exit_path(tmp_path):
 	env, log = _kill_env(tmp_path / "timeout")
 	fake_timeout = tmp_path / "timeout" / "bin" / "timeout"
 	fake_timeout.unlink()
-	fake_timeout.write_text("#!/bin/sh\nexit 124\n", encoding="utf-8")
+	# Only the container call times out; the bounded daemon reads run as usual.
+	fake_timeout.write_text('#!/bin/sh\ncase " $* " in *" docker run "*) exit 124 ;; esac\n'
+		'while [ "$#" -gt 0 ]; do case "$1" in -*) shift ;; *) shift; break ;; esac; done\nexec "$@"\n', encoding="utf-8")
 	fake_timeout.chmod(0o755)
 	proc, out = _run_wrapper_minutes(tmp_path / "timeout", worktree, env)
 	assert _removals(log) >= 1

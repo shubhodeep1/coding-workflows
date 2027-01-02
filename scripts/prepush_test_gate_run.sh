@@ -622,7 +622,7 @@ except Exception:
 # is removed here and by the EXIT trap.
 gate_container_call()
 {
-	local call_minutes="$1" call_wall="$2" call_shards="$3" call_state=""
+	local call_minutes="$1" call_wall="$2" call_shards="$3" call_state="" call_ps="" call_ps_rc=0
 	local call_env=() call_args=()
 	call_rc=0 call_oom=unknown call_exit_code=unknown call_survived=false
 	[ -z "${call_shards}" ] || call_args+=(--shards "${call_shards}")
@@ -657,12 +657,15 @@ gate_container_call()
 	if [[ "${call_state}" =~ ^(true|false)\ (-?[0-9]{1,5})$ ]]; then
 		call_oom="${BASH_REMATCH[1]}" call_exit_code="${BASH_REMATCH[2]}"
 	fi
-	env -i PATH="${PATH}" docker rm -f "${container}" >/dev/null 2>&1 || true
+	env -i PATH="${PATH}" timeout 10 docker rm -f "${container}" >/dev/null 2>&1 || true
 	if [ "${call_rc}" -ne 0 ]; then
 		gate_log "outcome=container_state oom=${call_oom} exit_code=${call_exit_code} rc=${call_rc}"
 		gate_print_container_log "${call_rc}"
 	fi
-	if [ -n "$(env -i PATH="${PATH}" docker ps -aq --filter "name=^/${container}$" 2>/dev/null)" ]; then
+	# Bounded like the inspect read; a check that timed out (124) cannot
+	# show the container is gone, so it counts as survived (fail closed).
+	call_ps="$(env -i PATH="${PATH}" timeout 10 docker ps -aq --filter "name=^/${container}$" 2>/dev/null)" || call_ps_rc=$?
+	if [ -n "${call_ps}" ] || [ "${call_ps_rc}" -eq 124 ]; then
 		call_survived=true
 	fi
 	return 0
