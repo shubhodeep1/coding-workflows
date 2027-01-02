@@ -3207,6 +3207,12 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 			for field in (AUTO_FORWARDED_FIELD, AUTO_UNAPPLIED_LOGGED_FIELD):
 				if field in (existing or {}):
 					known[path][field] = existing[field]
+			if path not in forwarded and auto_plan.get("decided") and not auto_plan.get("waiting"):
+				# A complete auto set asked again but not forwarded this run
+				# (the collect skip on an unchanged comment count, or state
+				# written before the timer existed): the next collect re-reads
+				# the comments, forwards the set and starts its timer.
+				known[path]["comments"] = -1
 		# Logged only once the issue and state entry are written, and only for
 		# a release this run did not hold again (truncated or refused).
 		for qid in released:
@@ -3281,14 +3287,16 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 			# collect time would postdate the answer and drop it.
 			known[path] = dict(known[path], comments=-1, asked_at=str(before.get("asked_at") or known[path].get("asked_at") or ""))
 	# Issue #12895: a complete auto answer set forwarded at least the bound ago
-	# that the audit neither applied nor asked again is logged once per bound,
-	# and the next collect re-reads the comments so the set is forwarded again.
+	# that the audit did not apply is logged once per bound, and the next
+	# collect re-reads the comments so the set is forwarded again. A plan asked
+	# again counts too: it keeps its timer only when this run neither forwarded
+	# nor refused its set (a refused or changed set carries no timer).
 	unapplied_hours = decision_unapplied_hours_from_env(os.environ.get(DECISION_UNAPPLIED_ENV))
 	unapplied_now = _now()
 	unapplied: list[str] = []
 	for path in sorted(known):
 		entry = known[path]
-		if path in opened or _unapplied_since(entry, unapplied_now, unapplied_hours) is None:
+		if _unapplied_since(entry, unapplied_now, unapplied_hours) is None:
 			continue
 		logged_at = _valid_marker_ts(entry.get(AUTO_UNAPPLIED_LOGGED_FIELD), unapplied_now)
 		if logged_at is not None and unapplied_now - logged_at < dt.timedelta(hours=unapplied_hours):

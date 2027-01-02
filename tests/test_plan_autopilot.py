@@ -1205,7 +1205,9 @@ def test_auto_decide_posts_recommended_once_and_updates_in_place(monkeypatch: py
 	asked = pa.decision_questions(issue_body)
 	again = pa.run_decisions("o/r", _decisions_state(AUTO_Q, dict(entry, comments=2), asked))["decision_issues"][PLAN_A]
 	assert not any("comments" in p for _m, p, _b in fake.calls)
-	assert again["auto_comment_id"] == 77 and again["comments"] == 2
+	# #12895: a complete auto set asked again but not forwarded is re-armed
+	# (comments=-1), so the next collect forwards it instead of skipping it.
+	assert again["auto_comment_id"] == 77 and again["comments"] == -1
 	assert "outcome=skipped" in capsys.readouterr().out
 	# Changed questions: the one comment is edited in place.
 	fake = FakeGh()
@@ -3160,3 +3162,32 @@ def test_status_report_lists_decisions_not_applied(monkeypatch: pytest.MonkeyPat
 	for entry in (dict(stuck, auto_refused=True), dict(stuck, **{pa.AUTO_FORWARDED_FIELD: pa._iso(NOW - dt.timedelta(hours=2))}), {"number": 3}):
 		report = pa.render_report({"gate": {}, "decisions": {"decision_issues": {PLAN_A: entry}}}, "no_change", "x", {}, NOW)
 		assert "## Decisions not applied" not in report
+
+
+def test_reasked_unforwarded_complete_set_rearms_and_logs_past_bound(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	"""#12895: a complete auto set the audit asks again (same questions, not forwarded this run) is re-armed."""
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.delenv(pa.DECISION_UNAPPLIED_ENV, raising=False)
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 77}}))
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	first = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry={"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z"}, asked=asked))["decision_issues"][PLAN_A]
+	assert first.get("auto_comment_id") == 77 and first.get("auto_hash")
+	capsys.readouterr()
+	# The comment is unchanged (hash skip writes nothing) and the stored count
+	# matches: without a re-arm the next collect would skip the plan forever.
+	# State written before the timer existed: no timer, but still re-armed.
+	stale = dict(first, comments=4)
+	stale.pop(pa.AUTO_FORWARDED_FIELD, None)
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry=stale, asked=asked))
+	assert out["decision_issues"][PLAN_A]["comments"] == -1 and out["unapplied"] == []
+	assert not [c for c in fake.calls if "comments" in c[1] and c[0] != "GET"]
+	# Timer past the bound: the unapplied line is logged although the plan was asked again.
+	forwarded = pa._iso(NOW - dt.timedelta(hours=49))
+	out = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry=dict(stale, **{pa.AUTO_FORWARDED_FIELD: forwarded}), asked=asked))
+	kept = out["decision_issues"][PLAN_A]
+	line = f"{pa.DECISION_LOG_PREFIX} outcome=unapplied reason=auto_complete_not_applied plan={PLAN_A} issue=3"
+	assert out["unapplied"] == [PLAN_A] and capsys.readouterr().out.count(line) == 1
+	assert kept["comments"] == -1 and kept[pa.AUTO_FORWARDED_FIELD] == forwarded
