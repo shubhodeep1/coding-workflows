@@ -460,6 +460,28 @@ def test_issue_12770_long_line_in_a_document_is_word_merged(scratch) -> None:
 	assert len(_git(repo, "log", "-1", "--format=%P").stdout.split()) == 2
 
 
+@pytest.mark.parametrize("size,merged", [(1048576 + 4096, True), (8388608, False)], ids=["over_1_mib", "over_8_mib"])
+def test_pr_12901_document_size_limit(scratch, size: int, merged: bool) -> None:
+	# The repository README passed 1 MiB, so the word merge skipped every
+	# README conflict with reason=not_text and the resolver stacked the lines.
+	repo, tmp = scratch
+	base = _words()
+	filler = "\n" + ("filler line\n" * (size // 12 + 1))
+	ours = _with(base, {50: "word50 and the PR clause"})
+	theirs = _with(base, {350: "word350 plus the main clause"})
+	_make_conflict(repo, {"README.md": (_doc(base) + filler, _doc(ours) + filler, _doc(theirs) + filler)})
+	result, _runtime_dir = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	if not merged:
+		assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_text files=none remaining=1 tests=none word_hunks=0"]
+		assert _unmerged(repo, "README.md")
+		return
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=merged reason=additive files=README.md remaining=0 tests=none word_hunks=1"]
+	expected = _doc(_with(base, {50: "word50 and the PR clause", 350: "word350 plus the main clause"})) + filler
+	assert _git(repo, "show", "HEAD:README.md").stdout == expected
+
+
 def test_issue_12770_long_line_in_prompt_and_template_is_word_merged(scratch) -> None:
 	repo, tmp = scratch
 	base = _words()
