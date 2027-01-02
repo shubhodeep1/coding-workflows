@@ -685,6 +685,8 @@ def test_a_verified_repair_commit_gets_a_delta_review(tmp_path: Path, committer:
 	([_repair_marker(pr=43)], "no_repair_marker"),
 	([_repair_marker(repair="9" * 40)], "no_repair_marker"),
 	([_repair_marker(repair="none")], "no_repair_marker"),
+	# Issue #12882: an infrastructure fallback never names a repair head.
+	([_repair_marker(repair="infrastructure")], "no_repair_marker"),
 ])
 def test_no_trusted_repair_marker_means_a_full_review_and_no_api_call(tmp_path: Path, comments: list[dict], reason: str) -> None:
 	result, calls = _final_ci_repair(tmp_path, comments)
