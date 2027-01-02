@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Several PRs handled flaky or unknown gate signals (base-freshness unknown retry, named-first OOM retry, security-hold durable record). A plan for any gate change should check all callers of the shared library and add tests for the unknown or transient case.",
+  "fingerprint": "aa615b7045426fb102b481801db1f2dae1e400e655b9cd8331841d8aee5e2238",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53272958738",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53272958738",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12880",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12882",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12884",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12890",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12896",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12883",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12887",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12888",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12892",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12900"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270102084018_2251746861",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Changes to the PR merge and review-gate path touch several shared places together: `pr_checks_lib.sh`, `review_enable_auto_merge.sh`, `review_autofix_step_deterministic_skip_merge.sh` and `review_rb_judge.sh`. Transient or unknown states, such as base freshness unknown or OOM in the final CI check, get bounded retries and durable records. They do not fail open or hard-fail.",
+  "timestamps": {
+    "created_at": "2027-01-02T08:40:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
