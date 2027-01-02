@@ -1429,16 +1429,17 @@ _merge_lease_release_hold_holder()
 		_merge_lease_read "${rhh_base}" || rhh_rc=$?
 		if [ "${rhh_rc}" -eq 2 ]; then
 			# Issue #10888 step 3: no lease ref on this base, so no slot to give
-			# back. The merge-train tick lists only existing lease refs
-			# (git/matching-refs), so the labelled waiter would never be
-			# re-checked. Seed an empty released record (no holder, no skip
-			# entry; `pr=` empty parses as released) through the create path a
-			# first acquire uses: the tick then reaches the waiter like any other
-			# and its apply-mode eligibility re-runs the hold. A lost create race
-			# (3) means the ref exists now. A failed write (1) is tried once more
-			# after a re-read (the loop's second attempt): one transient API error
-			# would otherwise leave the labelled waiter where neither the tick nor
-			# the sweep reaches it. Fail-open: a second failure only warns.
+			# back. The merge-train tick lists existing lease refs
+			# (git/matching-refs) and, since #12937, bases with a labelled
+			# waiter but no ref (_mt_merge_lease_recordless_bases, which seeds
+			# the same record on its first visit). Seed an empty released
+			# record (no holder, no skip entry; `pr=` empty parses as released)
+			# through the create path a first acquire uses: the tick then
+			# reaches the waiter like any other and its apply-mode eligibility
+			# re-runs the hold. A lost create race (3) means the ref exists now.
+			# A failed write (1) is tried once more after a re-read (the loop's
+			# second attempt). Fail-open: a second failure only warns, and the
+			# tick's own seed on its next visit is the fallback.
 			# API: at most 3 calls per write attempt (two attempts at most), once
 			# per base (the ref then exists).
 			rhh_rc=0
@@ -1450,7 +1451,7 @@ _merge_lease_release_hold_holder()
 				_merge_lease_metric seeded "${rhh_base}" "${rhh_pr}" "${rhh_mode}" "${rhh_reason}" "" "" - || true
 			elif [ "${rhh_rc}" -ne 3 ]; then
 				[ "${rhh_attempt}" -eq 2 ] || continue
-				echo "::warning::Could not create the merge lease record on ${rhh_base} for waiting PR #${rhh_pr} (${rhh_reason}); the merge-train tick reaches this base only once a lease record exists there."
+				echo "::warning::Could not create the merge lease record on ${rhh_base} for waiting PR #${rhh_pr} (${rhh_reason}); the merge-train tick creates it when it next visits this base with the waiter labelled."
 			fi
 			return 0
 		elif [ "${rhh_rc}" -ne 0 ]; then

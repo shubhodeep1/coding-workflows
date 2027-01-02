@@ -104,6 +104,54 @@ class ReadyGrantTick(unittest.TestCase):
 		self.assertIn("pr=5", h.record())
 		self.assertIn("gh api repos/owner/repo/pulls/5", h.calls)
 
+	def test_waiter_on_a_base_without_a_lease_record_is_granted(self) -> None:
+		# coding-workflows#12937: the waiter was labelled before its project
+		# branch had a lease ref, and the tick listed only existing refs.
+		for env in (FCI, {**FCI, "MERGE_LEASE_MAX_HOLDERS": "3"}):
+			st = _free([dict(_pull(5), mergeable=True, mergeable_state="clean")], [5])
+			st.pop("refs")
+			_gates_ok(st, 5)
+			_ci_final(st, 5, "success")
+			h, out = _tick(st, env)
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted reason=first_in_queue", out, env)
+			self.assertIn("pr=5", h.record(), env)
+			self.assertNotIn(WAIT, h.state["labels"]["5"], env)
+
+	def test_not_ready_waiter_on_a_base_without_a_lease_record_keeps_waiting(self) -> None:
+		# A missing record is not a long-idle one: no ready_fallback grant.
+		for env in (FCI, {**FCI, "MERGE_LEASE_MAX_HOLDERS": "3"}):
+			st = _free([_pull(5)], [5])
+			st.pop("refs")
+			_gates_ok(st, 5)
+			_ci_final(st, 5, "pending")
+			h, out = _tick(st, env)
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=final_ci_pending", out, env)
+			self.assertNotIn("outcome=granted", out, env)
+			self.assertIn(WAIT, h.state["labels"]["5"], env)
+			# The empty released record is created once, so its `updated=`
+			# starts the idle clock ready_fallback reads on later ticks.
+			self.assertIn("MERGE_LEASE base=main mode=tick outcome=seeded reason=recordless_waiter", out, env)
+			self.assertIn(REF, h.state.get("refs", {}), env)
+			self.assertIn("state=released", h.record(), env)
+
+	def test_failed_seed_on_a_base_without_a_lease_record_grants_nothing(self) -> None:
+		st = _free([dict(_pull(5), mergeable=True, mergeable_state="clean")], [5])
+		st.pop("refs")
+		_gates_ok(st, 5)
+		_ci_final(st, 5, "success")
+		st["fail"] = ["git/refs"]
+		h, out = _tick(st, FCI)
+		self.assertIn("MERGE_LEASE base=main mode=tick outcome=unavailable reason=read_failed", out)
+		self.assertNotIn("outcome=granted", out)
+		self.assertIn(WAIT, h.state["labels"]["5"])
+
+	def test_base_without_record_and_without_waiter_is_not_visited(self) -> None:
+		st = _free([_pull(5)], [])
+		st.pop("refs")
+		h, out = _tick(st, FCI)
+		self.assertNotIn("base=main", out)
+		self.assertFalse(any("-X POST repos/owner/repo/git/refs" in c for c in h.calls), h.calls)
+
 	def test_final_ci_pending_waiter_is_skipped_and_keeps_label(self) -> None:
 		st = _free([_pull(5), _pull(6)], [5, 6])
 		_gates_ok(st, 5, 6)
