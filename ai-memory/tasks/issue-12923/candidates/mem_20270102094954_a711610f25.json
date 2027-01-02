@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2027-01-01-3.md\",\"issues\":[{\"id\":\"prepush-review-rerun-scope\",\"title\":\"Pre-push gate (review): re-run only failed and not-started tests after a first run that timed out\",\"priority\":2},{\"id\":\"prepush-implement-rerun-scope\",\"title\":\"Pre-push gate (implement): re-run only failed and not-started tests after a first run that timed out\",\"priority\":3},{\"id\":\"collector-failure-reasons\",\"title\":\"Collector: parse PLAN_AUTOPILOT and INTEGRATION_REF_RESOLVE reasons into run-row fields\",\"priority\":2},{\"id\":\"retrieve-clone-ms\",\"title\":\"AI memory retrieve telemetry: add clone_ms and collector retrieve_clone_ms_max\",\"priority\":4},{\"id\":\"semble-install-detail\",\"title\":\"Semble: record a fixed install_detail sub-reason for stage=install_unavailable\",\"priority\":2},{\"id\":\"triage-keep-install-claude\",\"title\":\"check_failure_triage: keep install-claude when pruning the support checkout\",\"priority\":3},{\"id\":\"baseline-first-failure-punct\",\"title\":\"Pre-push hook: skip punctuation-only lines in baseline_first_failure fallback\",\"priority\":4},{\"id\":\"memory-clone-detail-server-error\",\"title\":\"Memory force-tick clone: classify HTTP 5xx clone failures as server_error\",\"priority\":5},{\"id\":\"closeout-processing-report\",\"title\":\"Close out workflow-optimization-2027-01-01-3.md: delete source doc and record verdicts\",\"priority\":6}],\"dependency_edges\":[{\"from\":\"collector-failure-reasons\",\"to\":\"retrieve-clone-ms\"},{\"from\":\"prepush-review-rerun-scope\",\"to\":\"closeout-processing-report\"},{\"from\":\"prepush-implement-rerun-scope\",\"to\":\"closeout-processing-report\"},{\"from\":\"collector-failure-reasons\",\"to\":\"closeout-processing-report\"},{\"from\":\"retrieve-clone-ms\",\"to\":\"closeout-processing-report\"},{\"from\":\"semble-install-detail\",\"to\":\"closeout-processing-report\"},{\"from\":\"triage-keep-install-claude\",\"to\":\"closeout-processing-report\"},{\"from\":\"baseline-first-failure-punct\",\"to\":\"closeout-processing-report\"},{\"from\":\"memory-clone-detail-server-error\",\"to\":\"closeout-processing-report\"},{\"from\":\"collector-failure-reasons\",\"to\":\"prepush-review-rerun-scope\"},{\"from\":\"collector-failure-reasons\",\"to\":\"semble-install-detail\"},{\"from\":\"collector-failure-reasons\",\"to\":\"triage-keep-install-claude\"},{\"from\":\"collector-failure-reasons\",\"to\":\"memory-clone-detail-server-error\"},{\"from\":\"prepush-review-rerun-scope\",\"to\":\"prepush-implement-rerun-scope\"},{\"from\":\"prepush-review-rerun-scope\",\"to\":\"baseline-first-failure-punct\"},{\"from\":\"prepush-implement-rerun-scope\",\"to\":\"triage-keep-install-claude\"},{\"from\":\"prepush-implement-rerun-scope\",\"to\":\"baseline-first-failure-punct\"},{\"from\":\"prepush-implement-rerun-scope\",\"to\":\"memory-clone-detail-server-error\"},{\"from\":\"prepush-review-rerun-scope\",\"to\":\"retrieve-clone-ms\"},{\"from\":\"semble-install-detail\",\"to\":\"retrieve-clone-ms\"}]}",
+  "fingerprint": "a965e4bf5dcb7eaf93122fb73fc527f2797d6e2503a65d91c8803bda73fa49b6",
+  "lineage": {
+    "issue_number": 12923,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53279810811",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53279810811",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20270102094954_a711610f25",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12923,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53279810811"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2027-01-01-3.md' into 9 issues (tracking #12923)",
+  "timestamps": {
+    "created_at": "2027-01-02T09:49:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
