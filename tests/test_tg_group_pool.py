@@ -466,6 +466,15 @@ def test_profile_scores_are_decimal_strings_and_floats_are_refused() -> None:
 	assert dropped == 4
 	assert tg.validate_item(_item(score=0.5), "hourly") == "float"
 	assert tg.validate_item(_profile(1, genuine_score=0.5), "daily") == "float"
+	# Float scores are shape drops per kind, so the drop line and the warning see them.
+	_, _, detail = tg.validate_proposals_detail(value["proposals"], "daily", "r1")
+	assert detail["seen"]["user_profile_update"] == 5
+	assert detail["shape_mismatch"]["user_profile_update"] == 4
+	_, _, detail = tg.validate_proposals_detail([_profile(1, genuine_score=0.5), _profile(2, extra="x")], "daily", "r1")
+	assert tg.drop_log_lines(detail) == ["TG_GROUP_POOL_DROP kind=user_profile_update reason=shape_mismatch count=2 seen=2"]
+	# A float in a kind without a receiver shape is not counted.
+	_, _, detail = tg.validate_proposals_detail([_item(score=0.5)], "hourly", "r1")
+	assert tg.drop_log_lines(detail) == []
 
 
 def test_run_context_names_the_day_and_iso_week() -> None:
@@ -1119,9 +1128,12 @@ def test_all_of_a_kind_dropped_for_shape_warns(tmp_path: Path) -> None:
 	# Issue #12915: an hourly run without a bridge read; the shape check runs first.
 	old = _item("trivia_fact", text="FUN fact", source="docs")
 	warning = "::warning::tg_group_pool: every trivia_fact item (n=2) was dropped because its data did not match the receiver shape."
+	# A float in a shaped kind fails the generic check but still counts as a shape drop.
+	floaty = _trivia(answers=[1.5])
 	for name, items, warned, dropped in (
 		("mixed", [old, _trivia(), _item()], False, 2),
 		("all_old", [old, old, _item()], True, 2),
+		("float_and_old", [floaty, old, _item()], True, 2),
 	):
 		case_dir = tmp_path / name
 		case_dir.mkdir()

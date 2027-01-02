@@ -740,7 +740,8 @@ def validate_proposals_detail(
 	The counters are ``{"seen": {kind: n}, "shape_mismatch": {kind: n},
 	"excluded_entry": {kind: n}}``: items that passed ``validate_item``, items
 	dropped for shape, and excluded ids removed (a dropped excluded profile
-	counts as one).
+	counts as one). An item of a ``KIND_SHAPES`` kind that ``validate_item``
+	refuses for a float counts in ``seen`` and ``shape_mismatch`` too.
 	"""
 	seen: dict[str, int] = {}
 	shape_dropped: dict[str, int] = {}
@@ -752,7 +753,15 @@ def validate_proposals_detail(
 	valid: list[dict[str, Any]] = []
 	dropped = 0
 	for item in items:
-		if validate_item(item, cadence):
+		item_reason = validate_item(item, cadence)
+		if item_reason:
+			# A JSON float in a kind with a receiver shape (its 0-to-1 scores are
+			# decimal strings, decision AD-1) breaks that shape: count it per kind so
+			# TG_GROUP_POOL_DROP and the all-dropped warning see it. "float" is only
+			# returned after the keys, kind and data object were checked.
+			if item_reason == "float" and item["kind"] in KIND_SHAPES:
+				seen[item["kind"]] = seen.get(item["kind"], 0) + 1
+				shape_dropped[item["kind"]] = shape_dropped.get(item["kind"], 0) + 1
 			dropped += 1
 			continue
 		kind = item["kind"]
