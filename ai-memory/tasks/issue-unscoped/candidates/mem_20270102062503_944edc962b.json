@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_final_ci_sweep.sh:349-352 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The guard decides \"failed delta\" only from the single 100-run workflow listing fetched at line 690 (called at line 793). If the failed `[delta]` run is outside that page, the decision is `dispatch no_run`, the head is not deferred, and `_pr_ensure_final_ci` (line 848) reads the head-scoped runs (scripts/pr_checks_lib.sh:2151) and dispatches the full run while a review is in flight.\n  WHY: This brings back the #12889 behaviour on busy repos. Severity disagreement: the reviewers rated it NIT (anthropic_claude-opus-5_5, confidence 3) and MAJOR (the other three); the highest is used. The fail-open direction is kept, so the cost is one wasted full run.\n- scripts/review_final_ci_sweep.sh:791-796 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: A head deferred by the new block before its gate read is left out of `gate_not_success` and `checked` in the summary at line 856, and the `REVIEW_FINAL_CI_SWEEP outcome=done` line has no counter for deferred heads.\n  WHY: This is an observability gap only. Dispatch behaviour is correct, but operators reading the summary line cannot see how many heads were deferred. The source rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_final_ci_sweep.sh:349-352 (call at 793; listing at 690; later read at scripts/pr_checks_lib.sh:2151) | severity=NIT | confidence=3\n  PROBLEM: The guard decides from the single 100-run workflow page, so a failed delta run outside that page is missed and the head is not deferred. `_pr_ensure_final_ci` (line 848) then finds the run in its own head-scoped read and dispatches the full run.\n  WHY: The fix covers only part of the PR's claim. The failure falls back to the old behaviour (one wasted full run) and is not a new failure.\n- scripts/review_final_ci_sweep.sh:791-796 | severity=NIT | confidence=2\n  PROBLEM: A head deferred before its gate read is left out of `gate_not_success` and `checked` in the summary at line 856, and the summary has no counter for deferred heads.\n  WHY: This is an observability issue only. Dispatch is correct.\n- HARDENING_SUGGESTIONS: add a counter such as `fci_delta_review_deferred` and append `deferred_delta_review=` to the summary line (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_final_ci_sweep.sh:349-352 (call at 793; listing at 690; later read at scripts/pr_checks_lib.sh:2151) | severity=MAJOR | confidence=4\n  PROBLEM: The guard defers only when the 100-run workflow page contains the failed delta run. Otherwise the decision is `dispatch no_run`, the head is not deferred, and `_pr_ensure_final_ci` (line 848) dispatches the full run while the review is still repairing the head.\n  WHY: This is the #12889 scenario again on a busy `ci.yml`. The sweep's own comment at lines 850-851 acknowledges runs outside the listing. Suggested fix: re-read by head when a review is in flight and the page decision is not `exists`, about 6 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_final_ci_sweep.sh:349-352 (listing at line 690; later read at scripts/pr_checks_lib.sh:2151-2153) | severity=MAJOR | confidence=5\n  PROBLEM: The guard misses a failed delta run outside the first 100 workflow runs, so the head is not deferred even when the snapshot lists a review of that PR.\n  WHY: `_pr_ensure_final_ci` then reads runs scoped to the head SHA, finds the failed delta and dispatches the full run while the review is in flight.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_final_ci_sweep.sh:349-352 (also 690, 793, 848; scripts/pr_checks_lib.sh:1874/1877 and 2151) | severity=MAJOR | confidence=4\n  PROBLEM: The guard classifies the failed delta run from the single-page listing only. When the run is outside the newest 100, the decision is `dispatch no_run` (pr_checks_lib.sh:1877) and fails the test at line 352, so the head is not deferred. `_pr_ensure_final_ci` then reads the head-scoped runs and dispatches the full suite.\n  WHY: This re-opens the #12889 incident whenever 100+ newer ci.yml runs accumulate between the delta failure and a sweep tick. The header comment (lines 57-63) does not document this fail-open, and tests/test_review_final_ci.py:4630-4658 exercise only the in-page case.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5567c8dd0811618b1162a4bd0ad5c2cd6d16c5b3ae4368b2410f330bbd565185",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12894,
+    "run_id": "53258113957",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53258113957",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102062503_944edc962b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12894,
+    "run_id": "53258113957"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T06:25:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
