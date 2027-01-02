@@ -576,6 +576,10 @@ def main(argv):
 		raw_unverified = result.get("unverified")
 		if raw_unverified is not None and not isinstance(raw_unverified, list):
 			return 1
+		# A run1 with not-started units always lists them in unverified; a
+		# numeric not_run > 0 without that list contradicts itself: full run2.
+		if type(result.get("not_run")) is int and result.get("not_run") > 0 and not isinstance(raw_unverified, list):
+			return 1
 		for entry in raw_unverified or []:
 			if not isinstance(entry, dict):
 				return 1

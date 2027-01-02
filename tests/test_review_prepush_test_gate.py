@@ -2508,8 +2508,11 @@ def test_run1_in_time_keeps_the_full_run2(tmp_path):
 	dict(RERUN_TIMED_OUT, unverified=[{"item": "ruff", "reason": "tool_unavailable"}]),
 	dict(RERUN_TIMED_OUT, unverified="tests/test_b.py"),
 	dict(RERUN_TIMED_OUT, unverified=["tests/test_b.py"]),
+	{k: v for k, v in RERUN_TIMED_OUT.items() if k != "unverified"},
+	dict(RERUN_TIMED_OUT, unverified=None),
 ], ids=["lint_unit", "parent_traversal", "not_run_missing", "not_run_forged", "timed_out_static_unit", "non_file_check",
-	"tool_unavailable", "unverified_not_a_list", "unverified_entry_not_a_dict"])
+	"tool_unavailable", "unverified_not_a_list", "unverified_entry_not_a_dict", "unverified_missing_with_not_run",
+	"unverified_null_with_not_run"])
 def test_unbuildable_rerun_list_falls_back_to_full(tmp_path, run1):
 	proc = _run_rerun_case(tmp_path, run1)
 	assert all("/gate/tests.txt" not in line for line in _docker_run_lines(tmp_path))
