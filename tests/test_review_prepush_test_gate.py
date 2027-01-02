@@ -2446,3 +2446,133 @@ def test_review_final_line_timeout_secs_is_the_clamped_timeout(tmp_path):
 	budget = re.search(r"outcome=warning reason=step_budget timeout_clamped=(\d+)", proc.stderr)
 	assert budget, proc.stderr
 	assert _review_timing(_final_review_gate_line(proc))["timeout_secs"] == int(budget.group(1)) * 60
+
+
+# Issue #12947: a run1 that hit its timeout gets a run2 scoped to its
+# PR-caused failing files plus its not-finished (reason=timeout) tests.
+RERUN_TIMED_OUT = dict(FAIL, not_run=1, unverified=[{"item": "tests/test_b.py", "reason": "timeout"},
+	{"item": "tests/test_b.py", "reason": "timeout_direct"}])
+
+
+def _docker_run_lines(tmp_path: Path) -> list[str]:
+	log = _work(tmp_path) / "docker.log"
+	return [line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run ")] if log.exists() else []
+
+
+def _rerun_scope_lines(proc: subprocess.CompletedProcess) -> list[str]:
+	return [line for line in proc.stderr.splitlines() if " outcome=rerun_scope " in line]
+
+
+def _run_rerun_case(tmp_path: Path, run1: dict) -> subprocess.CompletedProcess:
+	repo, env = _setup(tmp_path, [run1, PASS])
+	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 3\\n' > lib/a.py\n", encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _editor_calls(tmp_path) == 1 and _docker_runs(tmp_path) == 2, proc.stderr
+	return proc
+
+
+def _load_collector():
+	import importlib.util
+	spec = importlib.util.spec_from_file_location("collect_workflow_logs_rerun_scope", REPO_ROOT / "scripts" / "collect_workflow_logs.py")
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_timed_out_run1_gets_a_scoped_run2(tmp_path):
+	proc = _run_rerun_case(tmp_path, RERUN_TIMED_OUT)
+	listing = tmp_path / "runtime" / "prepush_gate" / "run2_tests.txt"
+	assert listing.read_text(encoding="utf-8") == "tests/test_a.py\ntests/test_b.py\n"
+	runs = _docker_run_lines(tmp_path)
+	assert "--tests-only /gate/tests.txt" not in runs[0]
+	assert "--tests-only /gate/tests.txt" in runs[1]
+	assert "PREPUSH_TEST_GATE phase=review outcome=rerun_scope rerun_scope=failed_and_not_run listed=2" in proc.stderr.splitlines()
+
+
+def test_run1_in_time_keeps_the_full_run2(tmp_path):
+	proc = _run_rerun_case(tmp_path, dict(FAIL, not_run=0))
+	runs = _docker_run_lines(tmp_path)
+	assert all("/gate/tests.txt" not in line for line in runs)
+	assert _rerun_scope_lines(proc) == ["PREPUSH_TEST_GATE phase=review outcome=rerun_scope rerun_scope=full listed=0"]
+	assert not (tmp_path / "runtime" / "prepush_gate" / "run2_tests.txt").exists()
+
+
+@pytest.mark.parametrize("run1", [
+	dict(RERUN_TIMED_OUT, failures=[{"test": "ruff", "file": None, "names": [], "tail": "E999 lib/a.py\n"}]),
+	dict(RERUN_TIMED_OUT, unverified=[{"item": "../etc/x", "reason": "timeout"}]),
+	{k: v for k, v in RERUN_TIMED_OUT.items() if k != "not_run"},
+	dict(RERUN_TIMED_OUT, not_run="7"),
+	dict(RERUN_TIMED_OUT, unverified=[{"item": "ruff", "reason": "timeout"}]),
+	dict(RERUN_TIMED_OUT, unverified=[{"item": "plan_units", "reason": "hard_end_reached"}]),
+	dict(RERUN_TIMED_OUT, unverified=[{"item": "ruff", "reason": "tool_unavailable"}]),
+	dict(RERUN_TIMED_OUT, unverified="tests/test_b.py"),
+	dict(RERUN_TIMED_OUT, unverified=["tests/test_b.py"]),
+	{k: v for k, v in RERUN_TIMED_OUT.items() if k != "unverified"},
+	dict(RERUN_TIMED_OUT, unverified=None),
+], ids=["lint_unit", "parent_traversal", "not_run_missing", "not_run_forged", "timed_out_static_unit", "non_file_check",
+	"tool_unavailable", "unverified_not_a_list", "unverified_entry_not_a_dict", "unverified_missing_with_not_run",
+	"unverified_null_with_not_run"])
+def test_unbuildable_rerun_list_falls_back_to_full(tmp_path, run1):
+	proc = _run_rerun_case(tmp_path, run1)
+	assert all("/gate/tests.txt" not in line for line in _docker_run_lines(tmp_path))
+	assert _rerun_scope_lines(proc) == ["PREPUSH_TEST_GATE phase=review outcome=rerun_scope rerun_scope=full listed=0"]
+	assert not (tmp_path / "runtime" / "prepush_gate" / "run2_tests.txt").exists()
+
+
+def test_rerun_scope_line_precedes_the_final_line(tmp_path):
+	proc = _run_rerun_case(tmp_path, RERUN_TIMED_OUT)
+	lines = proc.stderr.splitlines()
+	scope = [index for index, line in enumerate(lines) if " outcome=rerun_scope " in line]
+	assert len(scope) == 1
+	assert scope[0] < lines.index(_final_review_gate_line(proc))
+	assert _load_collector().PREPUSH_GATE_TIMING_LINE.fullmatch(lines[scope[0]]) is None
+
+
+def test_rerun_scope_line_is_absent_without_a_run2(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _rerun_scope_lines(proc) == []
+
+
+def test_scoped_run2_final_line_stays_collector_compatible(tmp_path):
+	proc = _run_rerun_case(tmp_path, RERUN_TIMED_OUT)
+	line = _final_review_gate_line(proc)
+	assert line.startswith("PREPUSH_TEST_GATE phase=review outcome=pass initial=fail failures=0 inherited=0 mode=repair repair=ran selected=1 ran=1 not_run=unknown")
+	assert re.search(REVIEW_TIMING_TAIL, line), line
+	timing = _review_timing(line)
+	assert timing["timeout_secs"] == 15 * 60
+	assert "rerun_scope" not in line and "listed=" not in line
+	assert _load_collector().PREPUSH_GATE_TIMING_LINE.fullmatch(line) is not None, line
+
+
+def test_scoped_run2_keeps_head_failures_whose_verdict_never_finished(tmp_path):
+	# A head failure moved to unverified (baseline_timeout, head_rerun_pass)
+	# stays in the scoped run2: its result replaces run1's.
+	run1 = dict(RERUN_TIMED_OUT, unverified=[*RERUN_TIMED_OUT["unverified"],
+		{"item": "tests/test_c.py", "reason": "baseline_timeout", "names": ["test_y"]},
+		{"item": "tests/test_d.py", "reason": "head_rerun_pass"}])
+	proc = _run_rerun_case(tmp_path, run1)
+	listing = tmp_path / "runtime" / "prepush_gate" / "run2_tests.txt"
+	assert listing.read_text(encoding="utf-8") == "tests/test_a.py\ntests/test_b.py\ntests/test_c.py\ntests/test_d.py\n"
+	assert "PREPUSH_TEST_GATE phase=review outcome=rerun_scope rerun_scope=failed_and_not_run listed=4" in proc.stderr.splitlines()
+
+
+def test_scoped_run2_is_noted_in_the_summary_only(tmp_path):
+	proc = _run_rerun_case(tmp_path, RERUN_TIMED_OUT)
+	text = _summary(tmp_path).read_text(encoding="utf-8")
+	assert "Repair turn: ran; re-run scoped to the first run's failed and unfinished tests (2 listed)" in text
+	assert " repair=ran selected=" in _final_review_gate_line(proc)
+
+
+def test_assertion_diff_hard_end_does_not_block_a_scoped_run2(tmp_path):
+	# assertion_diff runs again in the scoped run2 (same --base and baseline
+	# tree), so its hard end in run1 is skipped rather than failing the list.
+	run1 = dict(RERUN_TIMED_OUT, unverified=[*RERUN_TIMED_OUT["unverified"],
+		{"item": "assertion_diff", "reason": "hard_end_reached"}])
+	proc = _run_rerun_case(tmp_path, run1)
+	listing = tmp_path / "runtime" / "prepush_gate" / "run2_tests.txt"
+	assert listing.read_text(encoding="utf-8") == "tests/test_a.py\ntests/test_b.py\n"
+	assert "--tests-only /gate/tests.txt" in _docker_run_lines(tmp_path)[1]
+	assert "PREPUSH_TEST_GATE phase=review outcome=rerun_scope rerun_scope=failed_and_not_run listed=2" in proc.stderr.splitlines()
