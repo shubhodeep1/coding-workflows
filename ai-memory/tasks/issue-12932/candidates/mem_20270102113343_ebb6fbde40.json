@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12932,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12932\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12943\",\"pr_number\":12943,\"branch\":\"ai/issue-12932\",\"run_id\":\"53284791829\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53284791829\",\"changed_files\":[\"changelog.d/wfopt-2027-01-02-gh-helpers-permanent-failure.md\",\"scripts/gh_helpers.sh\",\"tests/test_curl_gh_api_permanent_status.py\",\"tests/test_gh_api_json_to_file_permanent_failure.py\"]}",
+  "fingerprint": "a9d6a8e0faaf25dbd43a7392dbfe072841d1eb91efd3e708b5b5863c19759b41",
+  "lineage": {
+    "issue_number": 12932,
+    "parent_ids": [],
+    "pr_number": 12943,
+    "run_id": "53284791829",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53284791829",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12943"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270102113343_ebb6fbde40",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12932,
+    "level": "run",
+    "pr_number": 12943,
+    "run_id": "53284791829"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12932: https://github.com/shubhodeep1/coding-workflows/pull/12943",
+  "timestamps": {
+    "created_at": "2027-01-02T11:33:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
