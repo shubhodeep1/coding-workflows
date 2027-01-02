@@ -1691,6 +1691,63 @@ def test_legacy_audit_prompt_restores_the_pre_auto_decide_prompt() -> None:
 	assert len(text.split("\n")) - len(legacy.split("\n")) == len(pa.AUTO_DECIDE_PROMPT_PREFIXES)
 
 
+GATES_LINT = REPO_ROOT / "scripts" / "lint_plan_activation_gates.py"
+
+
+def _gates_lint_module() -> Any:
+	spec = importlib.util.spec_from_file_location("lint_plan_activation_gates_for_audit_prompt", GATES_LINT)
+	module = importlib.util.module_from_spec(spec)
+	assert spec.loader is not None
+	spec.loader.exec_module(module)
+	return module
+
+
+def _audit_prompt_gates_table(text: str) -> list[str]:
+	lines = text.split("\n")
+	start = next(i for i, line in enumerate(lines) if line.strip().startswith("| Action | Kind |"))
+	return [line.strip() for line in lines[start : start + 3]]
+
+
+def test_audit_prompt_requires_activation_gates_section() -> None:
+	# Issue #12917: a refreshed plan without the section fails `pr-body-lint`.
+	lint = _gates_lint_module()
+	rendered = (REPO_ROOT / "prompts" / "mode-plan-audit.txt").read_text(encoding="utf-8")
+	template = (REPO_ROOT / "prompts" / "_templates" / "mode-plan-audit.txt").read_text(encoding="utf-8")
+	for text in (rendered, pa.legacy_audit_prompt(rendered), template):
+		assert "## Activation Gates (human)" in text
+		for column in lint.EXPECTED_HEADER:
+			assert f"| {column} |" in text
+		assert "  | None |" in text
+		assert "only to apply a decision answer" in text
+		assert "directly before the plan's `## References` heading" in text
+		assert "Never invent a gate" in text
+		assert "does not make a plan STALE, and it is never a reason to edit a plan" in text
+		header = _audit_prompt_gates_table(text)[0]
+		assert tuple(cell.strip() for cell in header.strip("|").split("|")) == lint.EXPECTED_HEADER
+		kind_line = next(line for line in text.split("\n") if "`Kind` is one of " in line)
+		kinds = kind_line.split("`Kind` is one of ", 1)[1].split(".", 1)[0]
+		assert set(re.findall(r"`([^`]+)`", kinds)) == set(lint.ALLOWED_KINDS)
+
+
+def test_audit_prompt_activation_gates_example_passes_the_lint(tmp_path: Path) -> None:
+	table = _audit_prompt_gates_table((REPO_ROOT / "prompts" / "mode-plan-audit.txt").read_text(encoding="utf-8"))
+	plan = tmp_path / "docs" / "plans" / "x.md"
+	plan.parent.mkdir(parents=True)
+	env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+
+	def run_lint() -> subprocess.CompletedProcess[str]:
+		return subprocess.run([sys.executable, str(GATES_LINT), "--files", str(plan)], capture_output=True, text=True, env=env, check=False)
+
+	plan.write_text("# Plan\n\n## Goal\n\ntext\n\n## Activation Gates (human)\n\n" + "\n".join(table) + "\n\n## References\n\n- none\n", encoding="utf-8")
+	ok = run_lint()
+	assert ok.returncode == 0, ok.stdout + ok.stderr
+	assert "outcome=ok" in ok.stdout
+	plan.write_text("# Plan\n\n## Goal\n\ntext\n\n## References\n\n- none\n", encoding="utf-8")
+	missing = run_lint()
+	assert missing.returncode == 1
+	assert "missing" in missing.stdout + missing.stderr
+
+
 def test_apply_accepts_a_fully_auto_answered_plan_and_decisions_closes_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
 	fake = FakeGh()
