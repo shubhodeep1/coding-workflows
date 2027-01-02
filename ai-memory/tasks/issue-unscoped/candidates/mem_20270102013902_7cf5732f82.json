@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_prepare.sh:1765-1775 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `word_merge()` gap check builds every cross-side edit pair (only_o \u00d7 (only_t + shared) plus only_t \u00d7 shared) and slices or scans base[a2:c1] for each pair, so cost grows as edits\u00b2 \u00d7 gap length and can approach cubic work for a hunk capped at 4000 pieces.\n  WHY: A large conflicted document or prompt can make the conflict-prepare Python subprocess spend a lot of CPU and memory, which delays or times out the resolver workflow. Severity disagreement: openai_gpt-6-luna said MAJOR. z-ai_glm-5_3-flash said NIT and noted the result is correct and bounded by the 1 MiB blob cap and the 4000-piece token cap. The highest severity is used here.\n- scripts/check_resolver_diff.sh:557-588 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: near_copy() raises the MAX_WORDS ValueError at line 557 and main() calls it at line 584, before the parent exemption at lines 586-587. So the documented \"unless the HEAD or MERGE_HEAD copy holds both lines\" exemption never applies to a stacked near-copy pair with more than 5000 words on a line.\n  WHY: The heredoc exits 3 and the caller logs RESOLVER_STACKED_LINE reason=stacked_line_check_error and rejects the file, so the head retries or parks even though HEAD already holds both lines. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 raised the same point only as a hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/check_resolver_diff.sh | location: _resolver_stacked_scan, main(), the lines `if len(second) < MIN_CHARS or not near_copy(first, second):` and the `need = ...` / `if any(seen[first] >= need ...)` lines after it\n  PROBLEM: The parent exemption runs only after near_copy(), and near_copy() raises when a pair passes the quick ratios and one line has more than MAX_WORDS (5000) words. The pair is then rejected as stacked_line_check_error and the PR parks, even when HEAD or MERGE_HEAD already holds both lines. The costly ratio() also runs on pairs the exemption would skip anyway.\n  WHY: Suggested minimal fix: keep the length check first, then move the `need` calculation and the parent-exemption `continue` above the near_copy() call (estimated 4 lines changed). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: `scripts/check_resolver_diff.sh` | location: `main()` in the stacked-line scan, where `near_copy()` runs before the parent exemption.\n  PROBLEM: `near_copy()` raises `ValueError` for a near-copy pair with more than 5000 words per line. The scan then exits 3 and the file is rejected as `stacked_line_check_error`, even when `HEAD` or `MERGE_HEAD` already holds both lines.\n  WHY: The check is fail-closed, so this is only a false park on an extreme line. Suggested minimal fix: compute `need` and evaluate the parent-exemption `any(...)` before calling `near_copy()`, keeping the length check first (estimated 4 lines changed). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_prepare.sh:1765-1773, `word_merge()` | severity=MAJOR | confidence=4\n  PROBLEM: The gap check materializes every cross-side edit pair, then scans the intervening base tokens for each pair. A valid hunk capped at 4000 pieces can hold hundreds of edits per side, so the pair count grows quadratically and the repeated gap scans can approach cubic work.\n  WHY: A conflicted document or prompt can make the conflict-prepare step spend excessive CPU and memory in this Python subprocess, delaying or timing out the resolver workflow.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/check_resolver_diff.sh:lines 557-558 (near_copy) vs lines 584-588 (main) | severity=NIT | confidence=3\n  PROBLEM: The documented exemption \"unless the HEAD or MERGE_HEAD copy holds both lines\" never applies when a stacked near-copy pair has more than 5000 words on a line. near_copy() raises ValueError at line 557 before the exemption at lines 586-587 is consulted, which contradicts the script header (lines 33-41) and agents.d/12884-word-merge-prepass.md.\n  WHY: The heredoc exits 3, the caller logs RESOLVER_STACKED_LINE reason=stacked_line_check_error and rejects the file, the [ai-merge-resolve] commit is skipped, and the head retries or parks on a resolution that changed nothing wrong.\n- scripts/review_conflict_prepare.sh:lines 1765-1775 (word_merge gap check) | severity=NIT | confidence=3\n  PROBLEM: The gap check materializes every cross pair (only_o \u00d7 (only_t + shared) plus only_t \u00d7 shared) and slices base[a2:c1] for each, so cost grows as edits\u00b2 \u00d7 gap length.\n  WHY: Large word-mergeable hunks make the conflict-prepare step slower. There is no correctness impact, and the 1 MiB blob cap plus the 4000-piece token cap bound the worst case.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d57ec7d867ee0d15f2e94369c718bea6d86ae74d90588ac6f3dc67fb239aa095",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12888,
+    "run_id": "53228499355",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53228499355",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102013902_7cf5732f82",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12888,
+    "run_id": "53228499355"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T01:39:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
