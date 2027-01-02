@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/tg_group_pool.py:375-376 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `SHAPE_COUNTED_ITEM_REASONS = frozenset((\"float\", \"int_range\", \"dollar_key\", \"too_deep\", \"too_large\"))` leaves out `data_not_object`, so `validate_proposals_detail` drops known-kind items with non-object `data` without counting them in `seen` or `shape_mismatch`.\n  WHY: If every item of a shaped kind in a run has non-object `data`, `drop_log_lines` prints no `TG_GROUP_POOL_DROP` line and the `count == seen` check in scripts/tg_group_pool.sh never fires, so the run ends green with no `::warning::` and no `- shape:` summary line (source severity NIT, mapped to low; the same root cause is also reported as a task gap by openai_gpt-6-luna).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: `moderation_audit.suggested_action` must be one of the values in `TG_MOD_AUDIT_SUGGESTED_ACTIONS`.\n  expected_change_site: `scripts/tg_group_pool.py:_shape_moderation_audit`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The validator checks only `MOD_ACTION_TOKEN_RE` at line 508, which accepts lowercase tokens without checking membership in `TG_MOD_AUDIT_SUGGESTED_ACTIONS`, so an unsupported action passes validation and is rejected downstream (source severity MAJOR; anthropic_claude-opus-5_5 explicitly did not re-report this because earlier rounds accepted it as a residual).\n- requirement: `scripts/tg_group_pool.py validate` drops items that do not match their kind's exact shape and logs the number dropped per kind with a fixed reason token.\n  expected_change_site: `scripts/tg_group_pool.py:validate_proposals_detail` and `drop_log_lines`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `validate_item` returns `data_not_object` at line 376 for a known kind whose `data` is not an object, and `validate_proposals_detail` records only reasons in `SHAPE_COUNTED_ITEM_REASONS` at line 768, which omits `data_not_object`, so the item is dropped with no per-kind log entry and no all-dropped warning (source severity NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/tg_group_pool.py:`SHAPE_COUNTED_ITEM_REASONS` / `validate_item` line 375-376 | severity=NIT | confidence=4\n  PROBLEM: `data_not_object` is missing from `SHAPE_COUNTED_ITEM_REASONS`. Examples are a `user_profile_update` whose `data` is a list, or a `prize_candidates` whose `data` is a bare list of ids. These items are dropped before `seen` or `shape_mismatch` is counted.\n  WHY: No `TG_GROUP_POOL_DROP` line is printed, the `count == seen` check in scripts/tg_group_pool.sh never fires, and the run ends green with no `::warning::` or `- shape:` line, which defeats issue requirement 5. Suggested fix: add `\"data_not_object\"` to the frozenset, which is safe because it is returned only after the `kind` check at lines 370-373. Also add a test such as `{\"kind\": \"prize_candidates\", \"data\": [1, 2]}` expecting `count=1 seen=1`, and update the agents.d `TG_GROUP_POOL_DROP` entry.\n- scripts/tg_group_pool.sh:`tg_shape_alerts+=(...)` sentence in the `TG_GROUP_POOL_DROP` read loop (hardening suggestion, no severity stated)\n  PROBLEM: `too_large` refusals are now counted as `shape_mismatch`, so the warning text \"did not match the receiver shape\" is inaccurate for data that matches the shape and is dropped only by the 8192-byte limit.\n  WHY: This affects operator clarity only. An optional fix is \"...did not match the receiver shape or this workflow's data limits.\", which needs the same change in the test and agents.d strings that pin the sentence. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=MAJOR | confidence=4\n  Requirement: `moderation_audit.suggested_action` must be one of the values in `TG_MOD_AUDIT_SUGGESTED_ACTIONS`.\n  Expected change site: `scripts/tg_group_pool.py:_shape_moderation_audit`\n  Evidence of absence: The validator checks only `MOD_ACTION_TOKEN_RE` at line 508, which accepts lowercase tokens without checking membership in `TG_MOD_AUDIT_SUGGESTED_ACTIONS`. An unsupported action therefore passes validation and is rejected downstream.\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: `scripts/tg_group_pool.py validate` drops items that do not match their kind's exact shape and logs the number dropped per kind with a fixed reason token.\n  Expected change site: `scripts/tg_group_pool.py:validate_proposals_detail` and `drop_log_lines`\n  Evidence of absence: For a known kind whose `data` is not an object, `validate_item` returns `data_not_object` at line 376. `validate_proposals_detail` only records generic validation failures listed in `SHAPE_COUNTED_ITEM_REASONS` at line 768, and that set omits `data_not_object`. The item is dropped without a per-kind log entry or the corresponding all-dropped warning.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "18d97877ff3d02cef7f605a742615ffca892b6d3eb8e292ee8fc9fc9b95953db",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12919,
+    "run_id": "53292014968",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53292014968",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102115320_00f403918e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12919,
+    "run_id": "53292014968"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-02T11:53:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
