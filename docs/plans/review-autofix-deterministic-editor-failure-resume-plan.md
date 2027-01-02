@@ -42,6 +42,19 @@
 >   `scripts/review_autofix_step_partial_finalize.sh`; line references in
 >   Context are to the 2026-09-09 tip, as the plan says.
 
+> **Decision applied (plan autopilot, 2027-01-02; decision Q2: A).** P1 and
+> its first goal are dropped: a pre-launch editor exit is left to the editor
+> preflight and the identical-failure fingerprint cap
+> (`docs/completed/heal-deterministic-autofix-failures-plan.md` P2,
+> `REVIEW_FAILURE_FINGERPRINT_CAP_ENABLED`). D1, D2, the P1 switch
+> `AUTOFIX_DETERMINISTIC_EDITOR_FAILURE_ENABLED`, the
+> `AUTOFIX_EDITOR_DETERMINISTIC_FAILURE` log prefix and P1 steps 1-5 and 7-8
+> are not delivered. The plan now delivers P2 only: the resume round from the
+> partial-finalize PR comment (D3) and the terminal round-limit routing to
+> `ai:review-blocked` (D5, former P1 step 6, now P2 step 10a, gated by P2's
+> `REVIEW_RESUME_FROM_COMMENTS_ENABLED`). The sections below keep the P1 text
+> for context only.
+
 ## Summary
 
 Stop `review_autofix.yml` from re-running multi-hour reviewer cycles into an
@@ -217,6 +230,9 @@ stall class; same lesson that "will retry" must be bounded).
 
 ### D7 — Two phases
 
+> **Superseded (decision Q2: A, 2027-01-02).** P1 is dropped; P2 = D3 + D5 +
+> P2 flag (D4 was already delivered by other work).
+
 - **Chosen:** P1 = D1 + D2 + D5 + P1 flag; P2 = D3 + D4 + P2 flag.
 - **Alternatives considered:** single phase.
 - **Why:** user answer `Q10: A`. Neither phase references identifiers the
@@ -233,10 +249,11 @@ stall class; same lesson that "will retry" must be bounded).
 
 ## Goals
 
-- A `review_apply_fixes.sh` exit before its first model launch produces,
+- ~~A `review_apply_fixes.sh` exit before its first model launch produces,
   in the same run, a PR comment naming the failing line and the label
   `ai:review-blocked` on every linked issue; the stall poller does not
-  re-dispatch the review for that head.
+  re-dispatch the review for that head.~~ Dropped by decision Q2: A
+  (2027-01-02); the editor preflight and the fingerprint cap own this case.
 - A `review_apply_fixes.sh` exit *after* at least one model launch keeps
   today's behaviour exactly (partial finalize or "will retry").
 - Two consecutive partial-finalize runs on the same head, regardless of
@@ -320,7 +337,13 @@ tiny copy steps bridge staging directory and workspace.
 
 ## Phases & Merge Strategy
 
-1. **P1 — deterministic editor-failure classification and terminal routing.**
+> **Decision Q2: A (2027-01-02).** Only P2 remains to deliver (one phase).
+> P2's scope adds the terminal round-limit routing (former P1 step 6, now
+> step 10a); P2's done-when adds: the third partial-finalize run on one head
+> ends `round_budget_exhausted` and the linked issues carry
+> `ai:review-blocked`. P1 below is kept for context and is not delivered.
+
+1. **P1 — deterministic editor-failure classification and terminal routing (dropped, decision Q2: A).**
    Scope: `scripts/review_apply_fixes.sh` marker; editor-step wrapper;
    summary-step branch; terminal-resume label step; flags; log prefixes;
    tests; changelog fragment; README/agents.md updates.
@@ -354,6 +377,10 @@ They can merge in either order.
 ## Implementation Steps
 
 ### P1
+
+> **Dropped (decision Q2: A, 2027-01-02).** Steps 1-5 and 7-9 are not
+> delivered. Step 6 (the terminal round-limit routing) moves to P2 as step
+> 10a below.
 
 1. `scripts/review_apply_fixes.sh` (main tip: `emit_editor_substate`
    definition at 714; `LaunchingAgentProcess` at 2005) — define
@@ -437,6 +464,24 @@ They can merge in either order.
     `AUTOFIX_RESUME_RESTORED_ARTIFACT_COUNT=0`, plus new
     `AUTOFIX_RESUME_SOURCE=comment`). Empty output on no match. Fail-open:
     any parse error prints nothing and exits 0 with a `::warning::`.
+10a. (former P1 step 6, moved here by decision Q2: A) `review_autofix.yml` —
+    new step "Mark linked issues review-blocked (resume budget exhausted)"
+    immediately after "Post partial finalize comment and persist runtime
+    marker" and before "Stage review-issue ledger for partial finalize cache
+    save" (locate by name). Condition: `always() &&
+    env.REVIEW_RESUME_FROM_COMMENTS_ENABLED == 'true' &&
+    env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED == 'true' &&
+    env.AUTOFIX_RESUME_TERMINAL == 'true' &&
+    env.AUTOFIX_PARTIAL_FINALIZE_PHASE == 'editor' && env.PR_CLOSED != 'true'
+    && env.CLAUDE_BRANCH_REVIEW_MODE != 'true'`. Body as in former step 6
+    (label-apply pattern of "Mark linked issues review-blocked (workflow
+    failure)" plus the `**AI review/autofix resume budget exhausted — marking
+    review-blocked**` PR comment); log under the P2 prefix
+    `AUTOFIX_RESUME_SOURCE pr=… reason=resume_terminal resume_state=…`
+    instead of the dropped `AUTOFIX_EDITOR_DETERMINISTIC_FAILURE` prefix.
+    Move a body longer than a few lines into a
+    `scripts/review_autofix_step_<slug>.sh` file (CLAUDE.md §27). Contract
+    test: the step sits between those two steps with that condition.
 11. `review_autofix.yml` "Restore same-head partial resume state"
     (2088-2260) — after the marker scan, when `selected_payload is None`
     and `REVIEW_RESUME_FROM_COMMENTS_ENABLED` is true, invoke the helper
@@ -559,6 +604,10 @@ editor forced to a recoverable failure: second run logs
   the PR #4057 preflight result.
 
 ## Rollout
+
+> **Decision Q2: A (2027-01-02).** Only P2 ships; its off switch is
+> `REVIEW_RESUME_FROM_COMMENTS_ENABLED=false`, which also turns off the
+> terminal round-limit routing.
 
 - Both phases ship on by default (D6). Per-repo off switches:
   `AUTOFIX_DETERMINISTIC_EDITOR_FAILURE_ENABLED=false`,
