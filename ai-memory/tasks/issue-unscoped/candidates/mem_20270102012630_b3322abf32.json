@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/prepush_test_gate_run.sh:250 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The new per-call timeout does not bound the cleanup removal: `gate_container_call` line 660 limits `docker rm -f` to 10 seconds, but `cleanup()` line 250 runs `docker rm -f` again with no timeout.\n  WHY: If the Docker daemon stays unresponsive through the bounded removal and survival check (lines 667-669), the wrapper marks the container as surviving, exits through the EXIT trap (lines 716-718), and can then block in `cleanup()` instead of returning its synthetic `container_survived` result. The source severity was MAJOR. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash checked the same path and chose not to report it; sonnet noted it as SEVERITY: NIT, ISSUE_CONFIDENCE: 2.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/prepush_test_gate_run.sh:250, `cleanup()`\n  PROBLEM: The trap's `docker rm -f` has no time limit, which predates the PR. A daemon that hangs at exit holds up the wrapper until the caller's outer time limit ends it; `result.json` is already written by then.\n  WHY: Suggested fix is `timeout 30 docker rm -f`, or leaving it as is because the current choice is deliberate and acceptable. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/prepush_test_gate_run.sh:`gate_container_call`, the `timeout 10 docker rm -f` line followed by the `docker ps` survival check\n  PROBLEM: If a slow daemon takes more than 10 seconds to remove a container that exited cleanly (rc=0), the next `docker ps` can still list it, so a good result is replaced by `container_survived`. This fails closed.\n  WHY: Optional fix is to sleep 2 seconds and run `docker ps` once more if the removal returned 124 (about 3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/prepush_test_gate_run.sh:`gate_container_call` line 660 bounds `docker rm -f` to 10 seconds; `cleanup()` line 250 repeats `docker rm -f` without a timeout. When the survival check times out at lines 667-669, the wrapper exits through the EXIT trap at lines 716-718. | severity=MAJOR | confidence=4\n  PROBLEM: The new per-call timeout does not bound the cleanup removal.\n  WHY: If the Docker daemon remains unresponsive through the bounded removal and survival check, the wrapper identifies the container as surviving and then can block in `cleanup()` instead of returning its synthetic `container_survived` result. The cleanup removal has no timeout.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a07d95a0f3a20723ff5e4244a77ce30bcb56296b43680986a82a530bf2356d67",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12887,
+    "run_id": "53227444948",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53227444948",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102012630_b3322abf32",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12887,
+    "run_id": "53227444948"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-02T01:26:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
