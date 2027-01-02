@@ -1,0 +1,198 @@
+{
+  "deferred": [],
+  "running": [
+    {
+      "github_issue": 12924,
+      "head_branch": "ai/issue-12924",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53286875419",
+      "issue_status": "done",
+      "local_id": "collector-failure-reasons",
+      "phase": "ai:done",
+      "run_id": 53286875419,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T10:49:28Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1487,
+        "total": 1491
+      },
+      "tracking_issue": 12923,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12924,
+      "head_branch": "ai/issue-12924",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53290302322",
+      "issue_status": "done",
+      "local_id": "collector-failure-reasons",
+      "phase": "ai:done",
+      "run_id": 53290302322,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T11:21:58Z",
+      "tracking_issue": 12923,
+      "wave": 1,
+      "workflow": "CI [pr:12935] [delta]"
+    },
+    {
+      "github_issue": 12928,
+      "head_branch": "ai/issue-12928",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53290306966",
+      "issue_status": "merged",
+      "local_id": "force-tick-poll-workflow-fallback",
+      "phase": "ai:merged",
+      "run_id": 53290306966,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T11:22:00Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12929,
+      "head_branch": "ai/issue-12929",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53289720971",
+      "issue_status": "done",
+      "local_id": "prepush-repair-post-margin",
+      "phase": "ai:done",
+      "run_id": 53289720971,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T11:16:34Z",
+      "substate": "PreparingWorkspace",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12931,
+      "head_branch": "ai/issue-12931",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53287435396",
+      "issue_status": "done",
+      "local_id": "codex-version-default-parity",
+      "phase": "ai:done",
+      "run_id": 53287435396,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T10:54:55Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1053,
+        "total": 1057
+      },
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12933,
+      "head_branch": "ai/issue-12933",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53287685590",
+      "issue_status": "done",
+      "local_id": "tg-helpers-comments-read-hardening",
+      "phase": "ai:done",
+      "run_id": 53287685590,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T10:57:29Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 18,
+        "output": 4321,
+        "total": 4339
+      },
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12934,
+      "head_branch": "ai/issue-12934",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53286400564",
+      "issue_status": "done",
+      "local_id": "sync-ai-labels-dry-run-env",
+      "phase": "ai:done",
+      "run_id": 53286400564,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T10:44:50Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1130,
+        "total": 1134
+      },
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12934,
+      "head_branch": "ai/issue-12934",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53288878767",
+      "issue_status": "done",
+      "local_id": "sync-ai-labels-dry-run-env",
+      "phase": "ai:done",
+      "run_id": 53288878767,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T11:08:40Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "CI [pr:12938] [delta]"
+    }
+  ],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2027-01-02T11:32:49Z",
+  "totals": {
+    "deferred": 0,
+    "running": 8,
+    "tokens": {
+      "input": 30,
+      "output": 7991,
+      "total": 8021
+    },
+    "tracking_issues": 2
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "0",
+      "issue_counts": {
+        "closed": 0,
+        "done": 1,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12923,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2027-01-01-3.md",
+      "total_waves": 5,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "2",
+      "issue_counts": {
+        "closed": 0,
+        "done": 5,
+        "implementation_failed": 0,
+        "in_progress": 1,
+        "merged": 1,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12927,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2027-01-02.md",
+      "total_waves": 6,
+      "wave_complete": false
+    }
+  ]
+}
