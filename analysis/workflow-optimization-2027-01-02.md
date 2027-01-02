@@ -362,3 +362,276 @@ Percentages (of lone findings) are shown only for reviewers with at least 20 lon
 | `anthropic/claude-sonnet-5.5` | 1 | 3 | 0 | 0 | 0 |
 | `openai/gpt-6-luna` | 1 | 3 | 1 | 1 | 0 |
 | `z-ai/glm-5.3-flash` | 1 | 4 | 1 | 1 | 0 |
+
+## Deep Audit — Workflows & Scripts (2027-01-02)
+
+Scope of this pass: depth over breadth. I read these files line by line: `scripts/gh_helpers.sh` (the retry, JSON and curl helpers, lines 2805–2935 and 4292–4773), `scripts/orchestrate_force_tick.sh`, `scripts/unblock_judge.sh` (the hold, close, ops and cancel paths), `scripts/tg_helpers.sh` (lines 15–40 and 590–760), `scripts/workflow_failure_heal_intake.sh` (lines 340–420, 1105–1195 and 3455–3485), `scripts/dispatch_and_watch_workflow_run.sh` (lines 1290–1429), `.github/workflows/implement.yml` (lines 1–200, 250–467, 2497–2540, 2770–2920 and 5064–5292), `.github/workflows/test-and-mark-stable.yml` (lines 3150–3700), `.github/workflows/sync_ai_labels.yml` (all of it), `.github/workflows/workflow-log-analysis.yml` (lines 100–150 and 960–1010), `.github/workflows/orchestrate_poll.yml` (lines 4040–4121) and the memory-maintenance wrapper and reusable workflow. The other workflows got grep-level checks only: untrusted-input interpolation, `${{ }}` in `run:` bodies, `CODEX_VERSION`, `concurrency:` and schedules.
+
+Overlap with the report above: the force-tick workflow-name default (`orchestrate_force_tick.sh:420`) and its discarded stderr (`:425`) are already covered by **R1** / **G1**, so they are not raised again. BUG-003 below may be related to **R3** / **C1**. API-006 touches the same script as R1 but concerns a different code path.
+
+### Section 1: Bug & Correctness Sweep
+
+- **BUG-001** — `scripts/gh_helpers.sh:4606-4680` (`gh_api_json_to_file`)
+  - **Severity:** Medium · **Category:** `bug`
+  - **Description:** Unlike `gh_retry` (line 4382) and `gh_retry_to_file` (lines 4519-4527), the non-zero-exit branch (lines 4647-4668) never calls `_is_gh_permanent_failure`. A 404, 401, 422 or GraphQL schema error is retried up to `GH_RETRY_MAX_ATTEMPTS` (default 5) times, with 1+2+4+8 = 15 s of sleep and 5 API calls, before it fails.
+    - The helper's own doc comment at lines 2896-2898 names only `gh_retry` and `gh_retry_to_file` as checking for permanent failures.
+    - Affected callers that do not pin `GH_RETRY_MAX_ATTEMPTS=1`:
+      - `scripts/workflow_failure_heal_intake.sh:1119`: the `issue_not_found` reject path, so every bogus report pays the full retry cost.
+      - `workflow_failure_heal_intake.sh:1139`, `:1146`, `:1171`, `:2598` and `:2629`.
+      - `scripts/workflow_failure_heal_report.sh:110` and `:258`.
+      - `scripts/check_failure_triage.sh:2157` and `:2349`.
+      - `scripts/release_gate_reuse_check.sh:112` and `:159`.
+  - **Recommended fix:** in the `else` branch at line 4647, after `stderr_content=$(cat …)`, insert the same block `gh_retry_to_file` uses at lines 4519-4527: a warning with `_gh_actions_escape "$(_gh_final_stderr_excerpt …)"`, `rm -f "${stderr_file}"`, `: > "${outfile}"`, `return 1`. Also update the comment at lines 2896-2898.
+
+- **BUG-002** — `scripts/gh_helpers.sh:4704-4773` (`curl_gh_api`)
+  - **Severity:** Medium · **Category:** `bug`
+  - **Description:** Every non-2xx status that is not a rate limit falls into the backoff branch (lines 4752-4759) and is retried 5 times: 400, 401, 404 and 422 alike. The helper also has no equivalent of `gh_retry`'s "Q2=A" unsafe-POST gate (lines 4294-4304), so a `-X POST` passed through it would be repeated.
+    - Today's callers are GETs only: `scripts/tg_helpers.sh:613`, `:676`, `:726` and `:733`.
+    - The `/user` caller already works around the problem by capping attempts at 2 (`tg_helpers.sh:606-609`: "A 403 from /user is permanent for installation tokens").
+  - **Recommended fix:**
+    - Classify on `http_code` before backing off: `case "${http_code}" in 400|401|404|422) rm -f …; return 1 ;; esac`. This matches the `_is_gh_permanent_failure` set at line 2906.
+    - Set `max_attempts=1` when the arguments contain `-X POST`, `--request POST`, `-d` or `--data` and no leading `--idempotent`, mirroring `gh_retry`.
+
+- **BUG-003** — `.github/workflows/workflow-log-analysis.yml:124` and `.github/workflows/orchestrate_poll.yml:4069`
+  - **Severity:** Medium · **Category:** `bug`
+  - **Description:** These are the only two places that default `CODEX_VERSION` to `'v0.114.0'`. Every other workflow, and `scripts/codex_isolated_exec.sh:308,695`, uses `v0.171.0`.
+    - In `collect-logs`, the stale default feeds `install-codex` (`workflow-log-analysis.yml:627-629`) and the isolated run in `scripts/issue_pr_audit_run.sh:202`.
+    - In the poller's `Run plan audit` step it feeds `plan_autopilot.py:2276`, which calls `codex_isolated_exec.sh run`. That script builds its image with `--build-arg CODEX_VERSION=${CODEX_VERSION}` (lines 695-696), so the audit sandbox gets a Codex CLI 57 minor versions older than the rest of the pipeline.
+    - Whether this contributed to the failed apply in run 53204476609 (report R3/C1) is an inference only. [NEEDS VERIFICATION]
+  - **Recommended fix:** change both defaults to `${{ vars.CODEX_VERSION || 'v0.171.0' }}`. Add a CI assertion, next to `tests/test_workflow_file_size_limit.py`, that every `CODEX_VERSION` / `CLARIFY_CODEX_VERSION` default in `.github/workflows/*.yml` equals the `ARG CODEX_VERSION=` default in `scripts/codex_isolated_exec.sh:308`.
+
+- **BUG-004** — `.github/workflows/implement.yml:2913-2918`
+  - **Severity:** Low · **Category:** `bug`
+  - **Description:** The phase-transition edit (`--add-label 'ai:implementing' --remove-label 'ai:awaiting-approval'`) is wrapped in `>/dev/null 2>&1 || true` with no log line, on both the fallback path (line 2914) and the common path (line 2918).
+    - If it fails, the issue keeps `ai:awaiting-approval` and lacks `ai:implementing` while the run continues.
+    - The duplicate-run guard in the precheck (lines 336-339) keys on `ai:implementing`. A later `/approved` therefore passes it and starts a second implement run once the concurrency slot (lines 178-180) frees.
+    - The failure is also invisible in logs.
+  - **Recommended fix:** on both paths, replace `|| true` with `|| echo "::warning::Could not move issue #${ISSUE_NUMBER} to ai:implementing; a later /approved can start a duplicate run."`, reusing the warning style at line 2912. Also emit `AI_PHASE_GATE_V1 phase=implement gate=phase_transition outcome=warn issue=${ISSUE_NUMBER}` so the collector can count it.
+
+- **BUG-005** — `scripts/orchestrate_force_tick.sh:395-417`
+  - **Severity:** Low · **Category:** `bug`
+  - **Description:** When `memory_force_tick_put` exits non-zero, line 400 warns "memory claim failed unexpectedly". Execution then falls through to the `claim_stored != "true"` branch, which warns again at line 416 ("memory claim failed"). One failure produces two warnings, and the collector's fail-open counts in the report's AI Memory Health section may double-count it (inference).
+  - **Recommended fix:** set a local `claim_failed=true` at line 400, and skip the line-416 warning when it is already set.
+
+- **BUG-006** — `scripts/tg_helpers.sh:726-736` (`_tg_newest_comments_json`)
+  - **Severity:** Low · **Category:** `bug`
+  - **Description:** Both `curl_gh_api` calls omit `--max-time`. The sibling calls at lines 613 and 676 pass `--max-time 30`, and the comment at lines 674-675 explains why: "so a stalled read cannot hold cleanup until the job timeout". A stalled read here blocks the Telegram step for up to 5 attempts with no time bound.
+  - **Recommended fix:** add `--max-time 30` to both calls at lines 726 and 733.
+
+- **SEC-001** — `.github/workflows/implement.yml:5192-5194`; `.github/workflows/test-and-mark-stable.yml:3372-3374` and `3465-3467`
+  - **Severity:** Low · **Category:** `security`
+  - **Description:** Raw `gh` stderr is printed unescaped:
+    - `cat "${RUNTIME_DIR}/created_pr_url.err"` in implement.yml.
+    - `sed 's/^/  /' "${TRACKING_ERR_FILE}"` / `"${CHILDREN_ERR_FILE}"` in test-and-mark-stable.yml.
+
+    GitHub error bodies can echo request content, and a line starting with `::` is parsed as a workflow command. The helpers already solved this for their own output (`_gh_actions_escape` and `_gh_final_stderr_excerpt` at `gh_helpers.sh:2827-2870`, the SEC-001 follow-up to #8095). The two-space `sed` prefix may already neutralise command parsing. [NEEDS VERIFICATION]
+  - **Recommended fix:** print `echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${file}")")"` instead. `gh_helpers.sh` is already sourced in all three steps (implement.yml:5074; test-and-mark-stable.yml:3230).
+
+- **SEC-002** — `scripts/tg_helpers.sh:614`, `677`, `727` and `734`
+  - **Severity:** Low · **Category:** `security`
+  - **Description:** The GitHub token is passed on curl's command line (`-H "Authorization: token ${GH_TOKEN}"`). On a shared self-hosted runner (`do-runner`, selected in many `runs-on:` expressions, e.g. `sync_ai_labels.yml:42`), any process under the same UID can read it from `/proc/<pid>/cmdline` while curl runs. `gh` reads `GH_TOKEN` from the environment and avoids this. [NEEDS VERIFICATION] whether do-runner jobs share a UID with other workloads.
+  - **Recommended fix:** pass the header through a file descriptor: `-H @<(printf 'Authorization: token %s' "${GH_TOKEN}")` (curl ≥ 7.55 supports `-H @file`). Keep the header text out of logs.
+
+### Section 2: GitHub API Call Redundancy Audit
+
+- **API-001** — `.github/workflows/test-and-mark-stable.yml:3293-3316`, plus the same block at the `DW_TIMEOUT_CANCEL=` lines 2780, 2918, 3030 and 3813
+  - **Severity:** Medium · **Category:** `api-redundancy`
+  - **Description:** After a completion-watch timeout, `scripts/dispatch_and_watch_workflow_run.sh` already reads the watched run's jobs (line 1343, `dispatch_watch_read_watched_jobs`) and cancels the run under the same `DISPATCH_WATCH_CANCEL_ON_TIMEOUT` switch (lines 1389-1417; the comment at line 1393 calls the workflow copy its "twin").
+    - Each workflow step then parses the `::error::… run #N timed out` line and repeats both calls: a jobs read at line 3296 and a cancel POST at line 3311.
+    - Current: 2 jobs reads + 2 cancel POSTs per timed-out dispatch, in 5 steps. Proposed: 1 + 1.
+    - Caveat: the job checks out scripts at `ref: main` (line 3191). If a workflow ever runs with an older watcher copy that lacks the in-script cancel, the duplicate is its only cancel. The guard comment at line 3266 suggests that compatibility is deliberately maintained. [NEEDS VERIFICATION]
+  - **Recommended fix:** delete the workflow-side jobs read and cancel (lines 3294-3316 and their four twins). Keep only the runner-wait exit branch (lines 3322-3329). The watcher's `DISPATCH_WATCH_RESULT` line (script line 1386) already carries `jobs=` and `queued_without_runner=`. No batching helper is needed; this is pure removal.
+
+- **API-002** — `scripts/unblock_judge.sh:2694-2708` (`unblock_run_ops`, `add_labels`)
+  - **Severity:** Low · **Category:** `api-batching`
+  - **Description:** The loop makes one `gh api -X POST …/issues/${issue}/labels -f "labels[]=${label}"` per label, with a per-label `ensure_label_exists`. The latter is cached per process through `_AI_LABEL_ENSURED_CACHE` (`scripts/label_helpers.sh:207-231`).
+    - Current: N POSTs per `add_labels` op. Proposed: 1.
+  - **Recommended fix:**
+    1. Collect the labels that pass the `close_failed` and `ai:unblock-closed` filters into an array.
+    2. Run `unblock_project_terminal_recheck add_labels` once if `ai:unblock-closed` is in the array.
+    3. Issue one POST with repeated `-f "labels[]=…"` arguments. The idempotent label POST in `label_helpers.sh:270` / `:307` already takes multiple labels.
+    4. Log the failure once with `labels=<csv>`.
+
+- **API-003** — `scripts/unblock_judge.sh:2165-2192` (`unblock_heal_already_fixed`)
+  - **Severity:** Low · **Category:** `api-batching`
+  - **Description:** One REST `pulls?state=closed&head=<owner>:ai/issue-<N>` read per candidate (up to 3, per the comment at line 2167), inside a `while read` loop.
+    - Current: up to 3 calls. Proposed: 1.
+  - **Recommended fix:** one aliased GraphQL query (`c0: repository(owner:$o,name:$r){pullRequests(headRefName:"ai/issue-N",states:MERGED,last:10){nodes{number mergedAt baseRefName headRefName mergeCommit{oid}}}}`, and so on). Extend the pattern of `_fetch_linked_pr_status_graphql` in `scripts/orchestrate_poll_process.sh` (the BATCH_HELPER registry in CLAUDE.md §15). Fail open to the current per-candidate REST loop.
+
+- **API-004** — `scripts/unblock_judge.sh:3764-3787` (cancel-claim fix-up reads)
+  - **Severity:** Low · **Category:** `api-batching`
+  - **Description:** A per-fix-up `gh_retry gh api "repos/${REPOSITORY}/issues/${fixup}"` inside a `for` loop, capped at 10 (line 3761).
+    - Current: up to 10 calls. Proposed: 1 GraphQL call.
+    - `unblock_actions.py cancel-fixups` consumes REST-shaped issue objects (`labels[].name`, `user.login`, `state`), so a shape adapter is needed. [NEEDS VERIFICATION]
+  - **Recommended fix:** an aliased `issue(number:N){number state stateReason body author{login} labels(first:50){nodes{name}}}` query, mapped to the REST keys in jq before writing `${fixup_issues}`. Fall back to the REST loop on a GraphQL error. Keep the current 404 skip: a null alias means skip.
+
+- **API-005** — `scripts/unblock_judge.sh:667-670`, `1442-1445` and `3691-3694`
+  - **Severity:** Low · **Category:** `api-redundancy`
+  - **Description:** The same fallback (`gh api "repos/${REPOSITORY}" --jq '.default_branch'` when `git symbolic-ref` returns nothing) is copied into three functions. One item evaluation can call it up to 3 times when `TARGET_DIR` is detached.
+    - Current: ≤ 3 calls. Proposed: ≤ 1.
+  - **Recommended fix:** add a `unblock_default_branch` helper that memoises into a global such as `UNBLOCK_DEFAULT_BRANCH_CACHE` (check the name is unused first, per §10), and call it from all three sites.
+
+- **API-006** — `scripts/orchestrate_force_tick.sh:57-67`, `103-115` and `274-296`
+  - **Severity:** Low · **Category:** `api-batching`
+  - **Description:** When `--tracking-issue` is absent, the script reads `pulls/<n>`, which 404s for plain issues, and then `issues/<n>` for the same number. That is 2 REST calls per phase-end tick for issue-scoped callers.
+    - Current: 2. Proposed: 1.
+  - **Recommended fix:** one `repository(owner,name){issueOrPullRequest(number:N){... on PullRequest{headRefName baseRefName body} ... on Issue{body}}}` query. Feed `headRefName` / `baseRefName` / `body` to the existing Python extractor at lines 69-101. Keep the REST pair as the fail-open fallback.
+
+- **API-007** — `scripts/tg_helpers.sh:723-737` (`_tg_newest_comments_json`)
+  - **Severity:** Low · **Category:** `api-batching`
+  - **Description:** The function makes 2 REST calls: an issue read to get `comments`, then the last page. Its comment (lines 717-720) says the existing comments read could not be reused.
+    - Current: 2. Proposed: 1 GraphQL `issue(number:N){comments(last:100){nodes{databaseId body createdAt author{login}}}}` call.
+    - Callers filter on REST fields (`.id`, `.user.login`) and on the signed-comment trust logic, so an adapter is required. [NEEDS VERIFICATION]
+  - **Recommended fix:** add a jq mapping to REST keys (`{id: .databaseId, body, created_at: .createdAt, user: {login: .author.login}}`). Fall back to the 2-call REST path on any GraphQL failure.
+
+- **API-008** — `scripts/workflow_failure_heal_intake.sh:1119-1134`
+  - **Severity:** Low · **Category:** `api-batching`
+  - **Description:** When the claimed label is missing from the issue, the script makes a second, paginated `issues/<n>/events` read to find the `labeled` event.
+    - Current: 1 + P calls (P ≥ 1 event pages). Proposed: 1.
+  - **Recommended fix:** fetch the issue labels and `timelineItems(itemTypes:[LABELED_EVENT], last:100){nodes{... on LabeledEvent{label{name}}}}` in the single bind read. Keep `_report_auth_reject "label_unverifiable"` on read failure. The 404 retry cost of the current `gh_api_json_to_file` call on this path is covered by BUG-001.
+
+### Section 3: Code Duplication & Modularization Opportunities
+
+- **DUP-001** — `.github/workflows/test-and-mark-stable.yml`, the `DW_TIMEOUT_*` block, anchors at lines 2780, 2918, 3030, 3301 and 3813 (the full copy is lines 3286-3332)
+  - **Severity:** Medium · **Category:** `duplication`
+  - **Description:** About 45 lines (timeout run-id parse, jobs read, cancel-switch parse, cancel, runner-wait exit) are pasted into 5 dispatch steps, roughly 10 KB of workflow bytes. Most of it duplicates the watcher itself (API-001).
+  - **Recommended fix:** after API-001, the only remaining logic is the exit decision. Move it into `dispatch_and_watch_workflow_run.sh` as a new mode, `--step-exit <log_file> <rc>`, alongside the existing `--cancel-issue-runs` mode at lines 975 and 1008-1011. It would implement lines 3322-3329: print the runner-wait warning and exit 0, otherwise exit `<rc>`.
+    - Signature: `dispatch_watch_step_exit()` with `log_file="$1"` and `rc="$2"`.
+    - Callers: the 5 steps above, each reduced to `… | tee "${DW_TIMEOUT_LOG}" || DW_TIMEOUT_RC=$?; bash ./scripts/dispatch_and_watch_workflow_run.sh --step-exit "${DW_TIMEOUT_LOG}" "${DW_TIMEOUT_RC}"`.
+
+- **DUP-002** — `scripts/gh_helpers.sh:4329-4443` (`gh_retry`), `4504-4548` (`gh_retry_to_file`) and `4622-4671` (`gh_api_json_to_file`)
+  - **Severity:** Low · **Category:** `duplication`
+  - **Description:** The three retry loops are near-identical: permanent-failure check, rate-limit alert plus breaker plus wait, exponential backoff. They have already drifted apart:
+    - Only `gh_retry` honours `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS` (lines 4419-4428, 4447-4454) and `GH_RETRY_AFTER_CALL_HOOK` (line 4298).
+    - Only two of the three check for permanent failures (BUG-001).
+  - **Recommended fix:** extract `_gh_retry_after_failure <attempt> <max_attempts> <stderr_file> -- <cmd…>`. It returns 0 to retry, 1 for a permanent stop and 75 to give up on a rate limit, and owns the shared warnings, breaker and waits. Each wrapper keeps only its own output handling. Callers: the three functions above, with their external contract unchanged.
+
+- **DUP-003** — `scripts/unblock_judge.sh:1582-1595`, `2009-2021`, `2090-2103` and `2180-2189`
+  - **Severity:** Low · **Category:** `duplication`
+  - **Description:** Four copies of the sequence "check the trusted marker in `item_comments.json` → POST comment → POST `ai:closed` → PATCH `state=closed state_reason=completed`, logging `comment_failed` / `label_failed` / `close_failed`". The fourth copy skips the label.
+  - **Recommended fix:** add `unblock_close_completed <marker> <body> <log_head> <add_closed_label:true|false>` to `unblock_judge.sh`. It echoes `closed|comment_failed|label_failed|close_failed`; callers keep their own log suffixes. Its body is the current block at lines 1579-1595, parameterised.
+
+- **DUP-004** — `.github/workflows/workflow-log-analysis.yml:965-1002`, `1626-1660`, `2987-3021` and `3661-3695`; `.github/workflows/plan.yml:157`
+  - **Severity:** Low · **Category:** `duplication`
+  - **Description:** The "Cache Codex CLI → Install → Persist to tool cache → Restore from cache" four-step sequence appears 4 times in one workflow, plus once in `plan.yml`. It wraps the existing composite `.github/actions/install-codex`.
+  - **Recommended fix:** add optional inputs to `.github/actions/install-codex` (e.g. `cache: 'true'`, `cache_key_suffix: 'v2'`) that run `actions/cache` plus the persist and restore shell internally. Replace each four-step block with one `uses:`. This also fixes CONSIST-001.
+
+- **DUP-005** — `Record GH_PAT budget at … start/end`, `Install gh call counter` and `Activate signed job-token comments` steps
+  - **Severity:** Low · **Category:** `duplication`
+  - **Description:**
+    - There are 24 "end" budget steps across 9 workflows, 8 of them in `test-and-mark-stable.yml`.
+    - 24 "Install gh call counter" steps.
+    - The inline "start" block (e.g. lines 3162-3174) is copied once per job because no checkout exists yet.
+  - **Recommended fix:** a composite action `.github/actions/gh-pat-budget` with inputs `phase` (`start|end`), `workflow` and `job`. `end` calls `gh_pat_budget` (`gh_helpers.sh:1364`); `start` keeps the checkout-free inline read. Callers: the 24 end steps and the paired start steps. This also recovers workflow bytes (EXPR-004).
+
+- **DUP-006** — `scripts/check_failure_triage.sh:421`, `scripts/workflow_failure_heal_report.sh:56` and `scripts/workflow_failure_heal_intake.sh:366-371`
+  - **Severity:** Low · **Category:** `duplication`
+  - **Description:** Each script redefines `gh_api_json_to_file` as a no-validation pass-through when `gh_helpers.sh` fails to source. The fallback silently drops the JSON validation and the error-body truncation the helper guarantees (lines 4625-4628, 4678).
+  - **Recommended fix:** move one fallback into a tiny shared `scripts/gh_fallbacks.sh` that validates with `jq empty` and truncates on failure. Source it after `gh_helpers.sh` in the three callers.
+
+### Section 4: Expression Size Limit Risk Assessment
+
+I could not measure byte counts exactly with read-only tools. The estimates below come from line counts and a manual review of line lengths; treat them as inferences.
+
+- **EXPR-001** — `.github/workflows/implement.yml:261-456` ("Precheck approval phase label")
+  - **Severity:** Medium · **Category:** `expression-limit`
+  - **Description:** The body is about 195 lines, with long single-line JSON literals at lines 349-350 and long jq and hint strings at lines 442-450. Estimated 14,000–17,000 characters after YAML indentation is stripped, which leaves about 4,000–7,000 of headroom under 21,000. [NEEDS VERIFICATION]: run the guard in `tests/test_workflow_file_size_limit.py`.
+    - It counts as an expression only because of 5 `${{ github.repository }}` uses (lines 276, 321, 372, 396, 408).
+  - **Recommended fix:** replace those 5 with `${GITHUB_REPOSITORY}`, which is identical in a `workflow_call` job. The body then contains no `${{ }}` and drops out of the 21,000 limit entirely. If more logic is ever added, extract the no-phase restore block (lines 340-455) to `scripts/implement_precheck_no_phase_restore.sh`.
+
+- **EXPR-002** — `.github/workflows/implement.yml:5072-5290` ("Create Pull Request")
+  - **Severity:** Medium · **Category:** `expression-limit`
+  - **Description:** The body is about 218 lines, including the `pr_base_handoff_if_missing` function and the recovery loop. Estimated 15,000–17,500 characters, leaving about 3,500–6,000 of headroom. [NEEDS VERIFICATION]
+    - Its interpolations are all `${{ github.repository }}` (lines 5100, 5126, 5205, 5253, 5258).
+    - Line 5167 in the same step already uses `${GITHUB_REPOSITORY}`, so the step is internally inconsistent.
+  - **Recommended fix:** switch the 5 uses to `${GITHUB_REPOSITORY}`, making the body expression-free. Move the recovery loop (lines 5190-5280) to `scripts/implement_pr_create_recover.sh` if the step grows again.
+
+- **EXPR-003** — `.github/workflows/implement.yml:807-1010` ("Resolve integration ref") and `549-674` ("Safety check for existing PR")
+  - **Severity:** Low · **Category:** `expression-limit`
+  - **Description:** These are large bodies (about 200 and 125 lines) whose only interpolations are `${{ github.repository }}` / `${{ github.sha }}` (lines 584, 839, 840, 971). Estimated 8,000–14,000 characters. I did not read them line by line. [NEEDS VERIFICATION]
+  - **Recommended fix:** use `${GITHUB_REPOSITORY}` / `${GITHUB_SHA}` so both bodies leave the expression budget. The same substitution applies to `github.run_id`, `github.run_attempt`, `github.actor` and `github.server_url` across implement.yml (e.g. lines 2964-2967, 5562-5571, 6157-6164), using `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_ACTOR` and `GITHUB_SERVER_URL`.
+
+- **EXPR-004** — workflow file size: `.github/workflows/test-and-mark-stable.yml` (6,655 lines) and `.github/workflows/implement.yml` (6,471 lines)
+  - **Severity:** Medium · **Category:** `expression-limit`
+  - **Description:**
+    - Earlier recorded sizes:
+      - implement.yml: 440,172 bytes (`docs/completed/digitalocean-runners-for-consumer-pipelines-plan.md:190`).
+      - test-and-mark-stable.yml: 418,094 bytes (`docs/completed/shorten-promote-cycle-plan.md:113`).
+    - With today's line counts (about 68 bytes per line, inferred from the implement.yml figure), both are likely 430,000–460,000 bytes. That is inside the 480,000 guard but under §24's "aim for 50,000+ bytes of headroom". [NEEDS VERIFICATION]: run `wc -c`.
+    - By line count, the next largest are `plan.yml` (6,305 lines), `ci.yml` (5,953) and `review_autofix.yml` (5,351).
+  - **Recommended fix:** in test-and-mark-stable.yml, DUP-001 removes about 10 KB and DUP-005 removes several KB more. In implement.yml, move the bodies from EXPR-001/002 into `scripts/` using the `review_autofix_step_<slug>.sh` pattern in agents.md ("Workflow file size limit"). Never raise the guard.
+
+- **Excluded (checked, not at risk):** `test-and-mark-stable.yml:3229-3474` is the largest body in that file, but it routes every value through `env:` and has no `${{ }}`, so the 21,000 limit does not apply. The same holds for `sync_ai_labels.yml:118-176` apart from the one interpolation at line 139 (CONSIST-002).
+
+### Section 5: Cross-Cutting Concerns
+
+- **DEAD-001** — `.github/workflows/implement.yml:2829-2842`
+  - **Severity:** Low · **Category:** `dead-code`
+  - **Description:**
+    - The step re-fetches the issue at line 2789, exits on an empty result (lines 2790-2794) and writes the file at line 2795.
+    - The REST fallback at line 2841 can therefore only run if `jq` fails on a body fetched a few lines earlier.
+    - The comment at line 2829 ("Reuse the issue snapshot fetched in 'Fetch issue metadata'") is stale: the snapshot now comes from this step's own recheck.
+  - **Recommended fix:** update the comment to name line 2789 as the source. Replace the REST fallback with a fail-closed `SKIP_IMPLEMENT=true` plus `AI_PHASE_GATE_V1 … reason=metadata_unparseable`; this saves 1 call on that path.
+
+- **CONSIST-001** — `.github/workflows/workflow-log-analysis.yml:627` vs `974`, `1630`, `2991` and `3665`
+  - **Severity:** Low · **Category:** `consistency`
+  - **Description:** `install-codex` is pinned to `@91b30f6fba400686c5dded34423f88f1ea10e163` in the `collect-logs` job and to `@cbe65b01a1ff0890a0149a244ee46121065a0c45` in the four other jobs of the same workflow. Two action revisions run in one workflow, together with the stale version in BUG-003.
+  - **Recommended fix:** pin all five to the same SHA (the newer one, after checking its changelog), or fold them together via DUP-004.
+
+- **CONSIST-002** — `.github/workflows/sync_ai_labels.yml:139`
+  - **Severity:** Low · **Category:** `consistency`
+  - **Description:** `if [ "${{ inputs.dry_run }}" = "true" ]` interpolates directly into shell, while the later steps bind the same input through `env: DRY_RUN` (lines 184, 273). The input is `type: boolean` (lines 7-11 and 19-23), so it is not injectable today, but the pattern is inconsistent.
+  - **Recommended fix:** add `DRY_RUN: ${{ inputs.dry_run }}` to the `sync` step's `env:` and test `"${DRY_RUN:-false}" = "true"`.
+
+- **CONSIST-003** — `scripts/unblock_judge.sh`: raw `gh api` reads vs `gh_retry` for the same endpoint
+  - **Severity:** Low · **Category:** `consistency`
+  - **Description:** `repos/${REPOSITORY}/issues/<n>` is read raw at lines 1179, 1189, 1341 and 5273, but through `gh_retry` at lines 3774, 4554, 5086, 6554 and 6619. The file has 107 raw `gh api` occurrences.
+    - A transient 5xx on the raw reads turns into `unknown` / skip for the whole hold evaluation.
+    - The #12591 comment at lines 3767-3773 documents that `gh_retry` still surfaces `HTTP 404` to the caller's grep.
+  - **Recommended fix:** route the hold-condition reads (lines 1179, 1189, 1208, 1223, 1254-1255, 1341) through `gh_retry`. Leave the writes as they are: their callers document "retried next run".
+
+- **SHELL-001** — `scripts/tg_helpers.sh:34-36`
+  - **Severity:** Low · **Category:** `shellcheck`
+  - **Description:** The fallback `curl_gh_api() { curl "$@"; }` has no `--fail`, so HTTP 4xx and 5xx return 0 and error JSON is treated as data. The callers at lines 726-731 are partly protected by `jq` type checks.
+  - **Recommended fix:** `curl_gh_api() { curl --fail-with-body "$@"; }`, or `-f` for older curl.
+
+- **SHELL-002** — `.github/workflows/test-and-mark-stable.yml:3387`
+  - **Severity:** Low · **Category:** `shellcheck`
+  - **Description:** `for JOB_ID in ${CAP_JOB_IDS}` relies on unquoted word splitting (SC2086), which is also subject to globbing. The regex guard at line 3388 limits the impact.
+  - **Recommended fix:** `mapfile -t cap_job_ids <<< "${CAP_JOB_IDS}"`, then `for JOB_ID in "${cap_job_ids[@]}"`.
+
+- **DEBT-001** — runner concurrency: `.github/workflows/internal-memory-maintenance.yml:1-27` and `.github/workflows/memory_maintenance.yml:14-24`
+  - **Severity:** Low · **Category:** `tech-debt`
+  - **Description:** Neither the wrapper (scheduled with `cron: "0 3 1 * *"`, plus `workflow_dispatch` with trim and restore inputs) nor the reusable job defines `concurrency:`. A manual trim or restore dispatch that overlaps the monthly run starts two 20-minute jobs that race leased force-pushes. `scripts/ai_memory_history_trim.py:312-322` (`--force-with-lease`) keeps the data safe, but the losing run spends its runner slot for nothing.
+    - Jobs per event: 1 before and 1 after. Overlapping runs go from 2 concurrent jobs to 1 running plus 1 queued.
+  - **Recommended fix:** add `concurrency: { group: ai-memory-maintenance-${{ github.repository }}, cancel-in-progress: false }` at job level in `memory_maintenance.yml`. It must stay `false` because the job writes state (§26). The time limit is unchanged at 20 minutes, and nobody is waiting on the result.
+
+- **DEBT-002** — `.github/workflows/internal-memory-maintenance.yml:10-18` vs `.github/workflows/memory_maintenance.yml:4-12` and `532-533`
+  - **Severity:** Low · **Category:** `tech-debt`
+  - **Description:** The wrapper declares `history_trim` / `history_restore` dispatch inputs but passes no `with:`. The reusable workflow declares no `workflow_call` inputs and reads `github.event.inputs.*`, which is the caller's event. This works only as an implicit contract: a consumer wrapper that omits those dispatch inputs silently loses the manual trim and restore path.
+  - **Recommended fix:** declare both inputs under `workflow_call.inputs` (with defaults `false` / `''`), pass them with `with:` from the wrapper, and read `inputs.*` with a `github.event.inputs.*` fallback for older wrappers (§10 backward compatibility).
+
+- **TODO/FIXME/HACK markers:** none found in `scripts/*.sh`, `scripts/*.py` or `.github/workflows/*.yml`. The only match is the regex literal `NONE|TBD|TODO` at `scripts/files_touched_scope_guard.py:1394-1396`, which is not a marker. No finding.
+
+### Section 6: Summary & Severity Matrix
+
+#### 6A. Findings Summary Table
+
+| Severity | Count | IDs |
+|---|---|---|
+| Critical | 0 | — |
+| High | 0 | — |
+| Medium | 8 | BUG-001, BUG-002, BUG-003, API-001, DUP-001, EXPR-001, EXPR-002, EXPR-004 |
+| Low | 24 | BUG-004, BUG-005, BUG-006, SEC-001, SEC-002, API-002, API-003, API-004, API-005, API-006, API-007, API-008, DUP-002, DUP-003, DUP-004, DUP-005, DUP-006, EXPR-003, DEAD-001, CONSIST-001, CONSIST-002, CONSIST-003, SHELL-001, SHELL-002, DEBT-001, DEBT-002 |
+
+Correction to the Low row: it lists 26 IDs, not 24. The total is 34 findings: 0 Critical, 0 High, 8 Medium and 26 Low.
+
+#### 6B. Estimated Remediation Scope
+
+| Category | Files Touched | Estimated Effort |
+|---|---|---|
+| Critical/High bug fixes | None at Critical/High. The Medium bugs touch `scripts/gh_helpers.sh`, `.github/workflows/workflow-log-analysis.yml`, `.github/workflows/orchestrate_poll.yml` and one new CI test assertion | Small |
+| API call optimization | `.github/workflows/test-and-mark-stable.yml`, `scripts/unblock_judge.sh`, `scripts/orchestrate_force_tick.sh`, `scripts/tg_helpers.sh`, `scripts/workflow_failure_heal_intake.sh` | Medium |
+| Code modularization | `scripts/dispatch_and_watch_workflow_run.sh`, `scripts/gh_helpers.sh`, `scripts/unblock_judge.sh`, `.github/actions/install-codex`, a new `.github/actions/gh-pat-budget`, `scripts/check_failure_triage.sh`, `scripts/workflow_failure_heal_report.sh`, `scripts/workflow_failure_heal_intake.sh`, and 9 workflows for the budget-step fold | Large |
+| Expression size reduction | `.github/workflows/implement.yml` (swap `${{ github.* }}` for `GITHUB_*` env vars), `.github/workflows/test-and-mark-stable.yml` (via DUP-001 / DUP-005) | Small |
+| Medium/Low fixes | `.github/workflows/implement.yml`, `.github/workflows/sync_ai_labels.yml`, `.github/workflows/workflow-log-analysis.yml`, `.github/workflows/memory_maintenance.yml`, `.github/workflows/internal-memory-maintenance.yml`, `scripts/tg_helpers.sh`, `scripts/orchestrate_force_tick.sh`, `scripts/unblock_judge.sh` | Medium |
