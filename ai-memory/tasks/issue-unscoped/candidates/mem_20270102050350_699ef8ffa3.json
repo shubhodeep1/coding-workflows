@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 (also changelog.d/wfopt-2027-01-01-collector-pat-reserve.md:2; code scripts/collect_workflow_logs.py:1720-1722, 1746-1748) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment and changelog describe the `GET repos/<GITHUB_REPOSITORY>` header read as skipped only when `GITHUB_REPOSITORY` is unset, but the code also skips it when `GH_CORE_BUDGET_HEADER_READ_ENABLED=false` and when `/rate_limit` already reports less than the reserve.\n  WHY: No code path fails. `remaining=` is the `/rate_limit` count alone in those cases, not the documented lower of two, so the contract text for the `COLLECTOR_GH_RESERVE` log line is inaccurate. All four reviewers rated it NIT, which maps to low.\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 (code scripts/pr_checks_lib.sh:2834-2835) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says the absent-CI streak holds while \"`PR_CHECKS_RUNS_READ` is not `false`\", but the code requires `\"${PR_CHECKS_RUNS_READ:-}\" = \"true\"`.\n  WHY: With `AUTO_MERGE_WAIT_WORKFLOWS=none`, `PR_CHECKS_RUNS_READ` is `disabled`, so no hand-off happens. The contract text would lead readers to expect one. The reviewers rated it NIT, which maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/wfopt-2027-01-01-collector-pat-reserve.md:2 and agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 | severity=low (NIT) | confidence=4\n  PROBLEM: Neither text documents the two skip conditions added in scripts/collect_workflow_logs.py line 1747 (`GH_CORE_BUDGET_HEADER_READ_ENABLED=false`) and lines 1720-1722 (`/rate_limit` already below the reserve).\n  WHY: No code path fails. `remaining=` is not always the lower of two counts as documented, so the `COLLECTOR_GH_RESERVE` contract can be misread.\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 | severity=low (NIT) | confidence=5\n  PROBLEM: The fragment says \"`PR_CHECKS_RUNS_READ` is not `false`\", but scripts/pr_checks_lib.sh tests `= \"true\"`.\n  WHY: With `PR_CHECKS_RUNS_READ=disabled` no hand-off happens, contrary to the contract wording. The fix is to say \"is `true`\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 (scripts/pr_checks_lib.sh around lines 2834-2835) | severity=low (NIT) | confidence=5\n  PROBLEM: The fragment describes the streak condition as \"not `false`\", but the code requires `\"${PR_CHECKS_RUNS_READ:-}\" = \"true\"`.\n  WHY: With `AUTO_MERGE_WAIT_WORKFLOWS=none`, `PR_CHECKS_RUNS_READ` is `disabled` and no hand-off happens. The folded contract would mislead readers.\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 (same text in changelog.d/wfopt-2027-01-01-collector-pat-reserve.md) | severity=low (NIT) | confidence=4\n  PROBLEM: The sentence lists no skip conditions. The code in scripts/collect_workflow_logs.py also skips the header read when `/rate_limit` is below the reserve and when `GH_CORE_BUDGET_HEADER_READ_ENABLED=false`.\n  WHY: The documented \"lower of the two\" contract for `remaining=` is inaccurate in those two cases.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 (same claim in changelog.d/wfopt-2027-01-01-collector-pat-reserve.md:2; code scripts/collect_workflow_logs.py:1720-1722, 1746-1748) | severity=low (NIT) | confidence=4\n  PROBLEM: The documentation says each reserve read takes the `GET repos/<GITHUB_REPOSITORY>` header read and that `remaining` is the lower of the two counts. The code skips that request when `/rate_limit` is below the reserve or `GH_CORE_BUDGET_HEADER_READ_ENABLED=false`.\n  WHY: When either condition applies, `remaining` reflects only `/rate_limit`, contrary to the documented contract.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/wfopt-2027-01-01-collector-pat-reserve.md:2 (also changelog.d/wfopt-2027-01-01-collector-pat-reserve.md; code scripts/collect_workflow_logs.py:1720-1722 and 1747-1748) | severity=low (NIT) | confidence=5\n  PROBLEM: The fragment and changelog describe the header read as unconditional, naming only an unset `GITHUB_REPOSITORY` as a skip. The code also skips it when `/rate_limit` is below the reserve and when `GH_CORE_BUDGET_HEADER_READ_ENABLED=false`.\n  WHY: No code failure. Operators reading the contractual log-prefix text would expect `remaining=` to always be the lower of two counts, so the fragment has drifted from the shipped code.\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 (vs scripts/pr_checks_lib.sh:2835) | severity=low (NIT) | confidence=5\n  PROBLEM: The fragment says the streak holds while `PR_CHECKS_RUNS_READ` is \"not `false`\", but the code requires `= \"true\"`.\n  WHY: With `PR_CHECKS_RUNS_READ=\"disabled\"` (set at pr_checks_lib.sh:1686) no hand-off fires. tests/test_pr_checks_lib_absent_ci_handoff.py `test_no_handoff_without_a_readable_runs_listing` pins that behaviour. The contract text misdescribes it, and the finding was raised in earlier rounds and is still unfixed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "99d4f59a7e816c8079ecef22da2dd2b4ee011523228ada51ced95343f663ecd9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12837,
+    "run_id": "53249901270",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53249901270",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102050350_699ef8ffa3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12837,
+    "run_id": "53249901270"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T05:03:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
