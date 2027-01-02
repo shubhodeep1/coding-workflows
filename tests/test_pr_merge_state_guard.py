@@ -550,7 +550,10 @@ def test_rb_judge_guard_precedes_every_merge() -> None:
 	sync = text.index('[ "${ENABLE_AUTO_MERGE}" = "true" ] && ! rb_judge_merge_open_guard; then')
 	# merge_with_followup: start check on its own read before the
 	# freshness/lease call, which comes before the pre-merge guard (#10260).
-	mwf_start = text.index('[ "${ENABLE_AUTO_MERGE}" = "true" ] && ! rb_judge_merge_open_guard start "${_pr_json:-}"; then')
+	# Issue #12886: the start check reads `_rb_mwf_start_json`, the judge's
+	# own read, cleared (a live read) after a checks wait that waited.
+	mwf_start = text.index('[ "${ENABLE_AUTO_MERGE}" = "true" ] && ! rb_judge_merge_open_guard start "${_rb_mwf_start_json}"; then')
+	assert '_rb_mwf_start_json="${_pr_json:-}"' in text[text.rindex("_rb_mwf_checks_waited=\"false\"", 0, mwf_start):mwf_start]
 	mwf_fresh = text.index("PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge", mwf_start)
 	assert mwf_start < mwf_fresh < sync
 	mwf_closed = text.index('is closed without merge (merged=false). Skipping follow-up creation')

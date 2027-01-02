@@ -4973,7 +4973,7 @@ rb_judge_sync_merge_guard() {
 # instead of "mergeability still computing". The names come from rulesets
 # and commit statuses a PR head can influence: the state must match
 # ^[a-z_]+$, the blockers lose control characters and backticks, keep only
-# [A-Za-z0-9 ._/:(),@+-] and at most 300 characters, so no newline can add
+# [A-Za-z0-9 ._/:(),+-] (no `@`, so no @-mention in the PR comment) and at most 300 characters, so no newline can add
 # another env line. A merge that proceeds writes both empty; the last call of
 # the run wins. No API call. Always returns 0.
 rb_judge_export_sync_merge_blockers() {
@@ -4981,7 +4981,7 @@ rb_judge_export_sync_merge_blockers() {
   if [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ]; then
     rb_esm_state="${SYNC_MERGE_BLOCKED_GUARD_STATE:-}"
     [[ "${rb_esm_state}" =~ ^[a-z_]+$ ]] || rb_esm_state=""
-    rb_esm_blockers="$(printf '%s' "${SYNC_MERGE_BLOCKED_GUARD_BLOCKERS:-}" | LC_ALL=C tr -d '`\000-\037\177' | LC_ALL=C tr -cd 'A-Za-z0-9 ._/:(),@+-' | cut -c1-300 | head -n1)" || rb_esm_blockers=""
+    rb_esm_blockers="$(printf '%s' "${SYNC_MERGE_BLOCKED_GUARD_BLOCKERS:-}" | LC_ALL=C tr -d '`\000-\037\177' | LC_ALL=C tr -cd 'A-Za-z0-9 ._/:(),+-' | cut -c1-300 | head -n1)" || rb_esm_blockers=""
   fi
   [ -n "${GITHUB_ENV:-}" ] || return 0
   printf 'RB_JUDGE_SYNC_MERGE_STATE=%s\nRB_JUDGE_SYNC_MERGE_BLOCKERS=%s\n' "${rb_esm_state}" "${rb_esm_blockers}" >> "${GITHUB_ENV}" 2>/dev/null || true
@@ -6434,6 +6434,12 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
           _checks_ok="false"
           _checks_reason="check_runs_query_failed"
           _rb_mwf_checks_waited="false"
+          # The PR read the start guard below checks (no call). Issue
+          # #12886: a wait that actually waited clears it, so the start
+          # guard reads the PR live, as the `merge` decision does after its
+          # wait: a PR closed, drafted or moved during the wait then asks for
+          # no lease, branch update or inline base merge (#10260).
+          _rb_mwf_start_json="${_pr_json:-}"
           if [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
             # Issue #12886: wait like the `merge` decision (a missing final CI
             # is started and waited for; a timeout leaves the final-CI wait
@@ -6444,6 +6450,9 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
               _checks_ok="true"
             else
               _checks_reason="${RB_MWF_CHECKS_REASON:-check_runs_query_failed}"
+            fi
+            if [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null; then
+              _rb_mwf_start_json=""
             fi
           elif command -v _pr_checks_completed >/dev/null 2>&1; then
             if PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_CHECKS_SELF_RUN_ID="${GITHUB_RUN_ID:-}" \
@@ -6493,11 +6502,12 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
                 rb_judge_settled_check_diagnostics || true
               fi
             fi
-          elif [ "${ENABLE_AUTO_MERGE}" = "true" ] && ! rb_judge_merge_open_guard start "${_pr_json:-}"; then
+          elif [ "${ENABLE_AUTO_MERGE}" = "true" ] && ! rb_judge_merge_open_guard start "${_rb_mwf_start_json}"; then
             # Issue #10260: start check on the judge's own PR read (no call),
             # before the freshness/lease call below: a draft or moved head
             # asks for no lease and gets no branch update. Same mapping as
-            # the pre-merge guard further down.
+            # the pre-merge guard further down. After a checks wait that
+            # waited, one live read instead (#12886).
             if [ "$(rb_judge_merge_open_guard_status)" = "not_open" ]; then
               echo "judge_skip_reason=pr_not_open" >> "$GITHUB_OUTPUT"
               [ -z "${GITHUB_ENV:-}" ] || echo "PR_CLOSED=true" >> "$GITHUB_ENV"
