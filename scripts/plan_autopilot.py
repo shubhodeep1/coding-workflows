@@ -2839,6 +2839,15 @@ def cmd_apply(args: argparse.Namespace) -> int:
 		save_state(state)
 		log_line("error", reason, stage="apply")
 		return 1
+	except Exception as exc:
+		# Observability only (workflow log analysis 2027-01-02, R3/C1): the apply
+		# step failed with a traceback and no structured line. Log a reason built
+		# from the class name only (never the message), sanitized to the
+		# collector's [a-z_]{1,40} pattern, then re-raise unchanged so the exit
+		# code and traceback stay as before.
+		unexpected_reason = "unexpected_" + re.sub(r"[^a-z_]", "_", type(exc).__name__.lower())
+		log_line("error", unexpected_reason[:40], stage="apply")
+		raise
 	state["apply"] = applied
 	save_state(state)
 	write_outputs({"pr_number": applied["pr_number"], "edited_plans": ",".join(applied["edited_plans"])})

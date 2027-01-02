@@ -3191,3 +3191,56 @@ def test_reasked_unforwarded_complete_set_rearms_and_logs_past_bound(monkeypatch
 	line = f"{pa.DECISION_LOG_PREFIX} outcome=unapplied reason=auto_complete_not_applied plan={PLAN_A} issue=3"
 	assert out["unapplied"] == [PLAN_A] and capsys.readouterr().out.count(line) == 1
 	assert kept["comments"] == -1 and kept[pa.AUTO_FORWARDED_FIELD] == forwarded
+
+
+_UNEXPECTED_REASON_RE = re.compile(r"^PLAN_AUTOPILOT outcome=error reason=(\S+) stage=apply$", re.MULTILINE)
+
+
+def _apply_args(tmp_path: Path) -> argparse.Namespace:
+	return argparse.Namespace(repo="o/r", workdir=str(tmp_path), support=str(tmp_path))
+
+
+def test_cmd_apply_unexpected_exception_logs_reason_and_reraises(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+	"""2027-01-02 analysis R3/C1: an unexpected apply failure logs a structured line, then re-raises."""
+	def _boom(*_a: Any, **_k: Any) -> Any:
+		raise KeyError("boom")
+
+	monkeypatch.setattr(pa, "run_apply", _boom)
+	with pytest.raises(KeyError):
+		pa.cmd_apply(_apply_args(tmp_path))
+	out = capsys.readouterr().out
+	assert "PLAN_AUTOPILOT outcome=error reason=unexpected_keyerror stage=apply" in out.splitlines()
+	match = _UNEXPECTED_REASON_RE.search(out)
+	assert match and re.fullmatch(r"[a-z_]{1,40}", match.group(1))
+	# The exception message is never logged.
+	assert "boom" not in out
+
+
+def test_cmd_apply_unexpected_reason_token_is_bounded(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+	class VeryLongCustomFailure9WithDigitsAndMoreTextHere(Exception):
+		pass
+
+	def _boom(*_a: Any, **_k: Any) -> Any:
+		raise VeryLongCustomFailure9WithDigitsAndMoreTextHere("x")
+
+	monkeypatch.setattr(pa, "run_apply", _boom)
+	with pytest.raises(VeryLongCustomFailure9WithDigitsAndMoreTextHere):
+		pa.cmd_apply(_apply_args(tmp_path))
+	match = _UNEXPECTED_REASON_RE.search(capsys.readouterr().out)
+	assert match
+	token = match.group(1)
+	assert token.startswith("unexpected_") and len(token) <= 40
+	assert re.fullmatch(r"[a-z_]{1,40}", token)
+	assert token == "unexpected_verylongcustomfailure_withdig"
+	assert "9" not in token and "failure_with" in token
+
+
+def test_cmd_apply_apply_error_path_unchanged(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+	def _refuse(*_a: Any, **_k: Any) -> Any:
+		raise pa.ApplyError("push_failed", "detail")
+
+	monkeypatch.setattr(pa, "run_apply", _refuse)
+	assert pa.cmd_apply(_apply_args(tmp_path)) == 1
+	out = capsys.readouterr().out
+	assert "PLAN_AUTOPILOT outcome=error reason=push_failed stage=apply" in out
+	assert "unexpected_" not in out
