@@ -32,6 +32,9 @@
 #   CS_OVERSIZED_FILE_MAX_BYTES   per-file cap for repository files over 2 MiB
 #                          exported as chunks (default 16777216, issue #12814)
 #   CS_OVERSIZED_TOTAL_MAX_BYTES  total cap for that export (default 67108864)
+#                          The export runs in `numbered` chunk format (issue #12910):
+#                          each chunk line starts with its original line number
+#                          and a TAB, so citations past the first chunk are right.
 #   CS_INVESTIGATE_MODEL   codex model (default openai/gpt-6-sol)
 #   TARGET_DIR             read-only checkout the agent reads (required)
 #   CLAUDE_ENGINE_SUPPORT_DIR  staged engine support root (ai_engine.sh)
@@ -242,6 +245,8 @@ round_timeout="${engine_timeout}"
 # caps), into a folder the agent reads through the include path. The helper's
 # credential and hidden-path filters still apply. A failure fails open: the run
 # goes on without chunks and the prompt says those files are not available.
+# `numbered` (issue #12910) prefixes every chunk line with its line number in
+# the original file; the security audit's call stays raw.
 oversized_file_max="${CS_OVERSIZED_FILE_MAX_BYTES:-16777216}"
 [[ "${oversized_file_max}" =~ ^[0-9]{1,10}$ ]] && [ "$((10#${oversized_file_max}))" -gt 0 ] || oversized_file_max=16777216
 oversized_file_max=$((10#${oversized_file_max}))
@@ -267,7 +272,7 @@ fi
 oversized_rc=0
 timeout -k 10 300 env CODEX_ISOLATED_HIDE="${oversized_hide}" PYTHONDONTWRITEBYTECODE=1 \
 	python3 -I -B "${CS_SCRIPT_DIR}/codex_isolated_workspace.py" export-oversized \
-	"${TARGET_DIR}" "${oversized_scope}" "${oversized_dir}" "${oversized_file_max}" "${oversized_total_max}" all \
+	"${TARGET_DIR}" "${oversized_scope}" "${oversized_dir}" "${oversized_file_max}" "${oversized_total_max}" all numbered \
 	> /dev/null 2> "${oversized_error}" || oversized_rc=$?
 case "${oversized_rc}" in
 	0)

@@ -471,7 +471,12 @@ def test_snapshot_readonly_walk_skips_the_folder(tmp_path):
 	_make_token_dir(folder)
 	dest = tmp_path / "dest"
 	dest.mkdir()
-	proc = _workspace("snapshot-readonly", host, dest, env_extra={APP_NAME: str(folder)})
+	# GIT_CEILING_DIRECTORIES keeps git from finding an enclosing checkout
+	# (pytest's basetemp can sit inside one, e.g. /source in the pre-push
+	# gate container); otherwise `git ls-files` succeeds with no entries and
+	# the walk fallback this test covers never runs.
+	proc = _workspace("snapshot-readonly", host, dest,
+		env_extra={APP_NAME: str(folder), "GIT_CEILING_DIRECTORIES": str(tmp_path)})
 	assert proc.returncode == 0, proc.stderr
 	assert (dest / "src" / "app.py").exists()
 	assert not (dest / "gh-app-read").exists()
