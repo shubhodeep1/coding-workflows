@@ -4619,6 +4619,86 @@ def test_sweep_lists_a_head_with_only_a_failed_delta_run(fake_gh, tmp_path: Path
 	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=1", "-f", f"head_sha={SHA}"]]
 
 
+def _failed_delta_sweep(fake_gh, tmp_path: Path, active_text: str, title: str = "CI [pr:1] [delta]", env: dict | None = None):
+	listing = _runs({"status": "completed", "conclusion": "failure", "display_title": title})
+	(tmp_path / "active-review-runs.txt").write_text(active_text, encoding="utf-8")
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "success"}]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": listing},
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={SHA}": {"body": listing},
+	}
+	return _sweep(fake_gh, tmp_path, snapshot, fixtures, env)
+
+
+@pytest.mark.parametrize("active", ["internal-review.yml:pr:1 1", "internal-review.yml:ai/issue-1 2", "review_autofix.yml:pr:1 1"])
+def test_sweep_waits_with_the_full_run_while_review_repairs_a_failed_delta_head(fake_gh, tmp_path: Path, active: str) -> None:
+	# PR #12889, 2027-01-02: the hand-back's review was running when the sweep
+	# dispatched a full run of the head that review was about to replace.
+	result, calls = _failed_delta_sweep(fake_gh, tmp_path, active + "\n")
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=deferred reason=delta_failed_review_in_flight" in result.stdout, out
+	assert "REVIEW_FINAL_CI_SWEEP outcome=done candidates=1 checked=0 gate_not_success=0 ensured=0" in result.stdout, out
+	assert _dispatches(calls) == []
+
+
+@pytest.mark.parametrize("active_text,title,env", [
+	("internal-review.yml:pr:2 1\n", "CI [pr:1] [delta]", None),
+	("internal-review.yml:pr:1 0\n", "CI [pr:1] [delta]", None),
+	("internal-review.yml:pr:1 1\nincomplete\n", "CI [pr:1] [delta]", None),
+	("internal-review.yml:pr:1 1\n", "CI [pr:1] [delta]", {"FINAL_CI_SWEEP_ACTIVE_REVIEW_RUNS": "/nonexistent/active.txt"}),
+	("internal-review.yml:pr:1 1\n", "CI [pr:1] [sync-quick]", None),
+])
+def test_sweep_keeps_the_full_run_without_a_known_review_of_a_failed_delta_head(fake_gh, tmp_path: Path, active_text: str, title: str, env: dict | None) -> None:
+	result, calls = _failed_delta_sweep(fake_gh, tmp_path, active_text, title, env)
+	assert "delta_failed_review_in_flight" not in result.stdout
+	assert len(_dispatches(calls)) == 1, result.stdout + result.stderr
+
+
+def _off_page_delta_sweep(fake_gh, tmp_path: Path, active_text: str, head_entry: dict):
+	# The tick's 100-run page holds only another head's run; the failed delta
+	# run of this head is found only by the head-SHA read.
+	page = {"workflow_runs": [{"path": ".github/workflows/ci.yml", "head_sha": "b" * 40, "status": "completed", "conclusion": "success", "display_title": "CI [pr:9]"}]}
+	(tmp_path / "active-review-runs.txt").write_text(active_text, encoding="utf-8")
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "success"}]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": page},
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={SHA}": head_entry,
+	}
+	return _sweep(fake_gh, tmp_path, snapshot, fixtures)
+
+
+def _head_reads(calls: list[list[str]]) -> list[list[str]]:
+	return [call for call in calls if call[:1] == ["api"] and any(f"runs?head_sha={SHA}" in a for a in call)]
+
+
+def test_sweep_waits_when_the_failed_delta_run_is_off_the_listing_page(fake_gh, tmp_path: Path) -> None:
+	head = {"body": _runs({"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [delta]"})}
+	result, calls = _off_page_delta_sweep(fake_gh, tmp_path, "internal-review.yml:pr:1 1\n", head)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=deferred reason=delta_failed_review_in_flight" in result.stdout, out
+	assert "REVIEW_FINAL_CI_SWEEP outcome=done candidates=1 checked=1 gate_not_success=0 ensured=0" in result.stdout, out
+	assert _dispatches(calls) == [], out
+	assert len(_head_reads(calls)) == 1, out
+
+
+@pytest.mark.parametrize("active_text,head", [
+	# No review in flight: the helper makes its own read and dispatches.
+	("", {"body": _runs({"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [delta]"})}),
+	# Review in flight, but the head read shows a failed [sync-quick] run only:
+	# the read is handed to the helper, so it is made once.
+	("internal-review.yml:pr:1 1\n", {"body": _runs({"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [sync-quick]"})}),
+	# Review in flight, failed head read: fail open (full run kept).
+	("internal-review.yml:pr:1 1\n", {"rc": 1}),
+])
+def test_sweep_keeps_the_full_run_off_the_listing_page_without_a_deferral(fake_gh, tmp_path: Path, active_text: str, head: dict) -> None:
+	result, calls = _off_page_delta_sweep(fake_gh, tmp_path, active_text, head)
+	out = result.stdout + result.stderr
+	assert "delta_failed_review_in_flight" not in result.stdout, out
+	assert len(_dispatches(calls)) == 1, out
+	if "rc" not in head:
+		assert len(_head_reads(calls)) == 1, out
+
+
 @pytest.mark.parametrize("force", [None, "", "bogus", "UNPOSTED"])
 @pytest.mark.parametrize("conclusion", ["success", "failure"])
 def test_ensure_final_ci_force_reason_empty_or_unknown_keeps_exists(fake_gh, force: str | None, conclusion: str) -> None:
