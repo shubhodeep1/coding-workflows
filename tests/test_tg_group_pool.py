@@ -472,6 +472,12 @@ def test_profile_scores_are_decimal_strings_and_floats_are_refused() -> None:
 	assert detail["shape_mismatch"]["user_profile_update"] == 4
 	_, _, detail = tg.validate_proposals_detail([_profile(1, genuine_score=0.5), _profile(2, extra="x")], "daily", "r1")
 	assert tg.drop_log_lines(detail) == ["TG_GROUP_POOL_DROP kind=user_profile_update reason=shape_mismatch count=2 seen=2"]
+	# An id above 2**53-1 (int_range) in a shaped kind is a shape drop too.
+	reply = json.dumps({"proposals": [_profile(1), _profile(2)]}).replace('"telegram_user_id": 1,', '"telegram_user_id": ' + "9" * 17 + ",")
+	value = tg.extract_reply(reply)
+	assert value is not None and tg.validate_item(value["proposals"][0], "daily") == "int_range"
+	_, _, detail = tg.validate_proposals_detail([value["proposals"][0], _profile(3, extra="x")], "daily", "r1")
+	assert tg.drop_log_lines(detail) == ["TG_GROUP_POOL_DROP kind=user_profile_update reason=shape_mismatch count=2 seen=2"]
 	# A float in a kind without a receiver shape is not counted.
 	_, _, detail = tg.validate_proposals_detail([_item(score=0.5)], "hourly", "r1")
 	assert tg.drop_log_lines(detail) == []
