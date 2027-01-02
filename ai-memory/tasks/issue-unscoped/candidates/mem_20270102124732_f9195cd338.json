@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:124 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: `BAKE_CODEX_VERSIONS=(0.114.0 0.171.0)` still pre-installs 0.114.0 although all workflow defaults now use `v0.171.0`, so `test_prewarmed_codex_versions_are_the_routed_workflows_defaults` (tests/test_runner_scaler_bootstrap.py:288-297) fails with `({'0.171.0'}, {'0.114.0', '0.171.0'})`.\n  WHY: CI fails in tests-system-python (shards 11 and 8), which fails the aggregate `lint` job and blocks merge; both reviewers rated it BLOCKER, mapped here to critical. The suggested fix is `BAKE_CODEX_VERSIONS=(0.171.0)`. It changes the bake fingerprint at line 549, causing one expected re-bake.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:124 | severity=BLOCKER | confidence=5\n  PROBLEM: The PR changes the last two `vars.CODEX_VERSION || 'v0.114.0'` fallbacks (.github/workflows/workflow-log-analysis.yml line 124, .github/workflows/orchestrate_poll.yml line 4069) to `v0.171.0`. The bake list `BAKE_CODEX_VERSIONS=(0.114.0 0.171.0)` still includes 0.114.0, so tests/test_runner_scaler_bootstrap.py:288-297 gets defaults={'0.171.0'} against baked={'0.114.0','0.171.0'} and fails.\n  WHY: CI fails on head 54b947a7 in tests-system-python shard 11 (run 53290246494) and shard 8 (run 53294249588) at tests/test_runner_scaler_bootstrap.py:297, which fails the aggregate `lint` job. Droplet bakes also keep installing an unused Codex version. Fix: set line 124 to `BAKE_CODEX_VERSIONS=(0.171.0)`. rebake_render.py line 48 is unaffected, and the fingerprint at runner-boot.sh line 549 changes, causing one expected re-bake. runner-boot.sh is outside the files_touched grant, and the changelog fragment should mention the bake list.\n- TASK COMPLETENESS / INTENT GAPS: none. All deliverables of issue #12931 are in the diff.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:124 | severity=BLOCKER | confidence=5\n  PROBLEM: The workflow defaults changed to `v0.171.0`, but the prewarmed version list `BAKE_CODEX_VERSIONS=(0.114.0 0.171.0)` still includes `0.114.0`. The parity test (tests/test_runner_scaler_bootstrap.py:288-297) requires the baked versions to exactly match the routed workflow defaults.\n  WHY: `test_prewarmed_codex_versions_are_the_routed_workflows_defaults` compares `{'0.171.0'}` with `{'0.114.0', '0.171.0'}` and fails. The CI logs confirm this in `tests-system-python`, blocking the CI gate.\n- TASK COMPLETENESS / INTENT GAPS: none.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "fb120490d4f6ed696fa1d1df545c6ec3c1ca898bb688ef143a39212ee375c246",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12940,
+    "run_id": "53298041686",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "53298041686",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102124732_f9195cd338",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12940,
+    "run_id": "53298041686"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T12:47:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
