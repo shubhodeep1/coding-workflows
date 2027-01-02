@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12944,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12944\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12949\",\"pr_number\":12949,\"branch\":\"ai/issue-12944\",\"run_id\":\"53297066014\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53297066014\",\"changed_files\":[\".github/workflows/implement.yml\",\"agents.d/12944-implement-plan-replaced-mid-run.md\",\"changelog.d/12944-implement-plan-replaced-mid-run.md\",\"tests/test_implement_stale_branch_check.py\"]}",
+  "fingerprint": "3ab2a42120ba64024b3d65024d4ae8a0b71424f7514aacf4578c378d93e53f95",
+  "lineage": {
+    "issue_number": 12944,
+    "parent_ids": [],
+    "pr_number": 12949,
+    "run_id": "53297066014",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53297066014",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12949"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270102125123_d26a320f0f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12944,
+    "level": "run",
+    "pr_number": 12949,
+    "run_id": "53297066014"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12944: https://github.com/shubhodeep1/coding-workflows/pull/12949",
+  "timestamps": {
+    "created_at": "2027-01-02T12:51:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
