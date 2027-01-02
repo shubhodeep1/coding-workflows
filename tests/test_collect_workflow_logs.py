@@ -10044,6 +10044,31 @@ def test_collector_gh_reserve_uses_the_lower_header_budget():
 	assert guard.remaining == 3901
 
 
+def test_collector_gh_reserve_header_read_switch_and_below_reserve_skip():
+	calls: list[str] = []
+
+	def fake_gh_api_json(endpoint: str, **kwargs: object):
+		calls.append(endpoint)
+		if endpoint == "rate_limit":
+			return {"resources": {"core": {"remaining": remaining}}}
+		return {}, {"status_code": 200, "headers": {"x-ratelimit-resource": "core", "x-ratelimit-remaining": "0"}}
+
+	# GH_CORE_BUDGET_HEADER_READ_ENABLED=false (the gh_api_retry.py switch) skips the header read.
+	remaining = 3901
+	guard = collector._CollectorReserveGuard("", 1000)
+	env = {"GITHUB_REPOSITORY": "owner/repo", "GH_CORE_BUDGET_HEADER_READ_ENABLED": "FALSE"}
+	with patch.dict(os.environ, env), patch.object(collector, "gh_api_json", fake_gh_api_json), patch("sys.stderr", io.StringIO()):
+		guard.refresh()
+	assert calls == ["rate_limit"] and guard.remaining == 3901
+	# Already below the reserve: the header read cannot change the outcome.
+	calls.clear()
+	remaining = 5
+	env["GH_CORE_BUDGET_HEADER_READ_ENABLED"] = "true"
+	with patch.dict(os.environ, env), patch.object(collector, "gh_api_json", fake_gh_api_json), patch("sys.stderr", io.StringIO()):
+		guard.refresh()
+	assert calls == ["rate_limit"] and guard.remaining == 5 and guard.below_reserve()
+
+
 def main() -> int:
 	# Same isolation as the autouse fixture, for this non-pytest runner.
 	os.environ.setdefault("COLLECTOR_GH_RESERVE_CALLS", "0")

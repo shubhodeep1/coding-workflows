@@ -849,7 +849,12 @@ implement_prepush_test_gate_remediation_precheck()
 		gate_remediation_guard="${gate_remediation_support}/files_touched_scope_guard.py"
 	fi
 	if [ -z "${gate_remediation_guard}" ]; then
-		implement_prepush_test_gate_log "outcome=info reason=remediation_precheck_fail_open detail=helper_missing"
+		# Found in the support checkout but not copied out: not an absent helper.
+		if [ -n "${gate_remediation_found}" ]; then
+			implement_prepush_test_gate_log "outcome=info reason=remediation_precheck_fail_open detail=copy_failed"
+		else
+			implement_prepush_test_gate_log "outcome=info reason=remediation_precheck_fail_open detail=helper_missing"
+		fi
 		return 1
 	fi
 	# pipefail in the subshell: a failed read reaches list_failed instead of

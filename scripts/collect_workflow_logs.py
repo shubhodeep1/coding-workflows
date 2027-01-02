@@ -121,6 +121,7 @@ RETRY_MARKERS = (
 # COLLECTOR_GH_RESERVE_CALLS remaining core calls it skips optional fetches
 # (slow-run jobs, sampled-success and export-only log downloads). The budget
 # is read from GET /rate_limit, which does not count against the REST limit,
+# plus the x-ratelimit headers of one core GET repos/<GITHUB_REPOSITORY> call,
 # before the per-run phase and then every COLLECTOR_GH_RESERVE_REFRESH_EVERY
 # counted runs/fetches. An unreadable budget keeps today's behaviour.
 DEFAULT_COLLECTOR_GH_RESERVE_CALLS = 1000
@@ -1714,8 +1715,11 @@ class _CollectorReserveGuard:
             remaining = None
         # /rate_limit can report a used-up core allowance as healthy
         # (agents.md, issue #11866), so the lower of it and the headers of
-        # one normal REST call is used; either read alone still counts.
-        header_remaining = self._core_remaining_from_headers()
+        # one normal REST call is used; either read alone still counts. Below
+        # the reserve already, a lower count cannot change the outcome.
+        header_remaining = (
+            self._core_remaining_from_headers() if remaining is None or remaining >= self.reserve else None
+        )
         if header_remaining is not None:
             remaining = header_remaining if remaining is None else min(remaining, header_remaining)
         self.remaining = remaining
@@ -1739,6 +1743,9 @@ class _CollectorReserveGuard:
         GITHUB_REPOSITORY is unset or invalid, the headers are not the core
         resource, or the read fails otherwise.
         """
+        # Same kill switch as scripts/gh_api_retry.py and scripts/gh_helpers.sh.
+        if str(os.getenv("GH_CORE_BUDGET_HEADER_READ_ENABLED", "true") or "true").lower() == "false":
+            return None
         repo = str(os.getenv("GITHUB_REPOSITORY", "") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
             return None
@@ -5595,7 +5602,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     token = os.getenv("GH_TOKEN", "") or os.getenv("GITHUB_TOKEN", "")
-    # PAT reserve floor (Refs #12791): same token, free /rate_limit reads.
+    # PAT reserve floor (Refs #12791): same token; free /rate_limit reads plus
+    # one core header read per refresh (GITHUB_REPOSITORY set).
     reserve_guard = _CollectorReserveGuard(token, _collector_gh_reserve_calls())
     repo_root = REPO_ROOT
     memory_branch = str(os.getenv("AI_MEMORY_BRANCH", "ai-memory")).strip() or "ai-memory"
