@@ -5425,8 +5425,9 @@ rb_judge_mwf_wait_for_checks() {
   PR_FINAL_CI_OUTCOME=""
   PR_FINAL_CI_REASON=""
   PR_CHECKS_WAIT_OUTCOME=""
-  if PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_CHECKS_SELF_RUN_ID="${GITHUB_RUN_ID:-}" FINAL_CI_MERGE_RESUME_ENABLED=false \
-      _pr_wait_for_required_checks "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}"; then
+  # One line, like the `merge` call sites: tests/test_merge_lease.py pins the
+  # flag on the same line as the call.
+  if PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_CHECKS_SELF_RUN_ID="${GITHUB_RUN_ID:-}" FINAL_CI_MERGE_RESUME_ENABLED=false _pr_wait_for_required_checks "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}"; then
     RB_MWF_CHECKS_REASON=""
     return 0
   fi
