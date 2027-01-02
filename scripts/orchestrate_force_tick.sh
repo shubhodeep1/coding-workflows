@@ -217,6 +217,26 @@ print("true" if payload.get(sys.argv[2]) is True else "false")
 PY
 }
 
+# Classify captured `gh workflow run` stderr into one token
+# (not_found|forbidden|other). The stderr is only pattern-matched, never
+# printed, so repository/URL details from gh never reach the logs.
+_force_tick_classify_dispatch_stderr()
+{
+	local stderr_file="${1:-}"
+	if [ -z "${stderr_file}" ] || [ ! -s "${stderr_file}" ]; then
+		printf 'other\n'
+		return 0
+	fi
+	if grep -Eiq 'could not find any workflows|not found|HTTP 404' "${stderr_file}" 2>/dev/null; then
+		printf 'not_found\n'
+	elif grep -Eiq 'HTTP 403|Resource not accessible|permission' "${stderr_file}" 2>/dev/null; then
+		printf 'forbidden\n'
+	else
+		printf 'other\n'
+	fi
+	return 0
+}
+
 REPO_ROOT=""
 REPOSITORY="${GITHUB_REPOSITORY:-}"
 TRACKING_ISSUE=""
@@ -351,10 +371,12 @@ fi
 attempt_timestamp="$(_force_tick_now_utc)"
 pending_record_file=""
 final_record_file=""
+dispatch_stderr_file=""
 
 cleanup_force_tick_files()
 {
 	rm -f "${pending_record_file:-}" "${final_record_file:-}"
+	rm -f "${dispatch_stderr_file:-}"
 }
 trap cleanup_force_tick_files EXIT
 
@@ -422,12 +444,39 @@ dispatch_status="failed"
 if [ -z "${REPOSITORY}" ] || [ -z "${GH_PAT:-${GH_TOKEN:-}}" ]; then
 	echo "::warning::Skipping force-tick dispatch: repository or GitHub token is unavailable."
 else
-	if GH_TOKEN="${GH_PAT:-${GH_TOKEN:-}}" gh workflow run "${poll_workflow}" --repo "${REPOSITORY}" >/dev/null 2>&1; then
+	dispatch_stderr_file="$(mktemp)"
+	dispatch_workflow_attempted="${poll_workflow}"
+	dispatch_reason="none"
+	if GH_TOKEN="${GH_PAT:-${GH_TOKEN:-}}" gh workflow run "${poll_workflow}" --repo "${REPOSITORY}" >/dev/null 2>"${dispatch_stderr_file}"; then
 		dispatch_status="sent"
+	else
+		dispatch_reason="$(_force_tick_classify_dispatch_stderr "${dispatch_stderr_file}")"
+		# Consumer repos ship the poller as ai-orchestrate-poll.yml (template
+		# workflow-templates/ai-orchestrate-poll.yml); internal-orchestrate-poll.yml
+		# exists only in the workflow source repo. See the matching comment in
+		# orchestrate_poll.yml's poll follow-up step. Retry once with the consumer
+		# name only when no workflow file was set explicitly and gh reported the
+		# default as not found; an explicit setting is always respected.
+		if [ -z "${ORCHESTRATE_POLL_WORKFLOW_FILE:-}" ] && [ "${dispatch_reason}" = "not_found" ]; then
+			: >"${dispatch_stderr_file}"
+			dispatch_workflow_attempted="ai-orchestrate-poll.yml"
+			if GH_TOKEN="${GH_PAT:-${GH_TOKEN:-}}" gh workflow run "${dispatch_workflow_attempted}" --repo "${REPOSITORY}" >/dev/null 2>"${dispatch_stderr_file}"; then
+				poll_workflow="${dispatch_workflow_attempted}"
+				dispatch_status="sent"
+				dispatch_reason="none"
+			else
+				dispatch_reason="$(_force_tick_classify_dispatch_stderr "${dispatch_stderr_file}")"
+			fi
+		fi
+	fi
+	if [ "${dispatch_status}" = "sent" ]; then
 		echo "Dispatched ${poll_workflow} for tracking issue #${TRACKING_ISSUE}."
 	else
 		echo "::warning::Failed to dispatch ${poll_workflow} for tracking issue #${TRACKING_ISSUE}; cron remains the fallback."
 	fi
+	echo "FORCE_TICK_DISPATCH outcome=${dispatch_status} workflow=${dispatch_workflow_attempted} reason=${dispatch_reason}"
+	rm -f "${dispatch_stderr_file}"
+	dispatch_stderr_file=""
 fi
 
 if declare -F memory_force_tick_put >/dev/null 2>&1; then
