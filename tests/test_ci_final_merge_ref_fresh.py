@@ -158,7 +158,7 @@ def world(tmp_path: Path):
 	(bin_dir / "gh").chmod(0o755)
 	log = tmp_path / "gh.log"
 
-	def run(*, checkout: str = "refs/pull/7/merge", env: dict | None = None, args: tuple[str, ...] = ()):
+	def run(*, checkout: str = "refs/pull/7/merge", env: dict | None = None, args: tuple[str, ...] = (), zero_waits: bool = False):
 		job = tmp_path / f"job-{len(list(tmp_path.glob('job-*')))}"
 		_git(tmp_path, "init", "-q", str(job))
 		_git(job, "remote", "add", "origin", f"file://{origin}")
@@ -185,7 +185,16 @@ def world(tmp_path: Path):
 			"CI_FINAL_MERGE_REF_REFRESH_SECONDS": "1",
 		})
 		full_env.update(env or {})
-		result = subprocess.run(["bash", str(SCRIPT), *args], cwd=job, env=full_env, capture_output=True, text=True)
+		command = ["bash", str(SCRIPT), *args]
+		if zero_waits:
+			# `$0` is `_`, so the script's run-when-executed guard does not start
+			# main while it is sourced; the waits are constants, not settings.
+			command = [
+				"bash", "-c",
+				'source "$1"; shift; CI_FINAL_MERGE_REF_MERGE_FETCH_WAITS=(0 0); ci_final_merge_ref_main "$@"',
+				"_", str(SCRIPT), *args,
+			]
+		result = subprocess.run(command, cwd=job, env=full_env, capture_output=True, text=True)
 		calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
 		result.job = job  # type: ignore[attr-defined]
 		result.exported = github_env.read_text(encoding="utf-8").splitlines()  # type: ignore[attr-defined]
@@ -418,6 +427,146 @@ def test_unfetchable_merge_ref_fails_open(world, tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stdout + result.stderr
 	assert "outcome=skipped reason=fetch_unavailable" in result.stdout
 	assert tested == world["old_merge"]
+	assert "CI_FINAL_MERGE_REF_FETCH_RETRY pr=7 attempt=2" not in result.stdout  # one attempt at most, no waits
+
+
+MERGE_FETCH_ERROR = "fatal: unable to access 'https://user:s3cret@example.invalid/o/r.git/': Could not resolve host: example.invalid"
+
+
+def _merge_fetch_shim(tmp_path: Path, world: dict, fails: int) -> tuple[dict, Path]:
+	"""A git that fails the local merge's fetch (both SHAs named) `fails` times; every other call runs the real git."""
+	shim = tmp_path / "merge-fetch-shim"
+	shim.mkdir()
+	counter = tmp_path / "merge-fetch-count"
+	real_git = shutil.which("git") or "/usr/bin/git"
+	(shim / "git").write_text(
+		textwrap.dedent(
+			f"""\
+			#!/bin/sh
+			if [ "$1" = fetch ]; then
+				case " $* " in
+					*" $GITHUB_SHA "*)
+						case " $* " in
+							*" $FAKE_GIT_MERGE_INTO "*)
+								n=$(cat "$FAKE_GIT_MERGE_FETCH_COUNT" 2>/dev/null || echo 0)
+								n=$((n + 1))
+								echo "$n" > "$FAKE_GIT_MERGE_FETCH_COUNT"
+								if [ "$n" -le "$FAKE_GIT_MERGE_FETCH_FAILS" ]; then
+									echo "warning: first line" >&2
+									echo "$FAKE_GIT_MERGE_FETCH_ERROR" >&2
+									exit 128
+								fi
+								;;
+						esac
+						;;
+				esac
+			fi
+			exec {real_git} "$@"
+			"""
+		),
+		encoding="utf-8",
+	)
+	(shim / "git").chmod(0o755)
+	env = {
+		"PATH": f"{shim}:{tmp_path / 'bin'}:{os.environ.get('PATH', '')}",
+		"FAKE_GIT_MERGE_INTO": world["new_base"],
+		"FAKE_GIT_MERGE_FETCH_FAILS": str(fails),
+		"FAKE_GIT_MERGE_FETCH_COUNT": str(counter),
+		"FAKE_GIT_MERGE_FETCH_ERROR": MERGE_FETCH_ERROR,
+	}
+	return env, counter
+
+
+def _retry_lines(stdout: str) -> list[str]:
+	return [line for line in stdout.splitlines() if line.startswith("CI_FINAL_MERGE_REF_FETCH_RETRY ")]
+
+
+def test_merge_fetch_that_fails_once_is_retried(world, tmp_path: Path) -> None:
+	env, counter = _merge_fetch_shim(tmp_path, world, 1)
+	result, tested, _ = world["run"](env=env, zero_waits=True)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert f"outcome=merged_locally reason=not_refreshed base=main tested_base={world['new_base']}" in result.stdout
+	lines = _retry_lines(result.stdout)
+	assert len(lines) == 1, result.stdout
+	assert lines[0].startswith("CI_FINAL_MERGE_REF_FETCH_RETRY pr=7 attempt=1 rc=128 error=")
+	assert counter.read_text(encoding="utf-8").strip() == "2"
+	_assert_local_merge_of(result, tested, world, world["new_base"], world["new_merge"])
+
+
+def test_merge_fetch_that_keeps_failing_fails_as_stale_after_three_attempts(world, tmp_path: Path) -> None:
+	env, counter = _merge_fetch_shim(tmp_path, world, 99)
+	result, tested, _ = world["run"](env=env, zero_waits=True)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "outcome=stale reason=merge_fetch_failed" in result.stdout
+	assert counter.read_text(encoding="utf-8").strip() == "3"
+	lines = _retry_lines(result.stdout)
+	assert [line.split(" rc=")[0] for line in lines] == [f"CI_FINAL_MERGE_REF_FETCH_RETRY pr=7 attempt={i}" for i in (1, 2, 3)]
+	for line in lines:
+		error = line.split(" error=", 1)[1]
+		assert "rc=128 " in line
+		assert "Could not resolve host: example.invalid" in error
+		assert "https://example.invalid/o/r.git/" in error
+		assert "s3cret" not in error and "user:" not in error
+		assert "::" not in error
+		assert "first line" not in error  # the last line only
+	assert "s3cret" not in result.stdout + result.stderr
+	assert tested == world["old_merge"]
+	assert result.exported == []
+
+
+def test_merge_fetch_with_no_earlier_fetch_is_tried_once_and_fails_open(world, tmp_path: Path) -> None:
+	"""No fetch of the step worked before the local merge: one attempt, no waits, then fetch_unavailable as before.
+
+	GitHub reports a conflict past the pin on its first answer (deferred to the
+	pin before any refresh fetch), and the origin's objects are visible as
+	alternates, so the pin is read without a fetch. The merge fetch then fails.
+	"""
+	env, counter = _merge_fetch_shim(tmp_path, world, 99)
+	env.update({
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(world["origin"] / "objects"),
+		"FAKE_GH_MOVE_MAIN_TO": world["later_base"],
+		"FAKE_GH_MERGEABLE": "false",
+	})
+	result, tested, _ = world["run"](env=env, zero_waits=True)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "past this run's base" in result.stdout
+	assert "outcome=skipped reason=fetch_unavailable" in result.stdout
+	assert counter.read_text(encoding="utf-8").strip() == "1"
+	lines = _retry_lines(result.stdout)
+	assert len(lines) == 1, result.stdout
+	assert lines[0].startswith("CI_FINAL_MERGE_REF_FETCH_RETRY pr=7 attempt=1 rc=128 error=")
+	assert tested == world["old_merge"]
+
+
+def test_fetch_error_line_is_sanitized(tmp_path: Path) -> None:
+	err = tmp_path / "err"
+	tail = "x" * 300
+	err.write_bytes(
+		b"earlier line\n"
+		+ b"\x1b[31m::error::boom https://x-access-token:ghs_secret@github.com/o/r\x07 ::set-env name=X::y "
+		+ tail.encode()
+		+ b"\r\n\n"
+	)
+	out = subprocess.run(
+		["bash", "-c", 'source "$1"; ci_final_merge_ref_fetch_error_line "$2"', "_", str(SCRIPT), str(err)],
+		capture_output=True, text=True, check=True,
+	).stdout
+	assert out.endswith("\n") and out.count("\n") == 1
+	line = out.rstrip("\n")
+	assert 0 < len(line) <= 200
+	assert "::" not in line
+	assert "ghs_secret" not in line and "x-access-token" not in line
+	assert "https://github.com/o/r" in line
+	assert not re.search(r"[\x00-\x1f\x7f]", line)
+	assert line.startswith("[31m:error:boom")
+	empty = tmp_path / "empty"
+	empty.write_text("\n\n", encoding="utf-8")
+	for path in (str(empty), str(tmp_path / "missing"), ""):
+		out = subprocess.run(
+			["bash", "-c", 'source "$1"; ci_final_merge_ref_fetch_error_line "$2"', "_", str(SCRIPT), path],
+			capture_output=True, text=True, check=True,
+		).stdout
+		assert out == "none\n"
 
 
 def test_tokenless_job_reads_the_public_api(world, tmp_path: Path) -> None:

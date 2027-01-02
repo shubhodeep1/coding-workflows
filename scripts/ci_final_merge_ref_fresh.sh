@@ -69,7 +69,12 @@
 #     created (GitHub's ref can never match the pin then, so no attempt is
 #     made): the job builds the merge itself (`outcome=merged_locally`, reason
 #     `not_refreshed` or `pinned_base`). It fetches GITHUB_SHA and the pin (or
-#     the last tip read) CI_FINAL_MERGE_REF_MERGE_DEPTH deep, runs
+#     the last tip read) CI_FINAL_MERGE_REF_MERGE_DEPTH deep (issue #12950:
+#     up to 3 attempts, 5 s and 15 s apart, each bounded by `timeout -k 5 45`
+#     when `timeout` exists; a single attempt when no earlier fetch of this
+#     step worked, so the fetch_unavailable path is no slower; each failed
+#     attempt logs `CI_FINAL_MERGE_REF_FETCH_RETRY` with git's last error
+#     line, cleaned), runs
 #     `git merge-tree --write-tree` (no worktree, no hooks, no merge drivers
 #     beyond git's built-ins), writes the merge commit with `commit-tree`
 #     (parents: base, head; fixed author, committer, dates and message; no
@@ -89,7 +94,8 @@
 #   - the local merge cannot be built (`outcome=stale` with reason
 #     `merge_base_too_deep`: the merge base is more than
 #     CI_FINAL_MERGE_REF_MERGE_DEPTH commits below the head or the base, so the
-#     head is far behind; `merge_fetch_failed`; `merge_tree_unsupported`: the
+#     head is far behind; `merge_fetch_failed`: every fetch attempt above
+#     failed; `merge_tree_unsupported`: the
 #     runner's git predates `--attr-source` (2.41); `merge_failed`): `::error::`
 #     and exit 1, as a stale ref did before. The red `lint` sends the PR back
 #     through `final-ci-failed`, and the review sweep's base sync
@@ -155,8 +161,10 @@
 # (`core.hooksPath=/dev/null`), no signing and no editor; it reads or writes
 # no secret, and the only files it writes outside .git are the checkout of the
 # merged tree and short-lived mktemp files under TMPDIR (the tooling-refresh
-# changed-path list, the sync-only work directory) that hold no secret and are
-# removed before their function returns. GITHUB_ENV gets one validated 40-hex
+# changed-path list, the sync-only work directory, the local-merge fetch's
+# stderr) that hold no secret and are removed before their function returns.
+# Only a cleaned last line of that stderr is printed (control characters, URL
+# user info and `::` markers removed, at most 200 characters). GITHUB_ENV gets one validated 40-hex
 # value.
 #
 # Usage: ci_final_merge_ref_fresh.sh [--depth <n>]   (fetch depth of the
@@ -196,6 +204,9 @@
 # `stale_workflow_definition` has reason `base_side_changed` and the keys
 # `base= tested_base= tested_outcome=fresh|refreshed|merged_locally|stale_accepted|skipped workflow= head_blob= tested_blob=<sha|none>`
 # plus the pin note, and follows the tested outcome's own line).
+# Log (issue #12950), after each failed local-merge fetch attempt:
+# `CI_FINAL_MERGE_REF_FETCH_RETRY pr=<n> attempt=<i> rc=<rc> error=<cleaned last stderr line|none>`
+# (rc 124 or 137: the attempt hit its 45 s bound).
 
 set -uo pipefail
 
@@ -226,6 +237,15 @@ CI_FINAL_MERGE_REF_TOOLING_REFRESH_PATHS=(
 	"prompts/integration-sync-conflict-resolver-retry-timeout-prelude.txt"
 )
 CI_FINAL_MERGE_REF_TOOLING_REFRESH_MAX_STEPS=3
+
+# Local-merge fetch retry (issue #12950). Constants, not settings: tests
+# override the waits after sourcing the script. Worst case 3 x (45 s + 5 s
+# kill grace) + 20 s of waits fits the smallest caller, the `lint` job's
+# `timeout-minutes: 5`, next to the refresh loop before it (the issue's
+# 120 s per attempt would not).
+CI_FINAL_MERGE_REF_MERGE_FETCH_ATTEMPTS=3
+CI_FINAL_MERGE_REF_MERGE_FETCH_WAITS=(5 15)
+CI_FINAL_MERGE_REF_MERGE_FETCH_TIMEOUT_SECONDS=45
 
 ci_final_merge_ref_log()
 {
@@ -427,6 +447,22 @@ ci_final_merge_ref_skip_tooling_refresh()
 	return 0
 }
 
+# `ci_final_merge_ref_fetch_error_line <stderr file>` (issue #12950) prints
+# the last non-empty line of git's stderr, safe for the public job log:
+# control characters removed, URL user info (`user:password@`, `token@`)
+# removed, runs of `:` squeezed so no `::` workflow-command marker is left,
+# cut at 200 characters; `none` when nothing is left.
+ci_final_merge_ref_fetch_error_line()
+{
+	local el_line=""
+	if [ -n "${1:-}" ] && [ -r "$1" ]; then
+		el_line="$(tr '\r' '\n' < "$1" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177' \
+			| sed -E 's#(://)[^/[:space:]]*@#\1#g' | tr -s ':' | awk 'NF { l = $0 } END { print l }' 2>/dev/null || true)"
+	fi
+	el_line="${el_line:0:200}"
+	printf '%s\n' "${el_line:-none}"
+}
+
 # `ci_final_merge_ref_merge_locally <base commit> <merge depth>` builds the
 # merge of GITHUB_SHA into <base commit> and checks it out. Sets
 # CI_FINAL_MERGE_REF_LOCAL_COMMIT / _TREE on success and
@@ -435,10 +471,44 @@ ci_final_merge_ref_skip_tooling_refresh()
 ci_final_merge_ref_merge_locally()
 {
 	local merge_into="$1" merge_depth="$2" merge_tree_out="" merge_tree_rc=0 local_tree="" local_commit=""
+	local mf_attempts=1 mf_attempt=0 mf_rc=0 mf_err_file="" mf_ok=false mf_use_timeout=false mf_git_dir=""
 	CI_FINAL_MERGE_REF_LOCAL_COMMIT=""
 	CI_FINAL_MERGE_REF_LOCAL_TREE=""
 	CI_FINAL_MERGE_REF_LOCAL_REASON=""
-	if ! git fetch --no-tags --quiet --depth="${merge_depth}" origin "${GITHUB_SHA}" "${merge_into}" 2>/dev/null; then
+	# Issue #12950: retry the fetch only when an earlier fetch of this step
+	# worked; otherwise one attempt, so the fetch_unavailable fail-open path
+	# gets no slower. stderr goes to a file (not a command substitution), so
+	# a remote-helper child that outlives `timeout` cannot hold a pipe open.
+	[ "${CI_FINAL_MERGE_REF_FETCHED:-false}" = "true" ] && mf_attempts="${CI_FINAL_MERGE_REF_MERGE_FETCH_ATTEMPTS}"
+	command -v timeout >/dev/null 2>&1 && mf_use_timeout=true
+	mf_err_file="$(mktemp 2>/dev/null)" || mf_err_file=""
+	for (( mf_attempt = 1; mf_attempt <= mf_attempts; mf_attempt++ )); do
+		mf_rc=0
+		if [ "${mf_use_timeout}" = "true" ]; then
+			timeout -k 5 "${CI_FINAL_MERGE_REF_MERGE_FETCH_TIMEOUT_SECONDS}" \
+				git fetch --no-tags --quiet --depth="${merge_depth}" origin "${GITHUB_SHA}" "${merge_into}" 2>"${mf_err_file:-/dev/null}" || mf_rc=$?
+		else
+			git fetch --no-tags --quiet --depth="${merge_depth}" origin "${GITHUB_SHA}" "${merge_into}" 2>"${mf_err_file:-/dev/null}" || mf_rc=$?
+		fi
+		if [ "${mf_rc}" -eq 0 ]; then
+			mf_ok=true
+			break
+		fi
+		echo "CI_FINAL_MERGE_REF_FETCH_RETRY pr=${FINAL_CI_PR_NUMBER:-?} attempt=${mf_attempt} rc=${mf_rc} error=$(ci_final_merge_ref_fetch_error_line "${mf_err_file}")"
+		# rc 137: `timeout -k` killed this step's own depth-limited fetch, so
+		# git left its shallow.lock behind; drop it after every such attempt
+		# (the last one too), so neither a retry nor a later fetch of this job
+		# (the definition check, the shallow-checkout steps) meets the stale
+		# lock. No other git runs in this step.
+		if [ "${mf_rc}" -eq 137 ] && mf_git_dir="$(git rev-parse --git-dir 2>/dev/null)" && [ -n "${mf_git_dir}" ]; then
+			rm -f -- "${mf_git_dir}/shallow.lock"
+		fi
+		if [ "${mf_attempt}" -lt "${mf_attempts}" ]; then
+			sleep "${CI_FINAL_MERGE_REF_MERGE_FETCH_WAITS[mf_attempt - 1]:-0}"
+		fi
+	done
+	[ -z "${mf_err_file}" ] || rm -f -- "${mf_err_file}"
+	if [ "${mf_ok}" != "true" ]; then
 		CI_FINAL_MERGE_REF_LOCAL_REASON="merge_fetch_failed"
 		return 2
 	fi
