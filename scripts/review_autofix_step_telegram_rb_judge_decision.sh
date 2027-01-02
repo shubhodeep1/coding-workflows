@@ -20,6 +20,14 @@ AUTOFIX_STEP_REPOSITORY="${AUTOFIX_STEP_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 AUTOFIX_STEP_RUN_ID="${AUTOFIX_STEP_RUN_ID:-${GITHUB_RUN_ID:-}}"
 source "${SUPPORT_SCRIPTS_DIR}/tg_helpers.sh"
 source "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" 2>/dev/null || true
+# Issue #12886: the sync merge guard's blockers, exported by
+# review_rb_judge.sh through GITHUB_ENV. Known only when GitHub reported the
+# PR blocked with named blockers (e.g. `ci/final (missing)`); empty otherwise,
+# which keeps the "mergeability still computing" text.
+RB_SYNC_BLOCKER_NAMES="$(printf '%s' "${RB_JUDGE_SYNC_MERGE_BLOCKERS:-}" | LC_ALL=C tr -d '`\000-\037\177' | cut -c1-300 | tr -d '\n')"
+if [ "${RB_JUDGE_SYNC_MERGE_STATE:-}" != "blocked" ] || [ "${RB_SYNC_BLOCKER_NAMES}" = "unknown" ] || [ "${RB_SYNC_BLOCKER_NAMES}" = "none" ]; then
+  RB_SYNC_BLOCKER_NAMES=""
+fi
 
 PR_URL="${AUTOFIX_STEP_SERVER_URL}/${AUTOFIX_STEP_REPOSITORY}/pull/${PR_NUMBER}"
 RUN_URL="${AUTOFIX_STEP_SERVER_URL}/${AUTOFIX_STEP_REPOSITORY}/actions/runs/${AUTOFIX_STEP_RUN_ID}"
@@ -145,6 +153,9 @@ if [ "${JUDGE_HANDLED}" = "true" ]; then
         JUDGE_ALERT_LEVEL="DEBUG"
       elif [ "${JUDGE_MERGE_STATUS}" = "checks_not_ready" ] || [ "${JUDGE_MERGE_STATUS}" = "mergeability_pending" ]; then
         MSG="$(printf 'Review-blocked judge approved PR as-is; merge waits for checks or mergeability (%s)\nStall recovery will retry automatically' "${JUDGE_MERGE_STATUS}")"
+        if [ "${JUDGE_MERGE_STATUS}" = "mergeability_pending" ] && [ -n "${RB_SYNC_BLOCKER_NAMES}" ]; then
+          MSG="$(printf 'Review-blocked judge approved PR as-is; merge waits for checks or mergeability (%s); waiting for %s\nStall recovery will retry automatically' "${JUDGE_MERGE_STATUS}" "${RB_SYNC_BLOCKER_NAMES}")"
+        fi
         JUDGE_ALERT_LEVEL="DEBUG"
       elif [ "${JUDGE_MERGE_STATUS}" = "merge_conflict" ]; then
         MSG="$(printf 'Review-blocked judge approved PR as-is, but it has merge conflicts\nThe conflict resolver is re-dispatched automatically')"
@@ -274,6 +285,9 @@ else
       JUDGE_ALERT_LEVEL="DEBUG" ;;
     mergeability_pending)
       MSG="$(printf 'PR review blocked — GitHub mergeability still computing\nStall recovery will retry automatically')"
+      if [ -n "${RB_SYNC_BLOCKER_NAMES}" ]; then
+        MSG="$(printf 'PR review blocked — waiting for %s\nStall recovery will retry automatically' "${RB_SYNC_BLOCKER_NAMES}")"
+      fi
       JUDGE_ALERT_LEVEL="DEBUG" ;;
     followup_issue_create_failed)
       MSG="$(printf 'PR review blocked — PR merged but follow-up issue creation failed\nNeeds follow-up issue creation or retry')" ;;
