@@ -54,6 +54,13 @@
 # mark from the same combined `commits/<sha>/status` response (no extra
 # call). `_pr_ensure_final_ci` re-runs its wiring-behind check every tick, so
 # a head held as ci_wiring_behind is retried on the next sweep.
+# Failed delta run under review: a head whose only verdict is a failed
+# `[delta]` run was handed back to review (scripts/review_final_ci_failed.sh).
+# While the enumerate step's snapshot (FINAL_CI_SWEEP_ACTIVE_REVIEW_RUNS) lists
+# a review/autofix run of the PR, no full run is dispatched: it would test a
+# head the review is about to replace. The head logs `REVIEW_FINAL_CI ...
+# outcome=deferred reason=delta_failed_review_in_flight` and spends no cap. A
+# missing or incomplete snapshot keeps the full run.
 # Fail-open: a failed listing or status read skips that PR this tick.
 # Logs: one `REVIEW_FINAL_CI_SWEEP outcome=... ` summary line, plus the
 # helper's `REVIEW_FINAL_CI` lines.
@@ -321,6 +328,28 @@ review_final_ci_sweep_active_review()
 		-v c="internal-review.yml:pr:${number}" -v d="review_autofix.yml:pr:${number}" '
 		($1 == a || $1 == b || $1 == c || $1 == d) && ($2 + 0) > 0 { found = 1 }
 		END { exit found ? 0 : 1 }' "${snapshot}"
+}
+
+# `review_final_ci_sweep_delta_failed_in_review <pr> <head sha> <head ref>
+# <workflow file> <listing json>`: returns 0 when the head's final-CI decision
+# over the tick's listing is `dispatch delta_failed` and a complete snapshot
+# lists a review/autofix run of the PR. scripts/review_final_ci_failed.sh sends
+# such a head back to review without a full run, "because it would fail the same
+# way"; the full run is meant for a head that round leaves unchanged, and the
+# round ensures it itself when it ends (or the next tick does). Any doubt (no
+# snapshot, an incomplete one, a staged library without the shared rule)
+# returns 1 and keeps the full run. No API call.
+review_final_ci_sweep_delta_failed_in_review()
+{
+	local dfr_pr="$1" dfr_sha="$2" dfr_ref="$3" dfr_wf="$4" dfr_listing="$5" dfr_decision=""
+	local dfr_snapshot="${FINAL_CI_SWEEP_ACTIVE_REVIEW_RUNS:-}"
+	[ -n "${PR_FINAL_CI_JQ_DECISION_DEF:-}" ] && [ -n "${dfr_snapshot}" ] && [ -f "${dfr_snapshot}" ] || return 1
+	grep -qx "incomplete" "${dfr_snapshot}" && return 1
+	review_final_ci_sweep_active_review "${dfr_pr}" "${dfr_ref}" || return 1
+	dfr_decision="$(printf '%s' "${dfr_listing}" | jq -r --arg path ".github/workflows/${dfr_wf}" --arg sha "${dfr_sha}" \
+		'.workflow_runs |= [.[]? | if type == "object" and ((.path // "") == "") then . + {path: $path} else . end]
+		| '"${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)"
+	[ "${dfr_decision}" = "dispatch delta_failed" ]
 }
 
 # FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED at sweep time (issue #10093): returns
@@ -757,6 +786,12 @@ review_final_ci_sweep_main()
 		# Issue #12389: an owned head is left to the merge queue controller
 		# (no read, no cap spent, no dispatch).
 		if review_final_ci_sweep_mc_owned "${number}" "${sha}" "${known_state:-unknown}" final_ci_sweep; then
+			continue
+		fi
+		# A failed delta run already went back to review: no full run while
+		# that review is in flight (no read, no cap spent).
+		if review_final_ci_sweep_delta_failed_in_review "${number}" "${sha}" "${ref}" "${wf}" "${listing}"; then
+			echo "REVIEW_FINAL_CI pr=${number} head=${sha} outcome=deferred reason=delta_failed_review_in_flight"
 			continue
 		fi
 		# Priority lane (issue #10048): a non-priority head (gate known as
