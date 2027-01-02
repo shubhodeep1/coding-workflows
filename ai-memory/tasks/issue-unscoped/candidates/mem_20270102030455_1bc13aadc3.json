@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:4477-4485 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `_rb_mwf_final_ci_kick` returns before posting the wait mark when `_pr_ensure_final_ci` reports `exists`, which also happens when the first dispatch succeeded but the mark POST failed.\n  WHY: On the next poll tick an in-flight final-CI run returns `exists`, so the helper exits without retrying the failed mark, and the judge can be invoked again while CI is still running; this recreates the repeated-judge behavior the change is meant to prevent (source severity MAJOR, mapped to high).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Run the existing judge, merge-state guard, merge lease and final-CI repair tests too.\"\n  expected_change_site: CI verification for the requested judge, merge-state guard, merge lease, and final-CI test suites.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR acceptance table marks tests/test_review_final_ci.py as unmet, the pre-push gate reports the run as unverified and lists that suite as baseline_timeout, and the provided check-run context has no completed result establishing the requested verification.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/review_rb_judge.sh | merge_with_followup arm, line 6551, `rb_judge_followup_merge_guard sync \"${_pr_json:-}\"`\n  PROBLEM: After a wait of up to 45 minutes, the security follow-up guard still gets the pre-wait PR payload and uses its `.base.ref`, so a PR whose base was retargeted during the wait would be judged against the old base. This edge case predates the last run, but the new wait makes the payload older.\n  WHY: Suggested minimal fix: when `_rb_mwf_start_json` is empty (the wait waited), give the guard the `PR_MERGE_OPEN_GUARD_BASE_REF` captured by the live pre-merge guard, for example by overriding `.base.ref` with jq, and leave the payload unchanged when no wait happened. Estimated lines changed: 4. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:_rb_mwf_final_ci_kick, lines 4477-4485 | severity=MAJOR | confidence=5\n  PROBLEM: The helper returns before posting the wait mark when _pr_ensure_final_ci reports exists. This also happens when the initial dispatch succeeded but the mark POST failed.\n  WHY: On the next poll tick an in-flight final-CI run returns exists, so the helper exits without retrying the failed mark. The judge can then be invoked again while CI is still running, recreating the repeated-judge behavior this change is meant to prevent.\n- TASK_GAP\n  Requirement: \"Run the existing judge, merge-state guard, merge lease and final-CI repair tests too.\"\n  Expected change site: CI verification for the requested judge, merge-state guard, merge lease, and final-CI test suites.\n  Evidence of absence: The PR acceptance table marks tests/test_review_final_ci.py as unmet. The pre-push gate reports the run as unverified and lists that suite as baseline_timeout; the provided check-run context has no completed result establishing the requested verification.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bc8590f10dee0881363ef80c4831ff499ff043d23e2f173d07d08c8af8696d32",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12889,
+    "run_id": "53237269713",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53237269713",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102030455_1bc13aadc3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12889,
+    "run_id": "53237269713"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-02T03:04:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
