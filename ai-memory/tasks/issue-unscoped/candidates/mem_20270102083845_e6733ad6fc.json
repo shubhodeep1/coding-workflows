@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Fixes for merge gating, security holds, base freshness, pre-push test gates and conflict prepass landed in shell helpers with dedicated pytest files. When planning a workflow change, target the helper script and its test. Keep the YAML edit small, which also helps with the workflow file size limit.",
+  "fingerprint": "d2ce876c4f23f52c6e02fb5d4f8d6c92622a10b0b7bd792b7abc1778038f265f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53272958738",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53272958738",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12880",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12882",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12884",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12890",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12896",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12883",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12887",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12888",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12892",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12900"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270102083845_e6733ad6fc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Workflow behavior is mostly implemented in `scripts/*.sh` or `scripts/*.py` helpers, such as `review_autofix_step_*.sh`, `pr_checks_lib.sh` and `review_rb_judge.sh`. The workflow YAML only wires them in, and tests cover them directly.",
+  "timestamps": {
+    "created_at": "2027-01-02T08:38:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
