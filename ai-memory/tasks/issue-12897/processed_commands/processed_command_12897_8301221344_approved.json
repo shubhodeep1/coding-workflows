@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12897_8301221344_approved",
   "issue_number": 12897,
   "metadata": {
+    "branch": "ai/issue-12897",
+    "changed_files": [
+      "README.md",
+      "changelog.d/12897-duplicate-title-auto-overlap.md",
+      "scripts/issue_pr_audit.py",
+      "tests/test_issue_pr_audit.py"
+    ],
+    "issue_number": 12897,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12897",
+    "pr_number": 12901,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12901",
+    "run_attempt": "1",
+    "run_id": "53262766720",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53262766720"
   },
   "run_attempt": 1,
   "run_id": "53262766720",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2027-01-02T06:55:57Z",
+  "status": "completed",
+  "timestamp": "2027-01-02T07:18:25Z",
   "workflow": "implement"
 }
