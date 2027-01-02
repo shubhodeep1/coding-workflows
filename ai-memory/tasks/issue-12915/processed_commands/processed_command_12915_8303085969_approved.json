@@ -5,13 +5,30 @@
   "entry_id": "processed_command_12915_8303085969_approved",
   "issue_number": 12915,
   "metadata": {
+    "branch": "ai/issue-12915",
+    "changed_files": [
+      "agents.d/12915-tg-group-pool-receiver-shapes.md",
+      "changelog.d/12915-tg-group-pool-receiver-shapes.md",
+      "scripts/templates/tg_group_pool_common.md",
+      "scripts/templates/tg_group_pool_daily.md",
+      "scripts/templates/tg_group_pool_hourly.md",
+      "scripts/templates/tg_group_pool_weekly.md",
+      "scripts/tg_group_pool.py",
+      "scripts/tg_group_pool.sh",
+      "tests/test_tg_group_pool.py"
+    ],
+    "issue_number": 12915,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12915",
+    "pr_number": 12919,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12919",
+    "run_attempt": "1",
+    "run_id": "53274436119",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53274436119"
   },
   "run_attempt": 1,
   "run_id": "53274436119",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2027-01-02T08:51:42Z",
+  "status": "completed",
+  "timestamp": "2027-01-02T09:09:38Z",
   "workflow": "implement"
 }
