@@ -581,10 +581,14 @@ def main():
 		if j >= count:
 			continue
 		second = lines[j]
-		if len(second) < MIN_CHARS or not near_copy(first, second):
+		if len(second) < MIN_CHARS:
 			continue
+		# Parent exemption first, so a pair a parent already holds is never
+		# compared (and never hits the MAX_WORDS check error).
 		need = 2 if first == second else 1
 		if any(seen[first] >= need and seen[second] >= 1 for seen in parents):
+			continue
+		if not near_copy(first, second):
 			continue
 		print(i + 1)
 		return 1

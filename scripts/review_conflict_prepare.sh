@@ -1757,21 +1757,30 @@ def word_merge(o_side, b_side, t_side):
 	if base is None or ours is None or theirs is None:
 		return None
 	eo, et = word_edits(base, ours), word_edits(base, theirs)
-	shared = [e for e in eo if e in et]
-	only_o = [e for e in eo if e not in shared]
-	only_t = [e for e in et if e not in shared]
+	et_set = set(et)
+	shared = [e for e in eo if e in et_set]
+	shared_set = set(shared)
+	only_o = [e for e in eo if e not in shared_set]
+	only_t = [e for e in et if e not in shared_set]
 	# A shared edit is an edit of both sides, so a one-sided edit must keep
-	# the gap from it too.
-	pairs = [(x, y) for x in only_o for y in only_t + shared] + [(x, y) for x in only_t for y in shared]
-	for (a1, a2, _), (c1, c2, _) in pairs:
-		if a2 <= c1:
-			gap = base[a2:c1]
-		elif c2 <= a1:
-			gap = base[c2:a1]
-		else:
-			return None
-		if sum(1 for tok in gap if not tok.isspace()) < WORD_GAP:
-			return None
+	# the gap from it too. Walk the edits in base order and compare each one
+	# with the latest earlier edit of each other kind: edits of one kind are
+	# disjoint and ordered, so an earlier one of that kind lies farther away.
+	# This is linear in the pieces, not edits squared times the gap length.
+	words_before = [0]
+	for tok in base:
+		words_before.append(words_before[-1] + (0 if tok.isspace() else 1))
+	tagged = sorted([(e[0], e[1], "o") for e in only_o] + [(e[0], e[1], "t") for e in only_t]
+		+ [(e[0], e[1], "s") for e in shared])
+	latest = {}
+	for c1, c2, kind_tag in tagged:
+		for other, (a1, a2) in latest.items():
+			if other == kind_tag:
+				continue
+			# Overlap, touch, or an insert at the start of the other edit.
+			if a2 > c1 or words_before[c1] - words_before[a2] < WORD_GAP:
+				return None
+		latest[kind_tag] = (c1, c2)
 	edits = sorted(shared + only_o + only_t)
 	res, pos = [], 0
 	for i1, i2, rep in edits:
