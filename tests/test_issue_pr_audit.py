@@ -2079,6 +2079,7 @@ def test_merged_acceptance_unmet_exempts_green_zero_caused() -> None:
 	assert "merged_acceptance_unmet" not in signals
 	assert signals == []
 	assert ipa.clean_category(merged, green, settings) == "human_pr_clean"
+	assert ipa.clean_category(merged, green, settings) != "acceptance_unmet_green_redacted"
 	# The gate summary past the BODY_MAX * 2 cut still counts (parsed from the uncut body).
 	long_body = "x" * (ipa.BODY_MAX * 2 + 500) + "\n" + _GATE_ZERO_BODY
 	long_pr = _merged_unmet_pr(body=long_body)
@@ -2116,8 +2117,55 @@ def test_merged_acceptance_unmet_still_flags_unproven_merges() -> None:
 	assert "merged_acceptance_unmet" in ipa.waste_signals(quoted, green, [], settings)
 	untrusted = _merged_unmet_pr(author="mallory", association="NONE")
 	assert "merged_acceptance_unmet" in ipa.waste_signals(untrusted, green, [], _settings(pipeline_login="pipeline-bot"))
-	# D7: a redacted repository's body is never read, so the PR stays flagged.
-	assert "merged_acceptance_unmet" in ipa.waste_signals(merged, green, [], _settings(redacted_repo=True))
+
+
+def test_merged_acceptance_unmet_redacted_green_trusted_exempt() -> None:
+	# AUD-004 (#12898): a redacted repository's body is never read (D7), so a
+	# trusted author and a SUCCESS rollup alone exempt the merge.
+	settings = _settings(redacted_repo=True)
+	green = {"rollup": "SUCCESS"}
+	merged = _merged_unmet_pr()
+	signals = ipa.waste_signals(merged, green, [], settings)
+	assert "merged_acceptance_unmet" not in signals
+	assert ipa.clean_category(merged, green, settings) == "acceptance_unmet_green_redacted"
+	# The body is not read: a caused count above 0 or no gate line at all still exempts.
+	caused = _merged_unmet_pr(body="## Pre-push test gate\n\n- Failures caused by this change: 2\n")
+	assert caused["prepush_caused_failures"] == 2
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(caused, green, [], settings)
+	assert ipa.clean_category(caused, green, settings) == "acceptance_unmet_green_redacted"
+	no_line = _merged_unmet_pr(body="")
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(no_line, green, [], settings)
+	assert ipa.clean_category(no_line, green, settings) == "acceptance_unmet_green_redacted"
+	# The pipeline login is trusted too.
+	pipeline = _merged_unmet_pr(author="pipeline-bot", association="NONE")
+	pipeline_settings = _settings(redacted_repo=True, pipeline_login="pipeline-bot")
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(pipeline, green, [], pipeline_settings)
+	assert ipa.clean_category(pipeline, green, pipeline_settings) == "acceptance_unmet_green_redacted"
+
+
+def test_merged_acceptance_unmet_redacted_still_flags_unproven() -> None:
+	settings = _settings(redacted_repo=True)
+	merged = _merged_unmet_pr()
+	for rollup in ("FAILURE", "PENDING", "ERROR", "EXPECTED", ""):
+		assert "merged_acceptance_unmet" in ipa.waste_signals(merged, {"rollup": rollup}, [], settings), rollup
+		assert ipa.clean_category(merged, {"rollup": rollup}, settings) != "acceptance_unmet_green_redacted", rollup
+	assert "merged_acceptance_unmet" in ipa.waste_signals(merged, None, [], settings)
+	assert ipa.clean_category(merged, None, settings) != "acceptance_unmet_green_redacted"
+	green = {"rollup": "SUCCESS"}
+	untrusted = _merged_unmet_pr(author="mallory", association="NONE")
+	untrusted_settings = _settings(redacted_repo=True, pipeline_login="pipeline-bot")
+	assert "merged_acceptance_unmet" in ipa.waste_signals(untrusted, green, [], untrusted_settings)
+	assert ipa.clean_category(untrusted, green, untrusted_settings) != "acceptance_unmet_green_redacted"
+	# A label removed before the merge: no flag, and not the new category either.
+	removed_before = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5))
+	detail = {"rollup": "SUCCESS", "events": [{"type": "UnlabeledEvent", "at": _iso(10), "label": "ai:acceptance-unmet"}]}
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(removed_before, detail, [], settings)
+	assert ipa.clean_category(removed_before, detail, settings) != "acceptance_unmet_green_redacted"
+	# A closed-unmerged PR and an issue never land in the new category.
+	unmerged = _item(pr=True, state="closed", closed_at=_iso(1), labels=["ai:acceptance-unmet"])
+	assert ipa.clean_category(unmerged, green, settings) != "acceptance_unmet_green_redacted"
+	issue = _item(state="closed", state_reason="completed", closed_at=_iso(1), labels=["ai:acceptance-unmet"])
+	assert ipa.clean_category(issue, green, settings) != "acceptance_unmet_green_redacted"
 
 
 def test_failure_label_skips_recovered_scheduled_validation_sink() -> None:
