@@ -340,7 +340,10 @@ review_final_ci_sweep_active_review()
 # lists a review/autofix run of the PR. scripts/review_final_ci_failed.sh sends
 # such a head back to review without a full run, "because it would fail the same
 # way"; the full run is meant for a head that round leaves unchanged, and the
-# round ensures it itself when it ends (or the next tick does). Any doubt (no
+# round ensures it itself when it ends (or the next tick does). A delta-foreign
+# `rerun` verdict at attempt 1 (issue #10925) is not handed back: its failed-jobs
+# re-run is sent from _pr_ensure_final_ci, so it waits the same way, until the
+# review ends or the merge-lease eligibility check sends it. Any doubt (no
 # snapshot, an incomplete one, a staged library without the shared rule)
 # returns 1 and keeps the full run. No API call.
 review_final_ci_sweep_delta_failed_in_review()
