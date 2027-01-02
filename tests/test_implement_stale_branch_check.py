@@ -489,6 +489,28 @@ def test_push_continues_when_reclarify_is_only_quoted() -> None:
 	_assert_pushed(result, env_text, scenario)
 
 
+def test_push_skipped_when_trusted_reclarify_is_on_a_later_line() -> None:
+	# clarify.yml also starts a forced reclarify for /reclarify at the start of
+	# a later line when the body has no "<!-- ai:" marker and no plan trailer.
+	result, _calls, env_text, scenario = _reclarify_run(
+		[_approval_comment(), _comment(501, "2027-01-02T10:45:00Z", "Dropped rule X from the issue.\r\n/Reclarify")],
+	)
+	output = result.stdout + result.stderr
+	assert result.returncode == 0, output
+	assert "IMPLEMENT_PLAN_REPLACED_MID_RUN issue=7 outcome=skipped_pr comment_id=501" in result.stdout, output
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP=true" in env_text, output
+	assert scenario["tip"] == scenario["old_tip"], "no push when the plan was replaced"
+
+
+def test_push_continues_when_later_line_reclarify_carries_marker_or_trailer() -> None:
+	result, _calls, env_text, scenario = _reclarify_run([
+		_approval_comment(),
+		_comment(501, "2027-01-02T10:45:00Z", "Plan ready.\n/reclarify\n<!-- ai:plan -->"),
+		_comment(502, "2027-01-02T10:46:00Z", "To restart clarification reply:\n/reclarify"),
+	])
+	_assert_pushed(result, env_text, scenario)
+
+
 def test_push_fails_open_when_comments_read_fails() -> None:
 	result, _calls, env_text, scenario = _reclarify_run(None, comments_rc=1)
 	_assert_pushed(result, env_text, scenario)

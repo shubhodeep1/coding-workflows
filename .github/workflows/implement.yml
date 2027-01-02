@@ -4539,10 +4539,14 @@ jobs:
           # the issue read just above returns no comments. This is one extra GET
           # per run, only on the push path, not --optional (the rate-limit
           # breaker never skips it) and not paginated. Trust rule: the same as
-          # "Extract plan" (allowed bots, or OWNER/MEMBER/COLLABORATOR). The
-          # command match mirrors clarify.yml's startsWith trigger (case
-          # insensitive, at the very start of the body), so text that only
-          # quotes the command is ignored. Comment bodies are only parsed in jq,
+          # "Extract plan" (allowed bots, or OWNER/MEMBER/COLLABORATOR), as the
+          # issue asks; this is wider than clarify.yml's trigger, which needs a
+          # User-type author, so an allowed bot's /reclarify also skips the push.
+          # The command match mirrors clarify.yml's two trigger forms (issue
+          # #6630, case insensitive): /reclarify at the very start of the body,
+          # or at the start of a later line when the body has no "<!-- ai:"
+          # marker and no "To restart clarification reply:" trailer. Text that
+          # only quotes the command mid-line is ignored. Comment bodies are only parsed in jq,
           # never echoed. Any missing input or read/parse failure fails open
           # (push and open the PR as before).
           plan_replaced_approval_id="${APPROVAL_COMMENT_ID:-}"
@@ -4566,7 +4570,7 @@ jobs:
                       (.created_at > $approval_at)
                       or ((.created_at == $approval_at) and ((try (.id | tonumber) catch 0) > ($approval_id | tonumber)))
                     )
-                    and ((.body // "") | if type == "string" then (ascii_downcase | startswith("/reclarify")) else false end)
+                    and ((.body // "") | if type == "string" then (ascii_downcase | . as $plan_replaced_body_lc | (startswith("/reclarify") or ((("\n" + $plan_replaced_body_lc) | contains("\n/reclarify")) and (contains("<!-- ai:") | not) and (contains("to restart clarification reply:") | not)))) else false end)
                     and (
                       (
                         ((.user.type // "") == "Bot")
