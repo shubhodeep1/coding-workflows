@@ -281,9 +281,12 @@ DIRECT_MERGE_EXEMPT: dict[str, tuple[int, str]] = {
 	"scripts/review_autofix_step_telegram_rb_judge_decision.sh": (1, "text: a Telegram alert message; no merge runs"),
 	"scripts/review_autofix_step_post_review_blocked_comment.sh": (2, "text: the review-blocked PR comment body"),
 	".github/workflows/update_workflows.yml": (
-		1,
+		2,
 		"consumer repos only, legacy UPDATER_PR_DELIVERY_ENABLED=false path, after GitHub refuses --auto "
-		"with 'clean status' or 'auto-merge not allowed'; never merges into this repo's ruleset-protected main",
+		"with 'clean status' or 'auto-merge not allowed'; plus the #12881 verify-job direct merge of the "
+		"verified sync PR (VERIFIED=true, no new_failure hold, only after GitHub refuses --auto with "
+		"'clean|unstable status' and the check runs settle, --match-head-commit on the verified head, never "
+		"--admin); never merges into this repo's ruleset-protected main",
 	),
 }
 GUARDED_DIRECT_MERGE_FILES = (JUDGE, POLLER)
