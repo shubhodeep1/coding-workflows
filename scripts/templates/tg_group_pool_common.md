@@ -66,11 +66,9 @@ summary or status lines.
   workflow assigns ids.
 - Only the kinds the cadence section below allows; others are dropped.
 - `data` is a JSON object of at most 8 KB with at most 16 levels of nesting.
-- No floating-point numbers in `data`, except the 0-to-1 score fields the
-  daily `user_profile_update` shape names (`genuine_score`, `organic_ratio`,
-  `uniqueness`, `play_activity`), which are JSON numbers such as `0.82`.
-  Anywhere else write amounts and ratios as decimal strings (`"12.50"`).
-  Integers must be within +-(2**53 - 1). No key may start with `$`.
+- No floating-point numbers anywhere in `data`: write amounts, ratios and
+  scores as decimal strings (`"0.82"`, `"12.50"`). Integers must be within
+  +-(2**53 - 1). No key may start with `$`.
 - Telegram user IDs as JSON integers. No personal data beyond user IDs: no
   phone numbers, emails, wallet addresses or real names.
 - Base every proposal on data you read in this run. When nothing is worth

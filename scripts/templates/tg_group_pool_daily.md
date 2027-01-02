@@ -23,13 +23,13 @@ is dropped):
   `components` and `reasons`. `components` has exactly `organic_ratio`,
   `uniqueness` and `play_activity`, plus `months_active`, `replies_to_others`,
   `helpful_answers` and `moderation_flags` (non-negative integers).
-  `genuine_score`, `organic_ratio`, `uniqueness` and `play_activity` are JSON
-  numbers from 0 to 1 (such as `0.82`, or `0` / `1`), not strings: these four
-  fields are the only place a number with a decimal point is allowed.
+  `genuine_score`, `organic_ratio`, `uniqueness` and `play_activity` are
+  decimal strings from `"0"` to `"1"` with at most 6 decimal places (such as
+  `"0.82"`, `"0"` or `"1"`), never JSON numbers with a decimal point.
   `reasons` is a list of at most 5 short strings (each 1 to 200 characters).
 
   ```json
-  {"kind": "user_profile_update", "data": {"telegram_user_id": 123456789, "genuine_score": 0.82, "components": {"organic_ratio": 0.9, "uniqueness": 0.75, "play_activity": 0.4, "months_active": 7, "replies_to_others": 31, "helpful_answers": 4, "moderation_flags": 0}, "reasons": ["Mostly organic messages with few repeats.", "Often answers other members' questions."]}}
+  {"kind": "user_profile_update", "data": {"telegram_user_id": 123456789, "genuine_score": "0.82", "components": {"organic_ratio": "0.9", "uniqueness": "0.75", "play_activity": "0.4", "months_active": 7, "replies_to_others": 31, "helpful_answers": 4, "moderation_flags": 0}, "reasons": ["Mostly organic messages with few repeats.", "Often answers other members' questions."]}}
   ```
 
 - `prize_candidates` (at most 10): users who earned a prize today through

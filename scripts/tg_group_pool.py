@@ -52,11 +52,10 @@ The wire format matches the ft.games intake (``tg_proposals.py`` in
 tele-funtoken-msg-scoring): items are exactly ``{"proposal_id","kind","data"}``;
 ``proposal_id`` matches ``^[A-Za-z0-9_-]{8,80}$`` and is unique; ``data`` is a
 JSON object of at most 8192 bytes, with no key starting with ``$``, no floats,
-ints within +-(2**53-1) and at most 16 levels of nesting. The one float
-exception (issue #12915): ``user_profile_update`` ``genuine_score`` and
-``components.organic_ratio`` / ``uniqueness`` / ``play_activity`` are finite
-numbers from 0 to 1, because the receiver's ``_tg_genuine_unit`` accepts only
-an int or float there.
+ints within +-(2**53-1) and at most 16 levels of nesting. ``user_profile_update``
+``genuine_score`` and ``components.organic_ratio`` / ``uniqueness`` /
+``play_activity`` are decimal strings from ``"0"`` to ``"1"`` (issue #12915,
+decision AD-1: the no-float contract is kept).
 
 Exit codes: 0 success; 1 the input fails the check; 2 invalid arguments;
 3 (``validate --require-exclusion-list``) no exclusion list was read.
@@ -68,7 +67,6 @@ import argparse
 import datetime
 import hashlib
 import json
-import math
 import re
 import sys
 from pathlib import Path
@@ -158,20 +156,21 @@ TRIVIA_TOPIC_RE = re.compile(r"[a-z0-9_-]{1,40}")
 DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 WEEK_RE = re.compile(r"([0-9]{4})-W([0-9]{2})")
 # Links and @mentions are not allowed in a trivia question.
-TRIVIA_LINK_RE = re.compile(r"https?://|www\.|t\.me/|telegram\.me/|tg://|@[A-Za-z0-9_]", re.I)
+# Bare domains are caught for common TLDs only, so a brand such as "FT.Games" stays allowed.
+TRIVIA_LINK_RE = re.compile(
+	r"https?://|www\.|t\.me/|telegram\.me/|tg://|@[A-Za-z0-9_]"
+	r"|\b[a-z0-9-]+\.(?:com|net|org|io|xyz|app|gg|dev|info)\b",
+	re.I,
+)
 MOD_AUDIT_ISSUES = frozenset(("missed", "wrong"))
 # The allowed set is TG_MOD_AUDIT_SUGGESTED_ACTIONS in the caller repository
 # (not readable here); the receiver enforces it, this only checks the token form.
 MOD_ACTION_TOKEN_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
-# Fields that may hold a finite number from 0 to 1 (a float, or the ints 0 and 1):
-# the receiver's _tg_genuine_unit accepts only int or float there, never a string.
-UNIT_NUMBER_KIND = "user_profile_update"
-UNIT_NUMBER_PATHS: tuple[tuple[str, ...], ...] = (
-	("genuine_score",),
-	("components", "organic_ratio"),
-	("components", "uniqueness"),
-	("components", "play_activity"),
-)
+# The 0-to-1 profile scores are decimal strings ("0", "0.82", "1"), per decision
+# AD-1 of issue #12915: this workflow's no-float contract is kept. Assumption: the
+# receiver's _tg_genuine_unit (another repository, not readable here) parses them.
+UNIT_DECIMAL_RE = re.compile(r"0(?:\.[0-9]{1,6})?|1(?:\.0{1,6})?")
+PROFILE_UNIT_KEYS = ("organic_ratio", "uniqueness", "play_activity")
 PROFILE_COUNT_KEYS = ("months_active", "replies_to_others", "helpful_answers", "moderation_flags")
 SHAPE_REASON = "shape_mismatch"
 EXCLUDED_ENTRY_REASON = "excluded_entry"
@@ -373,7 +372,7 @@ def validate_item(item: Any, cadence: str) -> str:
 	data = item["data"]
 	if not isinstance(data, dict):
 		return "data_not_object"
-	reason = _check_value(_mask_unit_numbers(kind, data), 1)
+	reason = _check_value(data, 1)
 	if reason:
 		return reason
 	# The ASCII-escaped form is never shorter than UTF-8, so this is conservative.
@@ -382,67 +381,9 @@ def validate_item(item: Any, cadence: str) -> str:
 	return ""
 
 
-def _is_unit_number(value: Any) -> bool:
-	"""A finite number from 0 to 1: a float, or the int 0 or 1 (never a bool or a string)."""
-	if isinstance(value, bool):
-		return False
-	if isinstance(value, int):
-		return value in (0, 1)
-	return isinstance(value, float) and math.isfinite(value) and 0.0 <= value <= 1.0
-
-
-def _unit_number_parent(data: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any] | None:
-	node: Any = data
-	for key in path[:-1]:
-		node = node.get(key) if isinstance(node, dict) else None
-	return node if isinstance(node, dict) else None
-
-
-def _mask_unit_numbers(kind: str, data: dict[str, Any]) -> dict[str, Any]:
-	"""``data`` with the allowed unit numbers replaced by 0, for the generic float check.
-
-	Only ``UNIT_NUMBER_PATHS`` of ``UNIT_NUMBER_KIND`` holding a finite float from
-	0 to 1 are masked; every other float (or ``_Rejected``) still fails.
-	"""
-	if kind != UNIT_NUMBER_KIND:
-		return data
-	masked = dict(data)
-	if isinstance(masked.get("components"), dict):
-		masked["components"] = dict(masked["components"])
-	for path in UNIT_NUMBER_PATHS:
-		parent = _unit_number_parent(masked, path)
-		if parent is not None and isinstance(parent.get(path[-1]), float) and _is_unit_number(parent[path[-1]]):
-			parent[path[-1]] = 0
-	return masked
-
-
-def prepare_item(item: Any) -> Any:
-	"""``item`` with the allowed unit numbers parsed to floats (issue #12915, a copy).
-
-	The reply parser turns every float into ``_Rejected``; only at
-	``UNIT_NUMBER_PATHS`` of a ``user_profile_update`` is one parsed back, and
-	only when it is finite and from 0 to 1. Anything else is returned as is, so
-	``validate_item`` still rejects it.
-	"""
-	if not isinstance(item, dict) or item.get("kind") != UNIT_NUMBER_KIND or not isinstance(item.get("data"), dict):
-		return item
-	data = dict(item["data"])
-	if isinstance(data.get("components"), dict):
-		data["components"] = dict(data["components"])
-	for path in UNIT_NUMBER_PATHS:
-		parent = _unit_number_parent(data, path)
-		if parent is None or not isinstance(parent.get(path[-1]), _Rejected):
-			continue
-		try:
-			number = float(parent[path[-1]].text)
-		except (ValueError, OverflowError):
-			continue
-		if _is_unit_number(number):
-			# -0.0 is written as 0.0.
-			parent[path[-1]] = number if number != 0 else 0.0
-	out = dict(item)
-	out["data"] = data
-	return out
+def _shape_unit_decimal(value: Any) -> bool:
+	"""A decimal string from ``"0"`` to ``"1"`` (at most 6 decimal places)."""
+	return isinstance(value, str) and UNIT_DECIMAL_RE.fullmatch(value) is not None
 
 
 def _shape_user_id(value: Any) -> bool:
@@ -470,12 +411,12 @@ def _shape_user_profile_update(data: dict[str, Any]) -> bool:
 	if set(data) != {"telegram_user_id", "genuine_score", "components", "reasons"}:
 		return False
 	components = data["components"]
-	if not isinstance(components, dict) or set(components) != {"organic_ratio", "uniqueness", "play_activity", *PROFILE_COUNT_KEYS}:
+	if not isinstance(components, dict) or set(components) != {*PROFILE_UNIT_KEYS, *PROFILE_COUNT_KEYS}:
 		return False
 	return (
 		_shape_user_id(data["telegram_user_id"])
-		and _is_unit_number(data["genuine_score"])
-		and all(_is_unit_number(components[key]) for key in ("organic_ratio", "uniqueness", "play_activity"))
+		and _shape_unit_decimal(data["genuine_score"])
+		and all(_shape_unit_decimal(components[key]) for key in PROFILE_UNIT_KEYS)
 		and all(_shape_count(components[key]) for key in PROFILE_COUNT_KEYS)
 		and _shape_reasons(data["reasons"])
 	)
@@ -558,6 +499,8 @@ def _shape_moderation_audit(data: dict[str, Any]) -> bool:
 		and chat_id != 0
 		and -MAX_SAFE_INT <= chat_id <= MAX_SAFE_INT
 		and _shape_user_id(data["message_id"])
+		# A list or object `issue` is unhashable: check the type before the set lookup.
+		and isinstance(data["issue"], str)
 		and data["issue"] in MOD_AUDIT_ISSUES
 		and isinstance(action, str)
 		and MOD_ACTION_TOKEN_RE.fullmatch(action) is not None
@@ -785,7 +728,7 @@ def validate_proposals_detail(
 ) -> tuple[list[dict[str, Any]], int, dict[str, dict[str, int]]]:
 	"""(final items, dropped count, per-kind counters). Invalid items are dropped and valid ones kept.
 
-	Each item passes ``prepare_item``, ``validate_item`` and then ``shape_ok``
+	Each item passes ``validate_item`` and then ``shape_ok``
 	(its kind's exact receiver shape). Without ``bridge_evidence`` the
 	``BRIDGE_EVIDENCE_KINDS`` are dropped. ``EXCLUSION_KINDS`` go through
 	``_exclusion_filter``: a ``user_profile_update`` whose
@@ -808,8 +751,7 @@ def validate_proposals_detail(
 	counts: dict[str, int] = {}
 	valid: list[dict[str, Any]] = []
 	dropped = 0
-	for raw_item in items:
-		item = prepare_item(raw_item)
+	for item in items:
 		if validate_item(item, cadence):
 			dropped += 1
 			continue
@@ -920,6 +862,8 @@ def compose_prompt(
 		f"- cadence: {cadence}",
 		f"- run_id: {run_id}",
 		f"- now (UTC): {now.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+		f"- day (UTC): {now.strftime('%Y-%m-%d')}",
+		f"- ISO week (UTC): {now.strftime('%G-W%V')}",
 		f"- round: {round_number} of at most {max_rounds} bridge query rounds",
 		f"- bridge target: {BRIDGE_TARGET}; row limit per request: {row_limit}",
 	]

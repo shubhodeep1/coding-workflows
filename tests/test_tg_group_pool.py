@@ -9,6 +9,7 @@ with a stub ai_engine.sh whose claude_run_selected returns canned replies.
 from __future__ import annotations
 
 import copy
+import datetime
 import http.server
 import json
 import os
@@ -45,8 +46,8 @@ def _item(kind: str = "activity_nudge", **data: object) -> dict[str, object]:
 def _profile(user_id: object = 7, **over: object) -> dict[str, object]:
 	data: dict[str, object] = {
 		"telegram_user_id": user_id,
-		"genuine_score": 0.82,
-		"components": {"organic_ratio": 0.9, "uniqueness": 0.75, "play_activity": 0, "months_active": 7, "replies_to_others": 31, "helpful_answers": 4, "moderation_flags": 0},
+		"genuine_score": "0.82",
+		"components": {"organic_ratio": "0.9", "uniqueness": "0.75", "play_activity": "0", "months_active": 7, "replies_to_others": 31, "helpful_answers": 4, "moderation_flags": 0},
 		"reasons": ["Mostly organic messages."],
 	}
 	data.update(over)
@@ -371,14 +372,17 @@ def _drop(key: str):
 
 SHAPE_CASES: list[tuple[str, dict[str, object], dict[str, object], bool]] = [
 	("profile ok", _profile(), {}, True),
-	("profile int scores", _mutated(_profile(), _set("genuine_score", 1)), {}, True),
+	("profile score one", _mutated(_profile(), _set("genuine_score", "1")), {}, True),
+	("profile score one point zero", _mutated(_profile(), _set("genuine_score", "1.000")), {}, True),
 	("profile extra key", _mutated(_profile(), _set("user_id", 7)), {}, False),
 	("profile missing key", _mutated(_profile(), _drop("reasons")), {}, False),
 	("profile old shape", _item("user_profile_update", user_id=7, genuine_score="0.82", signals={}), {}, False),
-	("profile decimal string", _mutated(_profile(), _set("genuine_score", "0.82")), {}, False),
-	("profile score above one", _mutated(_profile(), _set("genuine_score", 1.5)), {}, False),
-	("profile int score two", _mutated(_profile(), _set("genuine_score", 2)), {}, False),
-	("profile negative ratio", _mutated(_profile(), _set_component("uniqueness", -0.1)), {}, False),
+	("profile float score", _mutated(_profile(), _set("genuine_score", 0.82)), {}, False),
+	("profile int score", _mutated(_profile(), _set("genuine_score", 1)), {}, False),
+	("profile score above one", _mutated(_profile(), _set("genuine_score", "1.5")), {}, False),
+	("profile score seven places", _mutated(_profile(), _set("genuine_score", "0.1234567")), {}, False),
+	("profile score bare point", _mutated(_profile(), _set("genuine_score", ".5")), {}, False),
+	("profile negative ratio", _mutated(_profile(), _set_component("uniqueness", "-0.1")), {}, False),
 	("profile float count", _mutated(_profile(), _set_component("months_active", 1.0)), {}, False),
 	("profile negative count", _mutated(_profile(), _set_component("moderation_flags", -1)), {}, False),
 	("profile extra component", _mutated(_profile(), _set_component("spam", 0)), {}, False),
@@ -411,6 +415,8 @@ SHAPE_CASES: list[tuple[str, dict[str, object], dict[str, object], bool]] = [
 	("trivia link", _trivia("Where is https://example.com hosted?"), {}, False),
 	("trivia t.me link", _trivia("Which channel is t.me/ftgames about?"), {}, False),
 	("trivia mention", _trivia("Which admin is @ft_admin in the group?"), {}, False),
+	("trivia bare domain", _trivia("Which game is hosted on example.com today?"), {}, False),
+	("trivia brand name", _trivia("Which token does FT.Games use for prizes?"), {}, True),
 	("trivia no answers", _trivia(answers=[]), {}, False),
 	("trivia eleven answers", _trivia(answers=["a"] * 11), {}, False),
 	("trivia bad topic", _trivia(topic="FT Games"), {}, False),
@@ -418,6 +424,8 @@ SHAPE_CASES: list[tuple[str, dict[str, object], dict[str, object], bool]] = [
 	("audit wrong issue", _audit(issue="wrong"), {}, True),
 	("audit old shape", _item("moderation_audit", message_id=1, chat_id=-1, user_id=7, current_verdict="none", suggested_verdict="ban", reason="r"), {}, False),
 	("audit other issue", _audit(issue="other"), {}, False),
+	("audit list issue", _audit(issue=["missed"]), {}, False),
+	("audit object issue", _audit(issue={"v": "missed"}), {}, False),
 	("audit uppercase action", _audit(suggested_action="DELETE"), {}, False),
 	("audit zero chat", _audit(chat_id=0), {}, False),
 	("audit zero message", _audit(message_id=0), {}, False),
@@ -442,24 +450,30 @@ def test_kind_shapes_accept_and_reject(name: str, item: dict[str, object], _unus
 		assert re.fullmatch(r"TG_GROUP_POOL_DROP kind=[a-z_]+ reason=(shape_mismatch|excluded_entry) count=[0-9]+ seen=[0-9]+", line), line
 
 
-def test_unit_numbers_are_the_only_floats_allowed() -> None:
+def test_profile_scores_are_decimal_strings_and_floats_are_refused() -> None:
+	# Issue #12915, decision AD-1: the no-float contract is kept; scores are decimal strings.
 	reply = '{"proposals":[' + ",".join([
 		json.dumps(_profile(1)),
-		json.dumps(_profile(2, genuine_score=1.5)),
-		json.dumps(_profile(3)).replace('"genuine_score": 0.82', '"genuine_score": NaN'),
-		json.dumps(_profile(4)).replace('"genuine_score": 0.82', '"genuine_score": -0.0'),
-		json.dumps(_profile(5)).replace('"genuine_score": 0.82', '"genuine_score": 8.2e-1'),
-		json.dumps(_profile(6, extra_score=0.5)),
+		json.dumps(_profile(2)).replace('"genuine_score": "0.82"', '"genuine_score": 0.82'),
+		json.dumps(_profile(3)).replace('"genuine_score": "0.82"', '"genuine_score": NaN'),
+		json.dumps(_profile(4)).replace('"uniqueness": "0.75"', '"uniqueness": 8.2e-1'),
+		json.dumps(_profile(5, extra_score="0.5")),
 	]) + "]}"
 	value = tg.extract_reply(reply)
 	assert value is not None
 	kept, dropped = tg.validate_proposals(value["proposals"], "daily", "r1")
-	assert [(item["data"]["telegram_user_id"], item["data"]["genuine_score"]) for item in kept] == [(1, 0.82), (4, 0.0), (5, 0.82)]
-	assert dropped == 3
-	assert tg.compact(kept).count("0.82") == 2
-	# A float anywhere else, and in any other kind, is still refused.
+	assert [(item["data"]["telegram_user_id"], item["data"]["genuine_score"]) for item in kept] == [(1, "0.82")]
+	assert dropped == 4
 	assert tg.validate_item(_item(score=0.5), "hourly") == "float"
-	assert tg.validate_item(_profile(1, reasons=[0.5]), "daily") == "float"
+	assert tg.validate_item(_profile(1, genuine_score=0.5), "daily") == "float"
+
+
+def test_run_context_names_the_day_and_iso_week() -> None:
+	now = datetime.datetime(2027, 1, 2, 9, 0, tzinfo=datetime.timezone.utc)
+	text = tg.compose_prompt("common", "cadence", "weekly", "r1", 0, 3, 100, None, now=now)
+	assert "- day (UTC): 2027-01-02" in text
+	# 2027-01-02 is in ISO week 53 of 2026.
+	assert "- ISO week (UTC): 2026-W53" in text
 
 
 PROMPT_JSON_RE = re.compile(r"```json\n(.*?)\n\s*```", re.S)
@@ -471,9 +485,8 @@ def test_prompt_examples_pass_the_validator() -> None:
 		examples = [tg._loads(block) for block in PROMPT_JSON_RE.findall(text)]
 		assert {example["kind"] for example in examples} == set(kinds), cadence
 		for example in examples:
-			item = tg.prepare_item(example)
-			assert tg.validate_item(item, cadence) == "", (cadence, example["kind"])
-			assert tg.shape_ok(item["kind"], item["data"]), (cadence, example["kind"])
+			assert tg.validate_item(example, cadence) == "", (cadence, example["kind"])
+			assert tg.shape_ok(example["kind"], example["data"]), (cadence, example["kind"])
 		kept, dropped = tg.validate_proposals(examples, cadence, "r1")
 		assert len(kept) == len(examples) and dropped == 0, cadence
 
@@ -923,8 +936,8 @@ def test_daily_proposals_after_a_bridge_read(stub: _Stub, tmp_path: Path) -> Non
 	result, output, _ = _drive(tmp_path, stub, [SETTINGS_REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
 	assert result.returncode == 0, result.stderr
 	assert [(item["kind"], item["data"]["telegram_user_id"]) for item in _output(output)] == [("user_profile_update", 7)]
-	# The float scores (issue #12915) survive the reply parser and reach the output.
-	assert _output(output)[0]["data"]["genuine_score"] == 0.82
+	# The decimal-string scores (issue #12915, AD-1) reach the output unchanged.
+	assert _output(output)[0]["data"]["genuine_score"] == "0.82"
 	assert "outcome=proposals reason=valid kept=1 dropped=1" in result.stdout
 	assert "TG_GROUP_POOL_DROP kind=prize_candidates reason=excluded_entry count=1 seen=1" in result.stdout
 	assert "::warning::" not in result.stdout
