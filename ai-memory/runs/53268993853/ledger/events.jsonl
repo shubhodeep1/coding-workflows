@@ -1,0 +1,1 @@
+{"actor": "shubhodeep1", "entry_id": "run_event_20270102080045_9c8a23b71c", "event_type": "phase_started", "issue_number": 12906, "message": "Planning phase started for issue #12906", "metadata": {}, "pr_number": null, "run_id": "53268993853", "schema_version": "run_ledger_entry.v1", "status": "ok", "timestamp": "2027-01-02T08:00:45Z", "workflow": "plan"}
