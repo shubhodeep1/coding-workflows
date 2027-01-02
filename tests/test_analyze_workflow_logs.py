@@ -1050,6 +1050,38 @@ def test_normalized_run_view_sanitizes_semble_bootstrap_failed_stages():
 		assert view["cost_telemetry"] == {"log_parsed": True}
 
 
+def test_normalized_run_view_sanitizes_semble_bootstrap_install_details():
+	telemetry = {
+		"log_parsed": True,
+		"semble_bootstrap_install_details": {
+			"pip_failed": 3,
+			"pin_mismatch": 1,
+			"$(rm -rf /)": 9,
+			"Pip_Failed": 1,
+			"neutral_cwd": 0,
+			"python_missing": -2,
+			"mktemp_failed": True,
+			"other": 10**15,
+		},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "cost_telemetry": telemetry})
+	assert view["cost_telemetry"]["semble_bootstrap_install_details"] == {
+		"pip_failed": 3,
+		"pin_mismatch": 1,
+		"other": 1_000_000,
+	}
+	# The input row is not changed.
+	assert "$(rm -rf /)" in telemetry["semble_bootstrap_install_details"]
+
+	valid = {"log_parsed": True, "semble_bootstrap_install_details": {"python_missing": 2}}
+	assert analyzer._normalized_run_view({"run_id": 3, "cost_telemetry": valid})["cost_telemetry"] == valid
+
+	for bad in ({"$(bad)": 1, "pip_failed": -1}, {"pip_failed": 0}, {}, ["pip_failed"], "pip_failed=2", None, 3):
+		row = {"run_id": 2, "cost_telemetry": {"log_parsed": True, "semble_bootstrap_install_details": bad}}
+		view = analyzer._normalized_run_view(row)
+		assert view["cost_telemetry"] == {"log_parsed": True}, bad
+
+
 # ---------- engine_attempts passthrough (Refs #11324) ----------------------
 
 

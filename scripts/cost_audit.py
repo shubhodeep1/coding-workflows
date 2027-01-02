@@ -243,6 +243,20 @@ SEMBLE_BOOTSTRAP_FAILED_STAGES = frozenset({
     "state_write_failed",
     SEMBLE_BOOTSTRAP_FAILED_STAGE_UNKNOWN,
 })
+# Closed `install_detail=` token set that semble_ensure_ready appends after
+# `stage=install_unavailable` on its SEMBLE_BOOTSTRAP state=failed line. It
+# names why scripts/install_semble.sh wrote `unavailable` (second line of
+# SEMBLE_INSTALL_RESULT_FILE). Any other parsed value counts as
+# SEMBLE_BOOTSTRAP_INSTALL_DETAIL_OTHER; lines with no field are skipped.
+SEMBLE_BOOTSTRAP_INSTALL_DETAIL_OTHER = "other"
+SEMBLE_BOOTSTRAP_INSTALL_DETAILS = frozenset({
+    "neutral_cwd",
+    "python_missing",
+    "mktemp_failed",
+    "pip_failed",
+    "pin_mismatch",
+    SEMBLE_BOOTSTRAP_INSTALL_DETAIL_OTHER,
+})
 # Line-start anchor for the BREAK_GLASS / CONTEXT_BUDGET_WARN markers: the
 # marker must be the first token of the line, after only an optional UTF-8 BOM,
 # an optional `<job>\t<step>\t` prefix (the two tab-separated fields
@@ -327,6 +341,12 @@ RUN_COST_TELEMETRY_FIELDS = (
     # (sanitize_semble_bootstrap_failed_stages). Not in AGGREGATABLE_COST_FIELDS
     # and not in FALLBACK_REASON_MAP_FIELDS, like semble_fallback_targets.
     "semble_bootstrap_failed_stages",
+    # semble_bootstrap_install_details: {token: count} map of runtime Semble
+    # lazy bootstrap `stage=install_unavailable` failures per `install_detail=`
+    # token (sanitize_semble_bootstrap_install_details). Not in
+    # AGGREGATABLE_COST_FIELDS and not in FALLBACK_REASON_MAP_FIELDS, like
+    # semble_bootstrap_failed_stages.
+    "semble_bootstrap_install_details",
     "cache_hit_rate",
     "claude_cache_hit_rate",
     "wall_clock_p50_ms",
@@ -603,6 +623,44 @@ def sanitize_semble_bootstrap_failed_stages(value: Any) -> dict[str, int]:
             continue
         sanitized[key] = min(count, SEMBLE_FALLBACK_REASON_COUNT_MAX)
     return sanitized
+
+
+def sanitize_semble_bootstrap_install_details(value: Any) -> dict[str, int]:
+    """A bounded copy of a semble_bootstrap_install_details map, or {} for non-dicts.
+
+    A key is kept only when it is a str in SEMBLE_BOOTSTRAP_INSTALL_DETAILS.
+    Values must be ints greater than 0 (bool excluded; zero entries are
+    omitted) and are lowered to SEMBLE_FALLBACK_REASON_COUNT_MAX. Input order
+    is kept, so at most len(SEMBLE_BOOTSTRAP_INSTALL_DETAILS) keys remain. The
+    input is never modified.
+    """
+    if not isinstance(value, dict):
+        return {}
+    sanitized: dict[str, int] = {}
+    for key, count in value.items():
+        if not isinstance(key, str) or key not in SEMBLE_BOOTSTRAP_INSTALL_DETAILS:
+            continue
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            continue
+        sanitized[key] = min(count, SEMBLE_FALLBACK_REASON_COUNT_MAX)
+    return sanitized
+
+
+def _semble_bootstrap_install_detail_class(line: str) -> Optional[str]:
+    """Allowlisted `install_detail=` token of a bootstrap failure line, or None.
+
+    None unless the line's `stage=` is install_unavailable and it carries an
+    `install_detail=` field (older refs omit it); any value outside
+    SEMBLE_BOOTSTRAP_INSTALL_DETAILS becomes SEMBLE_BOOTSTRAP_INSTALL_DETAIL_OTHER.
+    """
+    if _extract_log_field(line, "stage") != "install_unavailable":
+        return None
+    raw = _extract_log_field(line, "install_detail")
+    if raw is None:
+        return None
+    if raw in SEMBLE_BOOTSTRAP_INSTALL_DETAILS:
+        return raw
+    return SEMBLE_BOOTSTRAP_INSTALL_DETAIL_OTHER
 
 
 def _semble_bootstrap_failed_stage_class(line: str) -> Optional[str]:
@@ -948,6 +1006,9 @@ def build_run_cost_telemetry(log: str, *, fallback_wall_clock_ms: int | None = N
     telemetry["semble_bootstrap_failed_stages"] = sanitize_semble_bootstrap_failed_stages(
         parsed["semble_bootstrap_failed_stages"]
     )
+    telemetry["semble_bootstrap_install_details"] = sanitize_semble_bootstrap_install_details(
+        parsed["semble_bootstrap_install_details"]
+    )
     telemetry["log_parsed"] = True
     return telemetry
 
@@ -1122,6 +1183,9 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
     # SEMBLE_BOOTSTRAP line and exactly one staged SEMBLE_FALLBACK line.
     bootstrap_failed_stage_counts: Dict[str, int] = defaultdict(int)
     fallback_failed_stage_counts: Dict[str, int] = defaultdict(int)
+    # `install_detail=` tokens of staged install_unavailable failures. Only the
+    # SEMBLE_BOOTSTRAP line carries the field, so no max() merge is needed.
+    bootstrap_install_detail_counts: Dict[str, int] = defaultdict(int)
 
     for m in CODEX_TOKENS_RE.finditer(log):
         try:
@@ -1213,6 +1277,9 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
                 bootstrap_stage_class = _semble_bootstrap_failed_stage_class(line)
                 if bootstrap_stage_class is not None:
                     bootstrap_failed_stage_counts[bootstrap_stage_class] += 1
+                bootstrap_install_detail_class = _semble_bootstrap_install_detail_class(line)
+                if bootstrap_install_detail_class is not None:
+                    bootstrap_install_detail_counts[bootstrap_install_detail_class] += 1
             out["semble_bootstrap_ms_total"] += _to_int(_extract_log_field(line, "install_ms") or "0") + _to_int(_extract_log_field(line, "index_ms") or "0")
         elif validated_mcp_event == ("SEMBLE", "fallback"):
             target = _extract_log_field(line, "target") or "unknown"
@@ -1337,6 +1404,12 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         )
         if failed_stage_count > 0:
             out["semble_bootstrap_failed_stages"][failed_stage] = failed_stage_count
+    # Runtime only, like semble_bootstrap_failed_stages; zero entries omitted.
+    out["semble_bootstrap_install_details"] = {
+        install_detail: install_detail_count
+        for install_detail, install_detail_count in bootstrap_install_detail_counts.items()
+        if install_detail_count > 0
+    }
     out["serena_targets"] = {p: dict(v) for p, v in out["serena_targets"].items()}
     out["serena_tools"] = {p: dict(v) for p, v in out["serena_tools"].items()}
     out["semble_fallback_reasons"] = dict(out["semble_fallback_reasons"])
@@ -1580,6 +1653,7 @@ def main() -> int:
                 "serena_fallback_reasons": parsed["serena_fallback_reasons"],
                 "semble_fallback_causes": parsed["semble_fallback_causes"],
                 "semble_bootstrap_failed_stages": parsed["semble_bootstrap_failed_stages"],
+                "semble_bootstrap_install_details": parsed["semble_bootstrap_install_details"],
                 "other_mcp": parsed["other_mcp"],
             })
             sys.stderr.write(
