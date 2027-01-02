@@ -5,13 +5,31 @@
   "entry_id": "processed_command_12946_8307127106_approved",
   "issue_number": 12946,
   "metadata": {
+    "branch": "ai/issue-12946",
+    "changed_files": [
+      "agents.d/wfopt-2027-01-01-3-semble-install-detail.md",
+      "changelog.d/12946-semble-install-detail.md",
+      "scripts/analyze_workflow_logs.py",
+      "scripts/cost_audit.py",
+      "scripts/install_semble.sh",
+      "scripts/semble_helpers.sh",
+      "tests/test_analyze_workflow_logs.py",
+      "tests/test_cost_audit_claude_metrics.py",
+      "tests/test_cost_audit_semble_metrics.py",
+      "tests/test_semble_helpers.py"
+    ],
+    "issue_number": 12946,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12946",
+    "pr_number": 12952,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12952",
+    "run_attempt": "1",
+    "run_id": "53299271571",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53299271571"
   },
   "run_attempt": 1,
   "run_id": "53299271571",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2027-01-02T12:48:19Z",
+  "status": "completed",
+  "timestamp": "2027-01-02T13:51:32Z",
   "workflow": "implement"
 }
