@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says the absent-CI streak runs while `PR_CHECKS_RUNS_READ` is \"not `false`\", but scripts/pr_checks_lib.sh:2835 requires `[ \"${PR_CHECKS_RUNS_READ:-}\" = \"true\" ]`. With `AUTO_MERGE_WAIT_WORKFLOWS=none` the value is `disabled` (scripts/pr_checks_lib.sh:1686), which \"not `false`\" includes but the code excludes.\n  WHY: Nothing fails at runtime, but the written contract differs from the code. Both reviewers rated it NIT, which is mapped to low here. The fix is to change \"is not `false`\" to \"is `true`\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The fragment says the streak runs while `PR_CHECKS_RUNS_READ` is \"not `false`\", but the code requires `[ \"${PR_CHECKS_RUNS_READ:-}\" = \"true\" ]`. With `AUTO_MERGE_WAIT_WORKFLOWS=none` the value is `disabled`, so the documented condition is wrong for that case.\n  WHY: Nothing fails at runtime. Anyone relying on the documented condition would expect a hand-off when the runs listing is disabled, and none happens.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/wfopt-2027-01-01-absent-ci-handoff.md:2 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The fragment says the streak starts while `PR_CHECKS_RUNS_READ` is \"not `false`\", but scripts/pr_checks_lib.sh:2835 requires `\"true\"`. In the `AUTO_MERGE_WAIT_WORKFLOWS=none` case the variable is `disabled` (scripts/pr_checks_lib.sh:1686), which \"not `false`\" wrongly includes.\n  WHY: Nothing fails at runtime, but the fragment is folded into agents.md as the written contract. Readers implementing against it would enable the hand-off when `PR_CHECKS_RUNS_READ=disabled`, where the code never does. The fix is \"is not `false`\" \u2192 \"is `true`\".\n- scripts/collect_workflow_logs.py:_core_remaining_from_headers (HARDENING_SUGGESTIONS, risk score 1) | severity=low\n  PROBLEM: `x-ratelimit-remaining` is parsed with `int(value)` after a `re.fullmatch(r\"[0-9]{1,9}\", value)` guard, so an absurdly large but well-formed value is accepted.\n  WHY: This is harmless today because GitHub caps the value, so the reviewer called it advisory only and said no fix is required.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "16f802b17691c6cd8766dd6447537b7b92740fcb4e7eae432696c0e8cbd6d331",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12837,
+    "run_id": "53257616123",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53257616123",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102061959_d3b2c5cc11",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12837,
+    "run_id": "53257616123"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T06:19:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
