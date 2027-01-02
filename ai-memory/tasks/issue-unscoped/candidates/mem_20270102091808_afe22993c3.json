@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- analysis/workflow-optimization-2027-01-02.md:603-607 (Deep Audit Section 5, DEBT-001) | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: DEBT-001 recommends a concurrency group for memory maintenance on the premise that \"nobody is waiting on the result\", but the release gate dispatches and waits for that workflow (test-and-mark-stable.yml:2972-3014).\n  WHY: A gate child that queues behind another maintenance run (up to 20 min) can exceed the 2400 s completion watch, because tests/test_memory_maintenance_contract_noop.py:132-160 budgets only registration plus one child run, and a timeout fails the stable release gate. Severity is MAJOR from both reviewers. Opus also notes that a GitHub concurrency group keeps only one pending run, so a second dispatch would cancel the gate's pending child.\n- analysis/workflow-optimization-2027-01-02.md:437-443 and 732-735 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: API-001 recommends deleting the workflow-side timeout cancel, and DUP-001 depends on that removal, yet the Cross-References section labels the same change RISKY_SKIP and says it needs manual design review.\n  WHY: tests/test_test_and_mark_stable_dispatch_watch_timeout_cancel.py:396-407 pins both cancels, and the workflow keeps a compatibility guard for older watcher copies (test-and-mark-stable.yml:3266-3270). Following the recommendation as written fails the test and can orphan a timed-out child (the #9532 failure mode). Severity is MAJOR from both reviewers.\n- analysis/workflow-optimization-2027-01-02.md:620-627 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The Section 6A Low row says 24 but lists 26 IDs, and a prose note patches the discrepancy instead of fixing the table.\n  WHY: The severity matrix contradicts itself and gives the wrong total. Severity is NIT from both reviewers, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- analysis/workflow-optimization-2027-01-02.md:Deep Audit Section 5, DEBT-001 | severity=MAJOR | confidence=4\n  PROBLEM: The statement \"nobody is waiting on the result\" is false. The release gate dispatches and watches this run (test-and-mark-stable.yml:2972-3014, step dispatch_memory_maintenance, with --registration-timeout-secs 900 and --completion-timeout-secs 2400). tests/test_memory_maintenance_contract_noop.py:158 pins 900 + 1200 < 2400.\n  WHY: If the gate's dispatch overlaps a scheduled or manual maintenance run (timeout-minutes: 20 at memory_maintenance.yml:24), the wait plus its own run can exceed the 2400 s watch, which cancels the child and fails the gate step. GitHub also keeps only one pending run, so a second dispatch would cancel the gate's pending child. scripts/apply_analysis_on_main.sh:131/211 turns this report into orchestrator projects.\n- analysis/workflow-optimization-2027-01-02.md:API-001 \"Recommended fix\", DUP-001, Cross-References | severity=MAJOR | confidence=4\n  PROBLEM: The Deep Audit recommends removing the workflow-side cancel and DUP-001 depends on that removal, but the same report classifies the removal as RISKY_SKIP.\n  WHY: test-and-mark-stable.yml:3266-3270 keeps a guard for older watcher copies. tests/test_test_and_mark_stable_dispatch_watch_timeout_cancel.py:396-407 asserts exactly two cancels and the \"::warning::Timed-out child run #4242\" line. Following API-001 breaks that test and can orphan a timed-out child (#9532). The entries need the RISKY_SKIP label, or DUP-001 should be re-based on REUSE-003.\n- analysis/workflow-optimization-2027-01-02.md:Section 6A, Low row | severity=NIT | confidence=5\n  PROBLEM: The Count cell says 24 but the row lists 26 IDs (BUG 3 + SEC 2 + API 7 + DUP 5 + EXPR 1 + DEAD 1 + CONSIST 3 + SHELL 2 + DEBT 2).\n  WHY: The matrix contradicts itself and gives a total of 32 instead of 34. The fix is to set the cell to 26 and drop the note.\n- HARDENING (risk score 2): analysis/workflow-optimization-2027-01-02.md, REUSE-001 \"Proposed fix\" and \"Downstream signal\". The guard `[ \"${pr_lookup_failed}\" = \"true\" ] || [ -z \"${pr_json}\" ]` does not say where it goes. scripts/orchestrate_force_tick.sh:3 runs under set -euo pipefail and pr_json is only assigned inside the block at line 274 (line 275), so a caller that passes --tracking-issue could abort on an unbound variable. Suggested fix: append the guard after the two existing conditions on line 286 as `&& { [ \"${pr_lookup_failed}\" = \"true\" ] || [ -z \"${pr_json:-}\" ]; }` (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- analysis/workflow-optimization-2027-01-02.md:437-443 and 732-735 | severity=MAJOR | confidence=4\n  PROBLEM: API-001 recommends deleting the workflow-side timeout cancellation, but its cross-reference later classifies the same change as RISKY_SKIP needing manual design review.\n  WHY: The workflow checks out support scripts from `main` at `.github/workflows/test-and-mark-stable.yml:3191`. If the watcher lacks its own cancellation, a timed-out child keeps running. tests/test_test_and_mark_stable_dispatch_watch_timeout_cancel.py:396-407 preserves and tests both cancellations.\n- analysis/workflow-optimization-2027-01-02.md:620-627 | severity=NIT | confidence=5\n  PROBLEM: The Low row reports 24 findings but lists 26 IDs, and the prose correction leaves the table unfixed.\n  WHY: Readers of the severity matrix get a count that contradicts its listed findings.\n- analysis/workflow-optimization-2027-01-02.md:603-607 | severity=MAJOR | confidence=4\n  PROBLEM: DEBT-001 recommends serializing memory-maintenance jobs but says nobody is waiting on the result, while the release gate dispatches and waits for it (`.github/workflows/test-and-mark-stable.yml:2972-3014`).\n  WHY: The gate allows 2400 s for completion and the maintenance job can take 20 min, so queue delay plus its own runtime can exceed the budget. tests/test_memory_maintenance_contract_noop.py:132-160 budgets only registration plus one child run.\n- HARDENING: none (risk score 0).\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "afccedc43f9319cdbaac348f021f33e9907f336531d9e03afa85f63452f2963c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12918,
+    "run_id": "53275630108",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53275630108",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102091808_afe22993c3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12918,
+    "run_id": "53275630108"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T09:18:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
