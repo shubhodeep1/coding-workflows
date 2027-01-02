@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/codex_isolated_workspace.py:941-1054 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: In numbered mode, export_oversized() checks the fallback allowance (line 1054 `allowance = MAX_INCLUDE_TOTAL - NUMBERED_MANIFEST_RESERVE - output_written - raw_remaining`) only against MAX_INCLUDE_TOTAL (256 MiB) and never against `total_cap`, and the selection loops (lines 1001-1028) compare only raw `info.st_size` against `total_cap`, so after the prefixes are added, `total_cap` puts no limit on the bytes written.\n  WHY: scripts/cs_investigate.sh (lines 253-255 and 275) passes CS_OVERSIZED_TOTAL_MAX_BYTES (default 67108864) as the \"total cap for that export\", and numbered output can exceed it by about 15-20% with 40-byte lines and about 5x with 2-byte lines and 8-digit prefixes (up to about 255 MiB). An operator who lowers the cap therefore no longer gets that limit. The reviewer rated this MAJOR, recorded here as high. Suggested fix: `budget = min(total_cap, MAX_INCLUDE_TOTAL - NUMBERED_MANIFEST_RESERVE)`, and raise the MAX_TOTAL that `_numbered_export()` passes in tests/test_codex_isolated_workspace.py, for example to 67108864.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Prefixes make the chunks larger. Check the result against the export and include byte caps, so that a file exported today is not dropped.\"\n  expected_change_site: scripts/codex_isolated_workspace.py export_oversized() numbered allowance computation (line 1054); also agents.d/12910-cs-numbered-oversized-chunks.md and changelog.d/12910-cs-numbered-oversized-chunks.md\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: The numbered allowance uses only MAX_INCLUDE_TOTAL and NUMBERED_MANIFEST_RESERVE, and no hunk compares the numbered output with `total_cap` (the export cap). The agents.d and changelog fragments describe only the include budget (\"`MAX_INCLUDE_TOTAL` less a 1 MiB manifest reserve\"). The include-cap half is delivered; the export-cap half is not. This has the same root cause as the CORRECTNESS finding.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/codex_isolated_workspace.py:export_oversized(), line 941 `file_cap, total_cap = int(str(max_file)), min(int(str(max_total)), MAX_INCLUDE_TOTAL)` and line 1054 `allowance = MAX_INCLUDE_TOTAL - NUMBERED_MANIFEST_RESERVE - output_written - raw_remaining` | severity=MAJOR | confidence=3\n  PROBLEM: The numbered-mode fallback allowance is checked only against MAX_INCLUDE_TOTAL (256 MiB, line 195) and never against `total_cap`. The selection loops (lines 1001-1028) compare only raw sizes with `total_cap`, so the bytes written after prefixing have no bound from `total_cap`.\n  WHY: scripts/cs_investigate.sh (lines 253-255 and 275) passes CS_OVERSIZED_TOTAL_MAX_BYTES (default 67108864), which its header (lines 34-35) calls the \"total cap for that export\". Numbered output can exceed it by about 15-20% with 40-byte lines and about 5x with 2-byte lines and 8-digit prefixes (up to about 255 MiB). Minimal fix: `budget = min(total_cap, MAX_INCLUDE_TOTAL - NUMBERED_MANIFEST_RESERVE)`, `allowance = budget - output_written - raw_remaining`. Then raise MAX_TOTAL in `_numbered_export()` in tests/test_codex_isolated_workspace.py, for example to 67108864.\n- TASK_GAP | severity=MAJOR | confidence=3\n  Requirement: \"Prefixes make the chunks larger. Check the result against the export and include byte caps, so that a file exported today is not dropped.\"\n  Expected change site: scripts/codex_isolated_workspace.py export_oversized(), where the numbered allowance is computed (line 1054). The text in agents.d/12910-cs-numbered-oversized-chunks.md and changelog.d/12910-cs-numbered-oversized-chunks.md also needs the matching change.\n  Evidence of absence: The numbered allowance uses only MAX_INCLUDE_TOTAL and NUMBERED_MANIFEST_RESERVE, and no hunk compares the numbered output with `total_cap`. The fragments describe only the include budget. The include-cap half is delivered; the export-cap half is not. This has the same root cause as the CORRECTNESS finding.\n- HARDENING: scripts/cs_verdict.py:oversized_note_lines(), numbered sentence at line 581: \"for example `^[0-9]+<TAB>` before the pattern\"\n  PROBLEM: `<TAB>` is a literal placeholder. If the agent copies it into `rg` or `grep`, the pattern never matches a numbered line, and the agent can wrongly conclude the code is absent from the chunk. Plain `grep` (BRE/ERE) does not understand `\\t` either.\n  WHY: Suggested minimal fix: reword to \"for example `^[0-9]+\\t` with `rg` or `grep -P`, where `\\t` is a TAB character\", and update the assertion in tests/test_cs_investigate.py::test_oversized_note_describes_line_number_prefix. Estimated 2 lines changed. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===",
+  "fingerprint": "362e901c82f76bbf89dcf4454b6d58ea7543e79eda3e301de4cb3bc1219372f5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12922,
+    "run_id": "53278664861",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53278664861",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102094508_5f3f037b97",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12922,
+    "run_id": "53278664861"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-02T09:45:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
