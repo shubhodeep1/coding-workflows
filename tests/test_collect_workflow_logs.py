@@ -7025,6 +7025,309 @@ def test_main_auto_merge_wait_and_merge_detect_result_on_trusted_run_only():
 		assert report["runs"][0].get("merge_detect_result") == want_detect
 
 
+# ---------- plan_autopilot + integration_ref (workflow-optimization-2027-01-01-3 R2/C1, Refs #12924) ----------
+
+_PA_APPLY_ERROR = "PLAN_AUTOPILOT outcome=error reason=push_failed stage=apply"
+_PA_REPORT_ERROR = "PLAN_AUTOPILOT outcome=error reason=push_failed pr=none dispatched=none decisions_open=0"
+_IR_PIN_FAILED = (
+	"INTEGRATION_REF_RESOLVE outcome=resolver_unavailable reason=pin_failed ci_triage_routing=on "
+	"pinned_ref=abc; refusing to fall back to the default branch."
+)
+_IR_HELD = (
+	"INTEGRATION_REF_RESOLVE outcome=held reason=label_missing issue=12 comment=posted label=applied "
+	"planning_label=removed phase=plan"
+)
+
+
+def test_plan_autopilot_field_parsed_with_and_without_annotation():
+	expected = {"outcome": "error", "reason": "push_failed", "stage": "apply"}
+	for line in (
+		_PA_APPLY_ERROR,
+		f"2027-01-01T10:00:00.1234567Z {_PA_APPLY_ERROR}",
+		f"::error::{_PA_APPLY_ERROR}",
+		f"2027-01-01T10:00:00.1234567Z ##[error]{_PA_APPLY_ERROR}",
+		f"::warning::{_PA_APPLY_ERROR}",
+	):
+		assert collector._plan_autopilot_from_full_logs(_amw_logs("before", line, "after")) == expected, line
+	notice = "::notice::PLAN_AUTOPILOT outcome=skip reason=support_missing"
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(notice)) == {
+		"outcome": "skip", "reason": "support_missing", "stage": "none",
+	}
+	archived_notice = "2027-01-01T10:00:00Z ##[notice]PLAN_AUTOPILOT outcome=dispatched reason=recommendation pr=none"
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(archived_notice)) == {
+		"outcome": "dispatched", "reason": "recommendation", "stage": "none",
+	}
+	# Only allowlisted tokens enter the row: no PR number or run id.
+	result = collector._plan_autopilot_from_full_logs(_amw_logs(_PA_REPORT_ERROR))
+	assert set(result) == {"outcome", "reason", "stage"}
+
+
+def test_plan_autopilot_longer_prefixes_do_not_match():
+	for line in (
+		"PLAN_AUTOPILOT_DECISION outcome=skip reason=human_only plan=docs/plans/a.md issue=5",
+		"PLAN_AUTOPILOT_GUARD_HOLD outcome=released plan=docs/plans/a.md issue=5 qid=Q1",
+		"PLAN_AUTOPILOT_AUTO_DECIDE plan=docs/plans/a.md issue=5 decided=1 human_only=0 outcome=error",
+		"PLAN_AUTOPILOT_AUDIT_SIZE outcome=error bytes=1",
+		"PLAN_AUTOPILOT_PROJECT_WAIT tracking=5 verdict=wait reason=x",
+		"::warning::PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS outcome=error",
+		"::error::PLAN_AUTOPILOT_DECISION outcome=error reason=x",
+		"PLAN_AUTOPILOToutcome=error reason=push_failed",
+	):
+		assert collector._plan_autopilot_from_full_logs(_amw_logs(line)) is None, line
+
+
+def test_plan_autopilot_error_line_wins_and_stage_inherited():
+	later_skip = "PLAN_AUTOPILOT outcome=skip reason=capacity_wait"
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(_PA_APPLY_ERROR, later_skip)) == {
+		"outcome": "error", "reason": "push_failed", "stage": "apply",
+	}
+	# No error line: the last line decides.
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(_PA_APPLY_ERROR.replace("error", "skip", 1), later_skip)) == {
+		"outcome": "skip", "reason": "capacity_wait", "stage": "none",
+	}
+	# The report step repeats the apply error without stage=: stage is inherited,
+	# in either archive order.
+	expected = {"outcome": "error", "reason": "push_failed", "stage": "apply"}
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(_PA_APPLY_ERROR, _PA_REPORT_ERROR)) == expected
+	split_steps = [
+		{"step_name": "1_apply", "content": f"::error::plan autopilot apply refused: x\n{_PA_APPLY_ERROR}\n"},
+		{"step_name": "2_report", "content": f"{_PA_REPORT_ERROR}\n"},
+	]
+	assert collector._plan_autopilot_from_full_logs(split_steps) == expected
+	# A different reason on the deciding line does not inherit the stage.
+	other_reason = "PLAN_AUTOPILOT outcome=error reason=audit_incomplete pr=none"
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(_PA_APPLY_ERROR, other_reason)) == {
+		"outcome": "error", "reason": "audit_incomplete", "stage": "none",
+	}
+	# cmd_collect logs the read failure as a skip with stage=collect; the report
+	# step repeats it as an error without stage=: the stage is still inherited.
+	collect_skip = "PLAN_AUTOPILOT outcome=skip reason=read_failed stage=collect"
+	collect_report = "PLAN_AUTOPILOT outcome=error reason=read_failed pr=none dispatched=none decisions_open=0"
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(collect_skip, collect_report)) == {
+		"outcome": "error", "reason": "read_failed", "stage": "collect",
+	}
+	# Malformed lines (duplicate key, token without "=") are skipped.
+	duplicate = "PLAN_AUTOPILOT outcome=error reason=git_failed reason=timeout stage=apply"
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(_PA_APPLY_ERROR, duplicate)) == expected
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(duplicate)) is None
+
+
+def test_integration_ref_field_parsed_with_and_without_annotation():
+	expected = {"outcome": "resolver_unavailable", "reason": "pin_failed"}
+	for line in (
+		_IR_PIN_FAILED,
+		f"::error::{_IR_PIN_FAILED}",
+		f"2027-01-01T10:00:00.1234567Z ##[error]{_IR_PIN_FAILED}",
+	):
+		assert collector._integration_ref_from_full_logs(_amw_logs("before", line, "after")) == expected, line
+	assert collector._integration_ref_from_full_logs(_amw_logs(f"::warning::{_IR_HELD}")) == {
+		"outcome": "held", "reason": "label_missing",
+	}
+	api_line = "INTEGRATION_REF_RESOLVE outcome=api_unavailable rc=1 ci_triage_routing=on; refusing to fall back to the default branch."
+	assert collector._integration_ref_from_full_logs(_amw_logs(api_line)) == {
+		"outcome": "api_unavailable", "reason": "none",
+	}
+	# The last error-outcome line wins over a later non-error line.
+	assert collector._integration_ref_from_full_logs(_amw_logs(f"::error::{_IR_PIN_FAILED}", f"::warning::{_IR_HELD}")) == expected
+	# plan.yml exit-75 deferral: the replayed rate_limited warning (no reason=)
+	# is superseded by the later deferred line.
+	replayed = "::warning::INTEGRATION_REF_RESOLVE outcome=rate_limited what=issue-1"
+	deferred = "::warning::INTEGRATION_REF_RESOLVE outcome=deferred reason=rate_limited rc=75 ci_triage_routing=on issue=1; refusing to fall back to the default branch."
+	assert collector._integration_ref_from_full_logs(_amw_logs(replayed, deferred)) == {
+		"outcome": "deferred", "reason": "rate_limited",
+	}
+	# A deferred line before a later error line does not win.
+	assert collector._integration_ref_from_full_logs(_amw_logs(deferred, f"::error::{_IR_PIN_FAILED}")) == expected
+	retry = "INTEGRATION_REF_RESOLVE_RETRY op=resolve attempt=1 outcome=rate_limited"
+	assert collector._integration_ref_from_full_logs(_amw_logs(retry)) is None
+	assert collector._integration_ref_from_full_logs(_amw_logs(retry, f"::warning::{_IR_HELD}")) == {
+		"outcome": "held", "reason": "label_missing",
+	}
+
+
+def test_failure_reason_unknown_tokens_become_other():
+	unknown = "PLAN_AUTOPILOT outcome=exploded reason=brand_new stage=launch"
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(unknown)) == {
+		"outcome": "other", "reason": "other", "stage": "other",
+	}
+	rc_kept = "PLAN_AUTOPILOT outcome=error reason=engine_rc_137 stage=audit"
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(rc_kept)) == {
+		"outcome": "error", "reason": "engine_rc_137", "stage": "audit",
+	}
+	for rc_reason in ("engine_rc_9999", "engine_rc_256", "engine_rc_-9", "engine_rc_"):
+		line = f"PLAN_AUTOPILOT outcome=error reason={rc_reason} stage=audit"
+		assert collector._plan_autopilot_from_full_logs(_amw_logs(line))["reason"] == "other", rc_reason
+	ir_unknown = "INTEGRATION_REF_RESOLVE outcome=vanished reason=<script>x</script> issue=1"
+	assert collector._integration_ref_from_full_logs(_amw_logs(ir_unknown)) == {"outcome": "other", "reason": "other"}
+	empty_reason = "INTEGRATION_REF_RESOLVE outcome=hold_failed reason= issue=1"
+	assert collector._integration_ref_from_full_logs(_amw_logs(empty_reason)) == {"outcome": "hold_failed", "reason": "other"}
+
+
+def test_failure_reason_fields_absent_without_lines():
+	for logs in (None, [], "text", [{"step_name": "s", "content": ""}], _amw_logs("nothing")):
+		assert collector._plan_autopilot_from_full_logs(logs) is None
+		assert collector._integration_ref_from_full_logs(logs) is None
+	traces = _amw_logs(
+		f"+ echo '::error::{_PA_APPLY_ERROR}'",
+		f"+ echo '::error::{_IR_PIN_FAILED}'",
+		f'echo "::error::{_IR_PIN_FAILED}"',
+		f"prefix {_PA_APPLY_ERROR}",
+	)
+	assert collector._plan_autopilot_from_full_logs(traces) is None
+	assert collector._integration_ref_from_full_logs(traces) is None
+	over_long = "PLAN_AUTOPILOT outcome=error reason=" + "a" * 500
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(over_long)) is None
+	row = {"origin_trust": "trusted"}
+	collector._apply_plan_autopilot_from_full_logs(row, _amw_logs("nothing"))
+	collector._apply_integration_ref_from_full_logs(row, _amw_logs("nothing"))
+	assert "plan_autopilot" not in row
+	assert "integration_ref" not in row
+
+
+def test_failure_reason_allowlists_match_sources():
+	import re
+
+	def _code_lines(path: Path) -> list[str]:
+		return [line for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
+
+	autopilot = _code_lines(REPO_ROOT / "scripts" / "plan_autopilot.py")
+	outcomes: set[str] = set()
+	reasons: set[str] = set()
+	stages: set[str] = set()
+	for line in autopilot:
+		reasons.update(re.findall(r'raise ApplyError\("([a-z_]+)"', line))
+		reasons.update(re.findall(r'_audit_fail\(state, "([a-z_]+)"\)', line))
+		reasons.update(re.findall(r'result\.update\((?:proceed=True, )?reason="([a-z_]+)"', line))
+		reasons.update(re.findall(r'out\["skip_reason"\] = "([a-z_]+)"', line))
+		reasons.update(re.findall(r'"dropped": "([a-z_]+)"', line))
+		for outcome, reason in re.findall(r'\blog_line\("([a-z_]+)", "([a-z_]+)"', line):
+			outcomes.add(outcome)
+			reasons.add(reason)
+		for outcome, reason in re.findall(r'return "([a-z_]+)", "([a-z_]+)"', line):
+			outcomes.add(outcome)
+			reasons.add(reason)
+		for outcome, reason in re.findall(r'return "([a-z_]+)", str\([^)]*\) or "([a-z_]+)"\)', line):
+			outcomes.add(outcome)
+			reasons.add(reason)
+		outcomes.update(re.findall(r'return "([a-z_]+)", str\(', line))
+		stages.update(re.findall(r'\blog_line\("[a-z_]+", [^)]*stage="([a-z_]+)"', line))
+		for stage, reason in re.findall(r'state\["error"\] = \{"stage": "([a-z_]+)", "reason": "([a-z_]+)"\}', line):
+			stages.add(stage)
+			reasons.add(reason)
+		stages.update(re.findall(r'state\["error"\] = \{"stage": "([a-z_]+)"', line))
+	for line in _code_lines(REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml"):
+		for outcome, reason in re.findall(r"PLAN_AUTOPILOT outcome=([a-z_]+) reason=([a-z_]+)", line):
+			outcomes.add(outcome)
+			reasons.add(reason)
+	assert {"error", "skip"} <= outcomes
+	assert {"push_failed", "timeout", "no_plans", "support_missing", "default_branch_moved"} <= reasons
+	assert {"collect", "audit", "apply", "decisions", "dispatch"} <= stages
+	assert outcomes <= collector.PLAN_AUTOPILOT_OUTCOMES, outcomes - collector.PLAN_AUTOPILOT_OUTCOMES
+	assert reasons <= collector.PLAN_AUTOPILOT_REASONS, reasons - collector.PLAN_AUTOPILOT_REASONS
+	assert stages <= collector.PLAN_AUTOPILOT_STAGES, stages - collector.PLAN_AUTOPILOT_STAGES
+	assert collector.PLAN_AUTOPILOT_ERROR_OUTCOMES <= collector.PLAN_AUTOPILOT_OUTCOMES
+
+	ir_outcomes: set[str] = set()
+	ir_reasons: set[str] = set()
+	sources = [REPO_ROOT / ".github" / "workflows" / name for name in (
+		"plan.yml", "clarify.yml", "implement.yml", "orchestrate_clarify_respond.yml", "validate.yml",
+	)] + [REPO_ROOT / "scripts" / "resolve_integration_ref.sh"]
+	for source in sources:
+		for line in _code_lines(source):
+			ir_outcomes.update(re.findall(r"INTEGRATION_REF_RESOLVE outcome=([a-z_]+)", line))
+			ir_reasons.update(re.findall(r"INTEGRATION_REF_RESOLVE outcome=[a-z_]+ reason=([a-z_]+)", line))
+			ir_reasons.update(re.findall(r"\b(?:resolver_stage_fail_closed|hold_fail) ([a-z_]+)", line))
+	assert {"resolver_unavailable", "hold_failed", "held", "released"} <= ir_outcomes
+	assert {"pin_failed", "comment_failed", "label_missing"} <= ir_reasons
+	assert ir_outcomes <= collector.INTEGRATION_REF_OUTCOMES, ir_outcomes - collector.INTEGRATION_REF_OUTCOMES
+	assert ir_reasons <= collector.INTEGRATION_REF_REASONS, ir_reasons - collector.INTEGRATION_REF_REASONS
+	assert collector.INTEGRATION_REF_ERROR_OUTCOMES <= collector.INTEGRATION_REF_OUTCOMES
+
+
+def test_failure_reason_fields_trust_and_cache():
+	full_logs = _amw_logs(_PA_APPLY_ERROR, f"::error::{_IR_PIN_FAILED}")
+	pa_expected = {"outcome": "error", "reason": "push_failed", "stage": "apply"}
+	ir_expected = {"outcome": "resolver_unavailable", "reason": "pin_failed"}
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_plan_autopilot_from_full_logs(trusted, full_logs)
+	collector._apply_integration_ref_from_full_logs(trusted, full_logs)
+	assert trusted["plan_autopilot"] == pa_expected
+	assert trusted["integration_ref"] == ir_expected
+	for untrusted in (
+		{"origin_trust": "fork", "plan_autopilot": {"stale": True}, "integration_ref": {"stale": True}},
+		{"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin",
+			"plan_autopilot": dict(pa_expected), "integration_ref": dict(ir_expected)},
+	):
+		collector._apply_plan_autopilot_from_full_logs(untrusted, full_logs)
+		collector._apply_integration_ref_from_full_logs(untrusted, full_logs)
+		assert "plan_autopilot" not in untrusted
+		assert "integration_ref" not in untrusted
+	row = {"origin_trust": "fork", "plan_autopilot": dict(pa_expected), "integration_ref": dict(ir_expected)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "plan_autopilot" not in row
+	assert "integration_ref" not in row
+	# Cached values are re-validated: valid ones are carried as fresh dicts,
+	# forged ones are dropped.
+	pa_cached = dict(pa_expected, extra="dropped")
+	ir_cached = dict(ir_expected, extra="dropped")
+	assert collector._cached_plan_autopilot({"plan_autopilot": pa_cached}) == pa_expected
+	assert collector._cached_plan_autopilot({"plan_autopilot": pa_cached}) is not pa_cached
+	assert collector._cached_integration_ref({"integration_ref": ir_cached}) == ir_expected
+	assert collector._cached_plan_autopilot({"plan_autopilot": dict(pa_expected, reason="engine_rc_2")})["reason"] == "engine_rc_2"
+	for poisoned in (
+		dict(pa_expected, outcome="free text"),
+		dict(pa_expected, reason="issue_12345"),
+		dict(pa_expected, reason="engine_rc_999"),
+		dict(pa_expected, stage="Apply"),
+		dict(pa_expected, stage=None),
+		dict(pa_expected, reason=["push_failed"]),
+		{"outcome": "error", "reason": "push_failed"},
+		"x", [pa_expected], None, 5, {},
+	):
+		assert collector._cached_plan_autopilot({"plan_autopilot": poisoned}) is None, poisoned
+	for poisoned in (
+		dict(ir_expected, outcome="free text"),
+		dict(ir_expected, reason="refs/heads/x"),
+		dict(ir_expected, reason=None),
+		{"outcome": "held"},
+		"x", [ir_expected], None, 5, {},
+	):
+		assert collector._cached_integration_ref({"integration_ref": poisoned}) is None, poisoned
+	assert collector._cached_plan_autopilot(None) is None
+	assert collector._cached_integration_ref(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(
+		backfill_row, {"plan_autopilot": pa_cached, "integration_ref": ir_cached}
+	)
+	assert backfill_row["plan_autopilot"] == pa_expected
+	assert backfill_row["integration_ref"] == ir_expected
+	poisoned_backfill: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(
+		poisoned_backfill, {"plan_autopilot": dict(pa_expected, stage="x y"), "integration_ref": {"outcome": 1}}
+	)
+	assert "plan_autopilot" not in poisoned_backfill
+	assert "integration_ref" not in poisoned_backfill
+	# End to end through main(): trusted run gets both fields, a fork run none.
+	log_text = (
+		f"2027-01-01T10:00:00.0000000Z {_PA_APPLY_ERROR}\n"
+		f"2027-01-01T10:00:01.0000000Z {_PA_REPORT_ERROR}\n"
+		f"2027-01-01T10:00:02.0000000Z ##[error]{_IR_PIN_FAILED}\n"
+	)
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["plan_autopilot"] == pa_expected
+	assert report["runs"][0]["integration_ref"] == ir_expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "plan_autopilot" not in report["runs"][0]
+	assert "integration_ref" not in report["runs"][0]
+
+
 # ---------- heal_prompt (workflow-optimization-2026-12-23-3 C1, Refs #11898) ----------
 
 _HP_LINE = "WORKFLOW_HEAL prompt_bytes=48213 logs_bytes=1048576 runs=3 kind=run_failure"
