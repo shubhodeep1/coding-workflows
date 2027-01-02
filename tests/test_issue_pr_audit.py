@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -815,6 +816,67 @@ def test_duplicate_title_forward_merge_head_refs_from_classify_details() -> None
 	assert all("duplicate_title" not in entry["signals"] for entry in digest["items"])
 
 
+AUTO_TITLE = "chore: update AI workflows"
+
+
+def test_duplicate_title_auto_heads_need_overlap() -> None:
+	# AUD-003 (#12897): sequential pipeline auto/ PRs of one kind reuse a fixed
+	# title by design; they are duplicates only while both were open.
+	for settings in (_settings(), _settings(redacted_repo=True)):
+		earlier = _item(number=1, pr=True, title=AUTO_TITLE, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed", head={"ref": "auto/update-workflows-3f2a9b1c0d4e"})
+		later = _item(number=2, pr=True, title=AUTO_TITLE, created_at=_iso(5), head={"ref": "auto/update-workflows-0a1b2c3d4e5f"})
+		assert "duplicate_title" not in ipa.waste_signals(later, None, [later, earlier], settings)
+		assert "duplicate_title" not in ipa.waste_signals(earlier, None, [earlier, later], settings)
+		overlapping = _item(number=3, pr=True, title=AUTO_TITLE, created_at=_iso(30), merged_at=_iso(3), closed_at=_iso(3), state="closed", head={"ref": "auto/update-workflows-1234567abcde"})
+		assert "duplicate_title" in ipa.waste_signals(later, None, [later, overlapping], settings)
+		still_open = _item(number=4, pr=True, title=AUTO_TITLE, created_at=_iso(30), head={"ref": "auto/update-workflows-42"})
+		assert "duplicate_title" in ipa.waste_signals(later, None, [later, still_open], settings)
+		# Another auto/ kind with the same title is still flagged.
+		other_kind = _item(number=5, pr=True, title=AUTO_TITLE, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed", head={"ref": "auto/other-thing-1"})
+		assert "duplicate_title" in ipa.waste_signals(later, None, [later, other_kind], settings)
+		# One side on a non-auto head is still flagged.
+		human = _item(number=6, pr=True, title=AUTO_TITLE, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed", head={"ref": "feature/update-workflows"})
+		assert "duplicate_title" in ipa.waste_signals(later, None, [later, human], settings)
+		# Head refs known only from the GraphQL details and peer_head_refs.
+		bare_item = _item(number=7, pr=True, title=AUTO_TITLE, created_at=_iso(5))
+		bare_peer = _item(number=8, pr=True, title=AUTO_TITLE, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed")
+		detail = {"head_ref": "auto/update-workflows-aaaaaaaaaaaa"}
+		assert "duplicate_title" in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], settings)
+		with_refs = {**settings, "peer_head_refs": {8: "auto/update-workflows-bbbbbbbbbbbb"}}
+		assert "duplicate_title" not in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], with_refs)
+	assert ipa._auto_head_kind("auto/update-workflows-3f2a9b1c0d4e") == "update-workflows"
+	assert ipa._auto_head_kind("auto/forward-merge-stable-111-1") == "forward-merge-stable"
+	assert ipa._auto_head_kind("auto/Odd_Branch") == ""
+	assert ipa._auto_head_kind("feature/x") == "" and ipa._auto_head_kind("") == ""
+	# A crafted head of many all-digit 7-char segments must fail fast (no
+	# exponential backtracking), both below and above the length cap.
+	started = time.monotonic()
+	assert ipa._auto_head_kind("auto/x" + "-1111111" * 24 + "Z") == ""
+	assert ipa._auto_head_kind("auto/x" + "-1111111" * 30 + "Z") == ""
+	assert time.monotonic() - started < 2
+
+
+def test_duplicate_title_state_peer_auto_end() -> None:
+	# #12897: a kept auto/ PR of the same kind carries its end time.
+	settings = _settings()
+	item = _item(number=1, pr=True, title=AUTO_TITLE, created_at=_iso(5), head={"ref": "auto/update-workflows-0a1b2c3d4e5f"})
+	digest = ipa.title_hash(ipa.normalize_title(AUTO_TITLE))
+	same_kind = ipa._auto_kind_hash("update-workflows")
+
+	def peer(number: int, **fields) -> dict:
+		return {"created_at": _iso(30), "number": number, "title_hash": digest, **fields}
+
+	assert "duplicate_title" not in ipa.waste_signals(item, None, [item, peer(90, auto_hash=same_kind, ended_at=_iso(25))], settings)
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, peer(91, auto_hash=same_kind, ended_at=_iso(2))], settings)
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, peer(92, auto_hash=same_kind)], settings)
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, peer(93, auto_hash=ipa._auto_kind_hash("other-thing"), ended_at=_iso(25))], settings)
+	# A row saved before the change has no kind: the title hash decides.
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, peer(94)], settings)
+	# An item on a non-auto head keeps the title-hash comparison.
+	human = _item(number=2, pr=True, title=AUTO_TITLE, created_at=_iso(5), head={"ref": "feature/x"})
+	assert "duplicate_title" in ipa.waste_signals(human, None, [human, peer(95, auto_hash=same_kind, ended_at=_iso(25))], settings)
+
+
 def test_duplicate_title_state_peers_unchanged() -> None:
 	settings = _settings()
 	heal = _item(number=1, title=HEAL_TITLE, created_at=_iso(5), body=_heal_body("a"))
@@ -1328,6 +1390,63 @@ def test_plan_autopilot_status_issue_is_a_tracker() -> None:
 	assert ipa.blocked_latch(stalled_status, None, NOW, no_trackers) == "stalled_pipeline:ai:plan-autopilot"
 	stalled_decision = _item(labels=["ai:plan-decision"], updated_at=_iso(48))
 	assert ipa.blocked_latch(stalled_decision, None, NOW, _settings()) == "stalled_pipeline:ai:plan-decision"
+
+
+NO_WAIT_DECISION_BODY = "\n".join([
+	"The plan autopilot could not refresh `docs/plans/x.md` without a decision.",
+	"",
+	"Auto-decided: Q2. The plan autopilot picked each question's RECOMMENDED option.",
+	"Waiting for you: none. The next audit applies these decisions.",
+	"",
+	"## Questions",
+	"",
+	"Q2: Which gate? A) one B) two (RECOMMENDED)",
+	"",
+	"<!-- ai:plan-decision:v1 plan=docs/plans/x.md -->",
+])
+
+
+def test_plan_decision_waiting_none_gets_unapplied_latch() -> None:
+	"""#12895: a trusted, stale plan-decision issue whose questions were all auto-decided waits on the pipeline."""
+	item = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY)
+	settings = _settings(redacted_repo=False)
+	assert ipa.blocked_latch(item, None, NOW, settings) == ipa.PLAN_DECISION_UNAPPLIED_LATCH == "stalled_pipeline:plan-decision-unapplied"
+	crlf = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY.replace("\n", "\r\n"))
+	assert ipa.blocked_latch(crlf, None, NOW, settings) == ipa.PLAN_DECISION_UNAPPLIED_LATCH
+	# Not stalled yet: no latch at all, as before.
+	fresh = _item(labels=["ai:plan-decision"], updated_at=_iso(1), body=NO_WAIT_DECISION_BODY)
+	assert ipa.blocked_latch(fresh, None, NOW, settings) == ""
+
+
+def test_plan_decision_latch_unchanged_when_waiting_or_redacted() -> None:
+	waiting_body = NO_WAIT_DECISION_BODY.replace(ipa.PLAN_DECISION_NO_WAIT_LINE, "Waiting for you: Q1 (funds, trading behaviour, keys, wallets or accounts).")
+	old = "stalled_pipeline:ai:plan-decision"
+	waiting = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=waiting_body)
+	assert ipa.blocked_latch(waiting, None, NOW, _settings(redacted_repo=False)) == old
+	no_wait = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY)
+	# A redacted repository, or a missing flag, fails closed (D7).
+	assert ipa.blocked_latch(no_wait, None, NOW, _settings(redacted_repo=True)) == old
+	assert ipa.blocked_latch(no_wait, None, NOW, _settings()) == old
+	untrusted = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY, author="mallory", association="NONE")
+	assert ipa.blocked_latch(untrusted, None, NOW, _settings(redacted_repo=False)) == old
+	pr = _item(pr=True, labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY)
+	assert ipa.blocked_latch(pr, None, NOW, _settings(redacted_repo=False)) == old
+	# The line must be a whole line, not a quote inside one.
+	quoted = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body="> " + ipa.PLAN_DECISION_NO_WAIT_LINE + " (quoted)")
+	assert ipa.blocked_latch(quoted, None, NOW, _settings(redacted_repo=False)) == old
+
+
+def test_plan_decision_unapplied_latch_in_digest_honours_redaction() -> None:
+	"""#12895: the report-building call site passes the repository's redacted flag."""
+	transport = FakeTransport({"user/repos": [], f"repos/{HOST}/issues?state=open": [
+		_issue(9, labels=["ai:plan-decision"], updated_at=_iso(50), body=NO_WAIT_DECISION_BODY)]})
+	raw, _ = _collect(transport)
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	assert [entry["latch"] for entry in digest["blocked"]] == [ipa.PLAN_DECISION_UNAPPLIED_LATCH]
+	for record in raw["repos"]:
+		record["redacted"] = True
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	assert [entry["latch"] for entry in digest["blocked"]] == ["stalled_pipeline:ai:plan-decision"]
 
 
 def test_known_tracker_dropped_from_next_state_and_counted() -> None:
@@ -2364,6 +2483,64 @@ def test_recent_titles_round_trip_heal_identity() -> None:
 	)
 	digest_same, _ = ipa.classify(third, state, _settings(), now=NOW, log=lambda _line: None)
 	assert any("duplicate_title" in entry["signals"] for entry in digest_same["items"])
+
+
+def test_recent_titles_round_trip_auto_end() -> None:
+	# #12897: auto/ PR rows keep a head-kind hash and, once closed, the end time.
+	earlier = NOW - dt.timedelta(hours=20)
+	merged = ipa.normalize_item(HOST, _issue(1, pr=True, title=AUTO_TITLE, created_at=_iso(30), merged_at=_iso(26), closed_at=_iso(26), state="closed"))
+	still_open = ipa.normalize_item(HOST, _issue(3, pr=True, title="chore: sync labels", created_at=_iso(29)))
+	issue = ipa.normalize_item(HOST, _issue(4, title="Plain issue", created_at=_iso(28)))
+	raw = {
+		"run_id": 1, "listing_start": ipa.fmt_time(earlier), "host": HOST, "pipeline_login": "pipeline-bot",
+		"repos": [{"name": HOST, "display": HOST, "status": "ok", "cursor": _iso(40), "window": [merged, still_open, issue], "open": []}],
+		"details": {f"{HOST}#1": {"head_ref": "auto/update-workflows-3f2a9b1c0d4e"}, f"{HOST}#3": {"head_ref": "auto/sync-labels-7"}},
+	}
+	_, state = ipa.classify(raw, {}, _settings(), now=earlier, log=lambda _line: None)
+	recent = {row.split("|")[1]: row for row in state["repos"][HOST]["recent_titles"]}
+	kind_hash = ipa._auto_kind_hash("update-workflows")
+	assert recent["1"].endswith(f"|1|{ipa.title_hash(ipa.normalize_title(AUTO_TITLE))}|auto={kind_hash}|end={_iso(26)}")
+	assert recent["3"].endswith(f"|auto={ipa._auto_kind_hash('sync-labels')}")
+	assert recent["4"].endswith(f"|4|{ipa.title_hash(ipa.normalize_title('Plain issue'))}")
+	peers = {peer["number"]: peer for peer in ipa.recent_title_peers(state["repos"][HOST])}
+	assert peers[1]["auto_hash"] == kind_hash and peers[1]["ended_at"] == _iso(26)
+	assert "auto_hash" in peers[3] and "ended_at" not in peers[3]
+	assert "auto_hash" not in peers[4]
+	# Legacy rows still parse; end= without auto= and a bad hash are skipped.
+	digest = ipa.title_hash(ipa.normalize_title(AUTO_TITLE))
+	legacy = ipa.recent_title_peers({"recent_titles": [
+		f"{_iso(30)}|7|{digest}", f"{_iso(30)}|8|{digest}|end={_iso(20)}", f"{_iso(30)}|9|{digest}|auto=xyz",
+		f"{_iso(30)}|10|{digest}|heal={'a' * 12}|auto={kind_hash}|end={_iso(20)}",
+	]})
+	assert legacy == [
+		{"created_at": _iso(30), "number": 7, "title_hash": digest},
+		{"created_at": _iso(30), "number": 10, "title_hash": digest, "heal_fp": "a" * 12, "auto_hash": kind_hash, "ended_at": _iso(20)},
+	]
+	# Without settings the writer keeps stored fields but adds none.
+	bare = ipa.normalize_item(HOST, _issue(5, pr=True, title=AUTO_TITLE, created_at=_iso(2), head={"ref": "auto/update-workflows-aaaaaaaaaaaa"}))
+	rows = ipa.next_recent_titles(list(peers.values()), [bare], NOW)
+	assert rows[0].endswith(f"|5|{digest}")
+	assert any(row.endswith(f"|auto={kind_hash}|end={_iso(26)}") for row in rows)
+	# A listed PR whose head ref is unknown this run keeps its stored kind, and
+	# its end follows the current state.
+	no_head = ipa.normalize_item(HOST, _issue(1, pr=True, title=AUTO_TITLE, created_at=_iso(30), merged_at=_iso(26), closed_at=_iso(26), state="closed"))
+	kept = ipa.next_recent_titles(list(peers.values()), [no_head], NOW, _settings())
+	assert any(row.endswith(f"|1|{digest}|auto={kind_hash}|end={_iso(26)}") for row in kept)
+	# Next run: a same-title auto/ PR opened after the stored end compares only
+	# against the state peer and is not a duplicate.
+	second_item = _issue(2, pr=True, title=AUTO_TITLE, created_at=_iso(2))
+	second = {
+		"run_id": 2, "listing_start": ipa.fmt_time(NOW), "host": HOST, "pipeline_login": "pipeline-bot",
+		"repos": [{"name": HOST, "display": HOST, "status": "ok", "cursor": _iso(10), "window": [ipa.normalize_item(HOST, second_item)], "open": []}],
+		"details": {f"{HOST}#2": {"head_ref": "auto/update-workflows-0a1b2c3d4e5f"}},
+	}
+	digest_out, _ = ipa.classify(second, state, _settings(), now=NOW, log=lambda _line: None)
+	assert digest_out["items"]
+	assert all("duplicate_title" not in entry["signals"] for entry in digest_out["items"])
+	# The same run against a kept peer that was still open is a duplicate.
+	open_state = {"repos": {HOST: {"cursor": _iso(10), "recent_titles": [f"{_iso(30)}|1|{digest}|auto={kind_hash}"]}}}
+	digest_open, _ = ipa.classify(second, open_state, _settings(), now=NOW, log=lambda _line: None)
+	assert any("duplicate_title" in entry["signals"] for entry in digest_open["items"])
 
 
 def test_redacted_repository_keeps_no_title_hashes() -> None:

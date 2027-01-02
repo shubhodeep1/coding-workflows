@@ -1205,7 +1205,9 @@ def test_auto_decide_posts_recommended_once_and_updates_in_place(monkeypatch: py
 	asked = pa.decision_questions(issue_body)
 	again = pa.run_decisions("o/r", _decisions_state(AUTO_Q, dict(entry, comments=2), asked))["decision_issues"][PLAN_A]
 	assert not any("comments" in p for _m, p, _b in fake.calls)
-	assert again["auto_comment_id"] == 77 and again["comments"] == 2
+	# #12895: a complete auto set asked again but not forwarded is re-armed
+	# (comments=-1), so the next collect forwards it instead of skipping it.
+	assert again["auto_comment_id"] == 77 and again["comments"] == -1
 	assert "outcome=skipped" in capsys.readouterr().out
 	# Changed questions: the one comment is edited in place.
 	fake = FakeGh()
@@ -1687,6 +1689,63 @@ def test_legacy_audit_prompt_restores_the_pre_auto_decide_prompt() -> None:
 	assert pa.LEGACY_PROMPT_NEEDS_DECISION in legacy.split("\n")
 	assert "`A)`, `B)`, ...). A NEEDS DECISION plan" in legacy
 	assert len(text.split("\n")) - len(legacy.split("\n")) == len(pa.AUTO_DECIDE_PROMPT_PREFIXES)
+
+
+GATES_LINT = REPO_ROOT / "scripts" / "lint_plan_activation_gates.py"
+
+
+def _gates_lint_module() -> Any:
+	spec = importlib.util.spec_from_file_location("lint_plan_activation_gates_for_audit_prompt", GATES_LINT)
+	module = importlib.util.module_from_spec(spec)
+	assert spec.loader is not None
+	spec.loader.exec_module(module)
+	return module
+
+
+def _audit_prompt_gates_table(text: str) -> list[str]:
+	lines = text.split("\n")
+	start = next(i for i, line in enumerate(lines) if line.strip().startswith("| Action | Kind |"))
+	return [line.strip() for line in lines[start : start + 3]]
+
+
+def test_audit_prompt_requires_activation_gates_section() -> None:
+	# Issue #12917: a refreshed plan without the section fails `pr-body-lint`.
+	lint = _gates_lint_module()
+	rendered = (REPO_ROOT / "prompts" / "mode-plan-audit.txt").read_text(encoding="utf-8")
+	template = (REPO_ROOT / "prompts" / "_templates" / "mode-plan-audit.txt").read_text(encoding="utf-8")
+	for text in (rendered, pa.legacy_audit_prompt(rendered), template):
+		assert "## Activation Gates (human)" in text
+		for column in lint.EXPECTED_HEADER:
+			assert f"| {column} |" in text
+		assert "  | None |" in text
+		assert "only to apply a decision answer" in text
+		assert "directly before the plan's `## References` heading" in text
+		assert "Never invent a gate" in text
+		assert "does not make a plan STALE, and it is never a reason to edit a plan" in text
+		header = _audit_prompt_gates_table(text)[0]
+		assert tuple(cell.strip() for cell in header.strip("|").split("|")) == lint.EXPECTED_HEADER
+		kind_line = next(line for line in text.split("\n") if "`Kind` is one of " in line)
+		kinds = kind_line.split("`Kind` is one of ", 1)[1].split(".", 1)[0]
+		assert set(re.findall(r"`([^`]+)`", kinds)) == set(lint.ALLOWED_KINDS)
+
+
+def test_audit_prompt_activation_gates_example_passes_the_lint(tmp_path: Path) -> None:
+	table = _audit_prompt_gates_table((REPO_ROOT / "prompts" / "mode-plan-audit.txt").read_text(encoding="utf-8"))
+	plan = tmp_path / "docs" / "plans" / "x.md"
+	plan.parent.mkdir(parents=True)
+	env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+
+	def run_lint() -> subprocess.CompletedProcess[str]:
+		return subprocess.run([sys.executable, str(GATES_LINT), "--files", str(plan)], capture_output=True, text=True, env=env, check=False)
+
+	plan.write_text("# Plan\n\n## Goal\n\ntext\n\n## Activation Gates (human)\n\n" + "\n".join(table) + "\n\n## References\n\n- none\n", encoding="utf-8")
+	ok = run_lint()
+	assert ok.returncode == 0, ok.stdout + ok.stderr
+	assert "outcome=ok" in ok.stdout
+	plan.write_text("# Plan\n\n## Goal\n\ntext\n\n## References\n\n- none\n", encoding="utf-8")
+	missing = run_lint()
+	assert missing.returncode == 1
+	assert "missing" in missing.stdout + missing.stderr
 
 
 def test_apply_accepts_a_fully_auto_answered_plan_and_decisions_closes_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3041,3 +3100,151 @@ def test_gate_does_not_close_when_pr_changes_during_conflict_check(tmp_path: Pat
 		out = pa.run_gate("o/r", _workdir(tmp_path / f"changed{index}"), 24, NOW)
 		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", False), changed
 		assert _writes(fake) == [] and len(reads) == 2
+
+
+# --- issue #12895: complete auto answer sets that are never applied ------------------
+
+
+def _unapplied_state(entry: dict[str, Any], **result: Any) -> dict[str, Any]:
+	return {
+		"audit": {"result": _result(**result)},
+		"collect": {"decision_issues": {PLAN_A: entry}, "collected_at": pa._iso(NOW), "asked_questions": {}, "answers": [PLAN_A]},
+	}
+
+
+def test_auto_complete_set_unapplied_past_bound_logs_and_rearms(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.DECISION_UNAPPLIED_ENV, raising=False)
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	forwarded = pa._iso(NOW - dt.timedelta(hours=49))
+	entry = {"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z", pa.AUTO_FORWARDED_FIELD: forwarded}
+	out = pa.run_decisions("o/r", _unapplied_state(entry))
+	line = f"{pa.DECISION_LOG_PREFIX} outcome=unapplied reason=auto_complete_not_applied plan={PLAN_A} issue=3"
+	assert capsys.readouterr().out.count(line) == 1
+	kept = out["decision_issues"][PLAN_A]
+	assert kept["comments"] == -1 and out["unapplied"] == [PLAN_A]
+	assert kept[pa.AUTO_FORWARDED_FIELD] == forwarded and kept[pa.AUTO_UNAPPLIED_LOGGED_FIELD] == pa._iso(NOW)
+	assert not [c for c in fake.calls if c[0] != "GET"]
+	# Within the bound of the last line: nothing is logged again.
+	monkeypatch.setattr(pa, "_now", lambda: NOW + dt.timedelta(hours=10))
+	again = pa.run_decisions("o/r", _unapplied_state(dict(kept)))
+	assert again["unapplied"] == [] and "outcome=unapplied" not in capsys.readouterr().out
+	# One bound later it is logged once more.
+	monkeypatch.setattr(pa, "_now", lambda: NOW + dt.timedelta(hours=49))
+	later = pa.run_decisions("o/r", _unapplied_state(dict(kept)))
+	assert later["unapplied"] == [PLAN_A] and capsys.readouterr().out.count(line) == 1
+	# Inside the bound, a forged future timestamp or the bound off: nothing.
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	for stamp in (pa._iso(NOW - dt.timedelta(hours=47)), pa._iso(NOW + dt.timedelta(hours=100)), "garbage"):
+		out = pa.run_decisions("o/r", _unapplied_state(dict(entry, **{pa.AUTO_FORWARDED_FIELD: stamp})))
+		assert out["unapplied"] == [], stamp
+	monkeypatch.setenv(pa.DECISION_UNAPPLIED_ENV, "0")
+	assert pa.run_decisions("o/r", _unapplied_state(dict(entry)))["unapplied"] == []
+	assert "outcome=unapplied" not in capsys.readouterr().out
+
+
+def test_refused_auto_set_never_logs_unapplied(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.DECISION_UNAPPLIED_ENV, raising=False)
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 77}}))
+	forwarded = pa._iso(NOW - dt.timedelta(hours=60))
+	refused = {"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z", "auto_refused": True, pa.AUTO_FORWARDED_FIELD: forwarded}
+	out = pa.run_decisions("o/r", _unapplied_state(refused))
+	assert out["unapplied"] == [] and "outcome=unapplied" not in capsys.readouterr().out
+	# Asked again with the same questions after the set was forwarded: refused,
+	# so the timer is cleared.
+	entry = {"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z", pa.AUTO_FORWARDED_FIELD: forwarded}
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	state = _decisions_state(AUTO_Q, entry=entry, asked=asked, answers=[PLAN_A])
+	out = pa.run_decisions("o/r", state)
+	kept = out["decision_issues"][PLAN_A]
+	assert out["unapplied"] == [] and pa.AUTO_FORWARDED_FIELD not in kept and kept.get("auto_refused") is True
+	assert "outcome=unapplied" not in capsys.readouterr().out
+
+
+def test_reasked_same_questions_keep_the_unapplied_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 77}}))
+	forwarded = pa._iso(NOW - dt.timedelta(hours=5))
+	entry = {"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z", pa.AUTO_FORWARDED_FIELD: forwarded}
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	kept = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry=entry, asked=asked))["decision_issues"][PLAN_A]
+	assert kept[pa.AUTO_FORWARDED_FIELD] == forwarded
+	changed = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry=dict(entry), asked="Q1: something else"))["decision_issues"][PLAN_A]
+	assert pa.AUTO_FORWARDED_FIELD not in changed
+
+
+def test_collect_stamps_the_first_forward_of_a_complete_auto_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	out = _collect_with(monkeypatch, tmp_path / "one", AUTO_Q, [_auto_comment(AUTO_Q)])
+	assert out["decision_issues"][PLAN_A][pa.AUTO_FORWARDED_FIELD] == out["collected_at"]
+	issue_body = pa.decision_body(PLAN_A, AUTO_Q)
+	comments = [_auto_comment(AUTO_Q)]
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 1, "body": issue_body}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": comments, "GET repos/o/r/issues": listing}))
+	earlier = "2026-11-20T00:00:00Z"
+	for name, number, expected in (("keep", 3, earlier), ("replaced", 9, None)):
+		prior = {"decision_issues": {PLAN_A: {"number": number, "comments": -1, "asked_at": "2026-11-24T00:00:00Z", "auto_comment_id": 77,
+			pa.AUTO_FORWARDED_FIELD: earlier, pa.AUTO_UNAPPLIED_LOGGED_FIELD: earlier}}}
+		got = pa.run_collect("o/r", _workdir(tmp_path / name), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+		seen = got["decision_issues"][PLAN_A]
+		# A replaced issue starts clean: nothing from the old issue is carried.
+		assert seen.get(pa.AUTO_FORWARDED_FIELD) == expected, name
+		assert (pa.AUTO_UNAPPLIED_LOGGED_FIELD in seen) is (expected is not None), name
+	# While a human-only question is open the set is incomplete: the timer stops.
+	waiting = _collect_with(monkeypatch, tmp_path / "two", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN)])
+	assert pa.AUTO_FORWARDED_FIELD not in waiting["decision_issues"][PLAN_A]
+
+
+def test_decision_unapplied_hours_validation(capsys: pytest.CaptureFixture[str]) -> None:
+	assert pa.decision_unapplied_hours_from_env("0") == 0
+	assert pa.decision_unapplied_hours_from_env("720") == 720
+	assert pa.decision_unapplied_hours_from_env("") == 48 and pa.decision_unapplied_hours_from_env(None) == 48
+	assert capsys.readouterr().out == ""
+	assert pa.decision_unapplied_hours_from_env("721") == 48
+	assert pa.decision_unapplied_hours_from_env("abc") == 48
+	assert "::warning::PLAN_AUTOPILOT_DECISION_UNAPPLIED_HOURS is invalid (configured='abc'; must be an integer 0-720); using 48." in capsys.readouterr().out
+
+
+def test_status_report_lists_decisions_not_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.DECISION_UNAPPLIED_ENV, raising=False)
+	forwarded = pa._iso(NOW - dt.timedelta(hours=50))
+	stuck = {"number": 3, "comments": -1, pa.AUTO_FORWARDED_FIELD: forwarded}
+	report = pa.render_report({"gate": {}, "decisions": {"decision_issues": {PLAN_A: stuck}}}, "no_change", "x", {}, NOW)
+	assert "## Decisions not applied" in report
+	assert f"- `{PLAN_A}` — #3: auto answers forwarded since {forwarded}, not applied yet" in report
+	for entry in (dict(stuck, auto_refused=True), dict(stuck, **{pa.AUTO_FORWARDED_FIELD: pa._iso(NOW - dt.timedelta(hours=2))}), {"number": 3}):
+		report = pa.render_report({"gate": {}, "decisions": {"decision_issues": {PLAN_A: entry}}}, "no_change", "x", {}, NOW)
+		assert "## Decisions not applied" not in report
+
+
+def test_reasked_unforwarded_complete_set_rearms_and_logs_past_bound(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	"""#12895: a complete auto set the audit asks again (same questions, not forwarded this run) is re-armed."""
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.delenv(pa.DECISION_UNAPPLIED_ENV, raising=False)
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 77}}))
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	first = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry={"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z"}, asked=asked))["decision_issues"][PLAN_A]
+	assert first.get("auto_comment_id") == 77 and first.get("auto_hash")
+	capsys.readouterr()
+	# The comment is unchanged (hash skip writes nothing) and the stored count
+	# matches: without a re-arm the next collect would skip the plan forever.
+	# State written before the timer existed: no timer, but still re-armed.
+	stale = dict(first, comments=4)
+	stale.pop(pa.AUTO_FORWARDED_FIELD, None)
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry=stale, asked=asked))
+	assert out["decision_issues"][PLAN_A]["comments"] == -1 and out["unapplied"] == []
+	assert not [c for c in fake.calls if "comments" in c[1] and c[0] != "GET"]
+	# Timer past the bound: the unapplied line is logged although the plan was asked again.
+	forwarded = pa._iso(NOW - dt.timedelta(hours=49))
+	out = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry=dict(stale, **{pa.AUTO_FORWARDED_FIELD: forwarded}), asked=asked))
+	kept = out["decision_issues"][PLAN_A]
+	line = f"{pa.DECISION_LOG_PREFIX} outcome=unapplied reason=auto_complete_not_applied plan={PLAN_A} issue=3"
+	assert out["unapplied"] == [PLAN_A] and capsys.readouterr().out.count(line) == 1
+	assert kept["comments"] == -1 and kept[pa.AUTO_FORWARDED_FIELD] == forwarded
