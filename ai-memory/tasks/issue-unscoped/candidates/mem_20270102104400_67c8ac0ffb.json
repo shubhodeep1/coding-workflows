@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:5359-5360 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: A deferred plan run is recorded as {\"outcome\": \"rate_limited\", \"reason\": \"none\"} instead of {\"outcome\": \"deferred\", \"reason\": \"rate_limited\"}, because the replayed rate_limited line is chosen over the later deferred line.\n  WHY: \"rate_limited\" is in INTEGRATION_REF_ERROR_OUTCOMES (line 781) and \"deferred\" is not, so error_entries[-1] picks the replayed line, which has no reason= token. Both reviewers rated it MAJOR, so \"high\" is the mapping used here.\n- scripts/collect_workflow_logs.py:5331-5335 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: _plan_autopilot_from_full_logs fills in a missing stage only from error_entries, so a collect-stage read_failed (logged with outcome \"skip\") ends up with stage \"none\".\n  WHY: The stage=collect line is not in error_entries and is never used. The reviewer rated this NIT and suggested looping over reversed(entries) instead.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:5359-5360 (_integration_ref_from_full_logs; INTEGRATION_REF_ERROR_OUTCOMES at line 781) | severity=MAJOR | confidence=4\n  PROBLEM: plan.yml replays the resolver's rate_limited line as a warning (line 370), then emits outcome=deferred reason=rate_limited (line 519). The parser picks the replayed line, so the run gets {\"outcome\": \"rate_limited\", \"reason\": \"none\"}.\n  WHY: The deferred outcome can never be chosen on the real emitter sequence, and the real reason is lost. The new tests never feed the two-line sequence. Suggested fix: skip a rate_limited entry when a later deferred entry exists, and add a regression test.\n- scripts/collect_workflow_logs.py:5331-5335 (_plan_autopilot_from_full_logs) | severity=NIT | confidence=4\n  PROBLEM: Stage is filled in only from error-outcome entries. A collect-stage read_failed is logged with outcome \"skip\" (scripts/plan_autopilot.py lines 2028-2030), and decide_outcome (lines 3497-3499) reports it with no stage=. The result is stage \"none\".\n  WHY: The stage=collect line is never used, which contradicts the docstring and the agents.d fragment. Suggested fix: loop over reversed(entries).\n- HARDENING_SUGGESTIONS: tests/test_collect_workflow_logs.py, test_integration_ref_field_parsed_with_and_without_annotation. No test covers the plan.yml two-line sequence (lines 370 and 519). Add an assertion that it gives {\"outcome\": \"deferred\", \"reason\": \"rate_limited\"} (about 4 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:5359-5360 | severity=MAJOR | confidence=5\n  PROBLEM: A plan run deferred because the resolver was rate-limited is recorded as {\"outcome\": \"rate_limited\", \"reason\": \"none\"} instead of {\"outcome\": \"deferred\", \"reason\": \"rate_limited\"}. In .github/workflows/plan.yml:362-373, 500-523, the workflow replays the resolver's rate_limited line as a warning, then emits a deferred line with reason=rate_limited.\n  WHY: \"rate_limited\" is in INTEGRATION_REF_ERROR_OUTCOMES and \"deferred\" is not, so the selection returns the earlier line and loses the reason. The new run-row field misstates the final outcome and omits the reason.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "a3dcfad1abbc7e29db2fb29bf724b0b0a9c100dd284d438814e6de2eab78b85f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12935,
+    "run_id": "53284471063",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53284471063",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102104400_67c8ac0ffb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12935,
+    "run_id": "53284471063"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T10:44:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
