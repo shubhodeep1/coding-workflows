@@ -22,18 +22,25 @@ Subcommands:
     ``L`` (set when missing). Prints ``ok``, or one reason token
     (``not_json``, ``target_not_allowed``, ``bad_limit``) and exits 1.
   * ``validate --cadence C --run-id R --reply F`` — the final proposals array:
-    every item checked (``validate_item``), per-kind and total caps applied,
-    ids assigned by the runner (``assign_ids``) and checked again
+    every item checked (``validate_item``), then against its kind's exact
+    receiver shape (``shape_ok``, issue #12915), per-kind and total caps
+    applied, ids assigned by the runner (``assign_ids``) and checked again
     (``check_output``). ``--no-bridge-evidence`` (no bridge read in the run
     returned exit code 0) drops the ``BRIDGE_EVIDENCE_KINDS``;
-    ``--results-dir D`` drops items whose ``data.user_id`` is in an
-    ``excluded_user_ids`` list found in a successful bridge result (only the
-    ``EXCLUSION_KINDS``, which also need a parsable ``data.user_id``);
+    ``--results-dir D`` applies the ``excluded_user_ids`` lists found in
+    successful bridge results to the ``EXCLUSION_KINDS``: a
+    ``user_profile_update`` whose ``data.telegram_user_id`` is excluded is
+    dropped, excluded ids are removed from a ``data.candidates`` list
+    (``prize_candidates``, ``ambassador_shortlist``) and a list left empty is
+    dropped; an unreadable id drops the item (``_exclusion_filter``).
     ``--require-exclusion-list`` exits 3 (printing ``[]``) unless a successful
     request to ``tg_group_settings`` returned such a list with every entry a
     user id. Prints the
-    compact ASCII array (possibly ``[]``) and ``kept=<n> dropped=<n>`` on
-    stderr; exits 1 (printing ``[]``) when the reply is not a proposals object.
+    compact ASCII array (possibly ``[]``) and ``kept=<n> dropped=<n>`` as the
+    first stderr line, then one ``TG_GROUP_POOL_DROP kind=<kind>
+    reason=<shape_mismatch|excluded_entry> count=<n> seen=<n>`` line per kind
+    with a non-zero count (fixed tokens and integers only); exits 1 (printing
+    ``[]``) when the reply is not a proposals object.
   * ``evidence --body F`` — exit 0 when one successful bridge response body
     counts as read data (see ``body_is_evidence``), else exit 1.
   * ``reply-shape --reply F`` — one line describing the reply's shape with
@@ -45,7 +52,10 @@ The wire format matches the ft.games intake (``tg_proposals.py`` in
 tele-funtoken-msg-scoring): items are exactly ``{"proposal_id","kind","data"}``;
 ``proposal_id`` matches ``^[A-Za-z0-9_-]{8,80}$`` and is unique; ``data`` is a
 JSON object of at most 8192 bytes, with no key starting with ``$``, no floats,
-ints within +-(2**53-1) and at most 16 levels of nesting.
+ints within +-(2**53-1) and at most 16 levels of nesting. ``user_profile_update``
+``genuine_score`` and ``components.organic_ratio`` / ``uniqueness`` /
+``play_activity`` are decimal strings from ``"0"`` to ``"1"`` (issue #12915,
+decision AD-1: the no-float contract is kept).
 
 Exit codes: 0 success; 1 the input fails the check; 2 invalid arguments;
 3 (``validate --require-exclusion-list``) no exclusion list was read.
@@ -60,7 +70,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # `python3 -I` implies -P (3.11+): the script's own directory is not on
@@ -122,6 +132,51 @@ EXCLUSION_KINDS = frozenset(("user_profile_update", "prize_candidates", "ambassa
 # Same cap as TG_BRIDGE_RESULT_MAX_BYTES in scripts/tg_group_pool.sh.
 BRIDGE_BODY_MAX_BYTES = 16384
 USER_ID_TEXT_RE = re.compile(r"-?[0-9]{1,20}")
+
+# --- receiver shapes (issue #12915) ---------------------------------------------
+# The tele-funtoken-msg-scoring handlers (backend/tg_group_genuine.py,
+# backend/tg_group_games.py _tg_games_validate_fact, backend/tg_group_moderation.py
+# _tg_mod_validate_audit_data) check exact key sets; an item in any other shape
+# ends as rejected/invalid_data, so it is dropped here instead.
+# Kinds whose data carries a list of users, and the key of that list.
+LIST_KINDS: dict[str, str] = {"prize_candidates": "candidates", "ambassador_shortlist": "candidates"}
+# One proposal per run for a list kind; KIND_CAPS then caps the list's entries.
+LIST_KIND_PROPOSAL_CAP = 1
+# The receiver's list bounds (a longer list is a shape mismatch; a list within
+# them but over KIND_CAPS is cut to its first entries).
+SHAPE_LIST_MAX: dict[str, int] = {"prize_candidates": 50, "ambassador_shortlist": 20}
+REASONS_MAX_ITEMS = 5
+REASON_MAX_CHARS = 200
+# Assumptions (the receiver source is in another repository): trivia answers
+# are 1-200 characters and a moderation `reason` is 1-500 characters.
+TRIVIA_ANSWER_MAX_CHARS = 200
+TRIVIA_ANSWERS_MAX = 10
+MOD_REASON_MAX_CHARS = 500
+TRIVIA_TOPIC_RE = re.compile(r"[a-z0-9_-]{1,40}")
+DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+WEEK_RE = re.compile(r"([0-9]{4})-W([0-9]{2})")
+# Links and @mentions are not allowed in a trivia question.
+# Bare domains are caught for common TLDs only, so a brand such as "FT.Games" stays allowed.
+TRIVIA_LINK_RE = re.compile(
+	r"https?://|www\.|t\.me/|telegram\.me/|tg://|@[A-Za-z0-9_]"
+	r"|\b[a-z0-9-]+\.(?:com|net|org|io|xyz|app|gg|dev|info)\b",
+	re.I,
+)
+MOD_AUDIT_ISSUES = frozenset(("missed", "wrong"))
+# The allowed set is TG_MOD_AUDIT_SUGGESTED_ACTIONS in the caller repository
+# (not readable here); the receiver enforces it, this only checks the token form.
+MOD_ACTION_TOKEN_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+# The 0-to-1 profile scores are decimal strings ("0", "0.82", "1"), per decision
+# AD-1 of issue #12915: this workflow's no-float contract is kept. Assumption: the
+# receiver's _tg_genuine_unit (another repository, not readable here) parses them.
+UNIT_DECIMAL_RE = re.compile(r"0(?:\.[0-9]{1,6})?|1(?:\.0{1,6})?")
+PROFILE_UNIT_KEYS = ("organic_ratio", "uniqueness", "play_activity")
+PROFILE_COUNT_KEYS = ("months_active", "replies_to_others", "helpful_answers", "moderation_flags")
+SHAPE_REASON = "shape_mismatch"
+EXCLUDED_ENTRY_REASON = "excluded_entry"
+DROP_LOG_PREFIX = "TG_GROUP_POOL_DROP"
+# validate_item reasons that count as a shape drop for a KIND_SHAPES kind.
+SHAPE_COUNTED_ITEM_REASONS = frozenset(("data_not_object", "float", "int_range", "dollar_key", "too_deep", "too_large"))
 
 
 class _Rejected:
@@ -328,6 +383,194 @@ def validate_item(item: Any, cadence: str) -> str:
 	return ""
 
 
+def _shape_unit_decimal(value: Any) -> bool:
+	"""A decimal string from ``"0"`` to ``"1"`` (at most 6 decimal places)."""
+	return isinstance(value, str) and UNIT_DECIMAL_RE.fullmatch(value) is not None
+
+
+def _shape_user_id(value: Any) -> bool:
+	return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_SAFE_INT
+
+
+def _shape_count(value: Any) -> bool:
+	return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_SAFE_INT
+
+
+def _shape_text(value: Any, low: int, high: int) -> bool:
+	return isinstance(value, str) and low <= len(value) <= high and bool(value.strip())
+
+
+def _shape_reasons(value: Any) -> bool:
+	# Assumption: an empty list is accepted (the issue states only "at most 5").
+	return (
+		isinstance(value, list)
+		and len(value) <= REASONS_MAX_ITEMS
+		and all(_shape_text(reason, 1, REASON_MAX_CHARS) for reason in value)
+	)
+
+
+def _shape_user_profile_update(data: dict[str, Any]) -> bool:
+	if set(data) != {"telegram_user_id", "genuine_score", "components", "reasons"}:
+		return False
+	components = data["components"]
+	if not isinstance(components, dict) or set(components) != {*PROFILE_UNIT_KEYS, *PROFILE_COUNT_KEYS}:
+		return False
+	return (
+		_shape_user_id(data["telegram_user_id"])
+		and _shape_unit_decimal(data["genuine_score"])
+		and all(_shape_unit_decimal(components[key]) for key in PROFILE_UNIT_KEYS)
+		and all(_shape_count(components[key]) for key in PROFILE_COUNT_KEYS)
+		and _shape_reasons(data["reasons"])
+	)
+
+
+def _shape_day(value: Any) -> bool:
+	if not isinstance(value, str) or not DAY_RE.fullmatch(value):
+		return False
+	try:
+		datetime.date.fromisoformat(value)
+	except ValueError:
+		return False
+	return True
+
+
+def _shape_week(value: Any) -> bool:
+	match = WEEK_RE.fullmatch(value) if isinstance(value, str) else None
+	if match is None:
+		return False
+	try:
+		datetime.date.fromisocalendar(int(match.group(1)), int(match.group(2)), 1)
+	except ValueError:
+		return False
+	return True
+
+
+def _shape_prize_candidates(data: dict[str, Any]) -> bool:
+	if set(data) != {"day", "candidates"} or not _shape_day(data["day"]):
+		return False
+	candidates = data["candidates"]
+	return (
+		isinstance(candidates, list)
+		and 1 <= len(candidates) <= SHAPE_LIST_MAX["prize_candidates"]
+		and all(_shape_user_id(entry) for entry in candidates)
+		and len(set(candidates)) == len(candidates)
+	)
+
+
+def _shape_ambassador_shortlist(data: dict[str, Any]) -> bool:
+	if set(data) != {"week", "candidates"} or not _shape_week(data["week"]):
+		return False
+	candidates = data["candidates"]
+	if not isinstance(candidates, list) or not 1 <= len(candidates) <= SHAPE_LIST_MAX["ambassador_shortlist"]:
+		return False
+	ids: set[int] = set()
+	for entry in candidates:
+		if not isinstance(entry, dict) or set(entry) != {"telegram_user_id", "reasons"}:
+			return False
+		if not _shape_user_id(entry["telegram_user_id"]) or not _shape_reasons(entry["reasons"]):
+			return False
+		if entry["telegram_user_id"] in ids:
+			return False
+		ids.add(entry["telegram_user_id"])
+	return True
+
+
+def _shape_trivia_fact(data: dict[str, Any]) -> bool:
+	if set(data) != {"question", "answers", "topic"}:
+		return False
+	question, answers, topic = data["question"], data["answers"], data["topic"]
+	return (
+		_shape_text(question, 10, 300)
+		and TRIVIA_LINK_RE.search(question) is None
+		and isinstance(answers, list)
+		and 1 <= len(answers) <= TRIVIA_ANSWERS_MAX
+		and all(_shape_text(answer, 1, TRIVIA_ANSWER_MAX_CHARS) for answer in answers)
+		and isinstance(topic, str)
+		and TRIVIA_TOPIC_RE.fullmatch(topic) is not None
+	)
+
+
+def _shape_moderation_audit(data: dict[str, Any]) -> bool:
+	if set(data) != {"chat_id", "message_id", "issue", "suggested_action", "reason"}:
+		return False
+	chat_id, action = data["chat_id"], data["suggested_action"]
+	return (
+		# Group chat ids are negative; only zero and out-of-range values are refused.
+		isinstance(chat_id, int)
+		and not isinstance(chat_id, bool)
+		and chat_id != 0
+		and -MAX_SAFE_INT <= chat_id <= MAX_SAFE_INT
+		and _shape_user_id(data["message_id"])
+		# A list or object `issue` is unhashable: check the type before the set lookup.
+		and isinstance(data["issue"], str)
+		and data["issue"] in MOD_AUDIT_ISSUES
+		and isinstance(action, str)
+		and MOD_ACTION_TOKEN_RE.fullmatch(action) is not None
+		and _shape_text(data["reason"], 1, MOD_REASON_MAX_CHARS)
+	)
+
+
+KIND_SHAPES: dict[str, Callable[[dict[str, Any]], bool]] = {
+	"user_profile_update": _shape_user_profile_update,
+	"prize_candidates": _shape_prize_candidates,
+	"ambassador_shortlist": _shape_ambassador_shortlist,
+	"trivia_fact": _shape_trivia_fact,
+	"moderation_audit": _shape_moderation_audit,
+}
+
+
+def shape_ok(kind: str, data: Any) -> bool:
+	"""Whether ``data`` is exactly the receiver shape of ``kind``.
+
+	Kinds without a known receiver shape (``activity_nudge``, ``promo_copy``)
+	keep only the generic ``validate_item`` checks and pass here.
+	"""
+	checker = KIND_SHAPES.get(kind)
+	if checker is None:
+		return True
+	return isinstance(data, dict) and checker(data)
+
+
+def _exclusion_filter(kind: str, data: Any, excluded: frozenset[int]) -> tuple[dict[str, Any] | None, int, str]:
+	"""(data to keep or None, excluded ids removed, drop token or "").
+
+	Fails closed: a missing or unreadable id (``telegram_user_id`` or any
+	``candidates`` entry) drops the item (``exclusion_unreadable``). A
+	``user_profile_update`` about an excluded user is dropped; excluded entries
+	are removed from a list kind's ``candidates`` (a new dict is returned) and an
+	empty list drops the item (``excluded_subject``). The remaining list is then
+	cut to its first ``KIND_CAPS[kind]`` entries, in the model's order.
+	"""
+	if not isinstance(data, dict):
+		return None, 0, "exclusion_unreadable"
+	if kind not in LIST_KINDS:
+		subject = _user_id_key(data.get("telegram_user_id"))
+		if subject is None:
+			return None, 0, "exclusion_unreadable"
+		if subject in excluded:
+			return None, 1, "excluded_subject"
+		return data, 0, ""
+	entries = data.get(LIST_KINDS[kind])
+	if not isinstance(entries, list):
+		return None, 0, "exclusion_unreadable"
+	kept_entries: list[Any] = []
+	removed = 0
+	for entry in entries:
+		raw = entry.get("telegram_user_id") if isinstance(entry, dict) else entry
+		subject = _user_id_key(raw)
+		if subject is None:
+			return None, 0, "exclusion_unreadable"
+		if subject in excluded:
+			removed += 1
+			continue
+		kept_entries.append(entry)
+	if not kept_entries:
+		return None, removed, "excluded_subject"
+	out = dict(data)
+	out[LIST_KINDS[kind]] = kept_entries[: KIND_CAPS[kind]]
+	return out, removed, ""
+
+
 def proposal_id(run_id: str, kind: str, index: int) -> str:
 	"""Deterministic id: a re-run with the same ``run_id`` converges on the same ids."""
 	digest = hashlib.sha256(f"{run_id}\x00{kind}\x00{index}".encode("utf-8")).hexdigest()[:24]
@@ -478,6 +721,83 @@ def body_is_evidence(body: bytes) -> bool:
 	return False
 
 
+def validate_proposals_detail(
+	items: Any,
+	cadence: str,
+	run_id: str,
+	bridge_evidence: bool = True,
+	excluded: frozenset[int] = frozenset(),
+) -> tuple[list[dict[str, Any]], int, dict[str, dict[str, int]]]:
+	"""(final items, dropped count, per-kind counters). Invalid items are dropped and valid ones kept.
+
+	Each item passes ``validate_item`` and then ``shape_ok``
+	(its kind's exact receiver shape). Without ``bridge_evidence`` the
+	``BRIDGE_EVIDENCE_KINDS`` are dropped. ``EXCLUSION_KINDS`` go through
+	``_exclusion_filter``: a ``user_profile_update`` whose
+	``data.telegram_user_id`` is missing, unreadable or in ``excluded`` is
+	dropped; excluded ids are removed from a list kind's ``data.candidates``
+	(an unreadable entry or an emptied list drops the item) and the list is cut
+	to ``KIND_CAPS[kind]`` entries. A list kind keeps one proposal per run.
+
+	The counters are ``{"seen": {kind: n}, "shape_mismatch": {kind: n},
+	"excluded_entry": {kind: n}}``: items that passed ``validate_item``, items
+	dropped for shape, and excluded ids removed (a dropped excluded profile
+	counts as one). An item of a ``KIND_SHAPES`` kind that ``validate_item``
+	refuses for non-object ``data``, a float, an out-of-range integer, a ``$``
+	key, too much nesting or too many bytes counts in ``seen`` and
+	``shape_mismatch`` too.
+	"""
+	seen: dict[str, int] = {}
+	shape_dropped: dict[str, int] = {}
+	excluded_entries: dict[str, int] = {}
+	detail = {"seen": seen, SHAPE_REASON: shape_dropped, EXCLUDED_ENTRY_REASON: excluded_entries}
+	if not isinstance(items, list):
+		return [], 0, detail
+	counts: dict[str, int] = {}
+	valid: list[dict[str, Any]] = []
+	dropped = 0
+	for item in items:
+		item_reason = validate_item(item, cadence)
+		if item_reason:
+			# A JSON float (its 0-to-1 scores are decimal strings, decision AD-1) or
+			# an out-of-range integer (an id above 2**53-1) in a kind with a receiver
+			# shape breaks that shape: count it per kind so TG_GROUP_POOL_DROP and the
+			# all-dropped warning see it. Non-object data, a "$" key, too much nesting
+			# or a data object over MAX_DATA_BYTES can never reach the receiver either,
+			# so they count the same way. These reasons are only returned after the
+			# keys, kind and cadence were checked.
+			if item_reason in SHAPE_COUNTED_ITEM_REASONS and item["kind"] in KIND_SHAPES:
+				seen[item["kind"]] = seen.get(item["kind"], 0) + 1
+				shape_dropped[item["kind"]] = shape_dropped.get(item["kind"], 0) + 1
+			dropped += 1
+			continue
+		kind = item["kind"]
+		seen[kind] = seen.get(kind, 0) + 1
+		if not shape_ok(kind, item["data"]):
+			shape_dropped[kind] = shape_dropped.get(kind, 0) + 1
+			dropped += 1
+			continue
+		if not bridge_evidence and kind in BRIDGE_EVIDENCE_KINDS:
+			dropped += 1
+			continue
+		if kind in EXCLUSION_KINDS:
+			data, removed, _token = _exclusion_filter(kind, item["data"], excluded)
+			if removed:
+				excluded_entries[kind] = excluded_entries.get(kind, 0) + removed
+			if data is None:
+				dropped += 1
+				continue
+			item = {"kind": kind, "data": data}
+		cap = LIST_KIND_PROPOSAL_CAP if kind in LIST_KINDS else KIND_CAPS[kind]
+		if counts.get(kind, 0) >= cap or len(valid) >= MAX_PROPOSALS:
+			dropped += 1
+			continue
+		counts[kind] = counts.get(kind, 0) + 1
+		valid.append(item)
+	kept, check_dropped = check_output(assign_ids(valid, run_id))
+	return kept, dropped + check_dropped, detail
+
+
 def validate_proposals(
 	items: Any,
 	cadence: str,
@@ -485,37 +805,21 @@ def validate_proposals(
 	bridge_evidence: bool = True,
 	excluded: frozenset[int] = frozenset(),
 ) -> tuple[list[dict[str, Any]], int]:
-	"""(final items, dropped count). Invalid items are dropped and valid ones kept.
+	"""(final items, dropped count); see ``validate_proposals_detail``."""
+	kept, dropped, _detail = validate_proposals_detail(items, cadence, run_id, bridge_evidence, excluded)
+	return kept, dropped
 
-	Without ``bridge_evidence`` the ``BRIDGE_EVIDENCE_KINDS`` are dropped; an
-	``EXCLUSION_KINDS`` item is dropped when its ``data.user_id`` is missing or
-	not a user id (the exclusion check could not apply) or is in ``excluded``.
-	"""
-	if not isinstance(items, list):
-		return [], 0
-	counts: dict[str, int] = {}
-	valid: list[dict[str, Any]] = []
-	dropped = 0
-	for item in items:
-		if validate_item(item, cadence):
-			dropped += 1
-			continue
-		kind = item["kind"]
-		if not bridge_evidence and kind in BRIDGE_EVIDENCE_KINDS:
-			dropped += 1
-			continue
-		if kind in EXCLUSION_KINDS:
-			subject = _user_id_key(item["data"].get("user_id"))
-			if subject is None or subject in excluded:
-				dropped += 1
-				continue
-		if counts.get(kind, 0) >= KIND_CAPS[kind] or len(valid) >= MAX_PROPOSALS:
-			dropped += 1
-			continue
-		counts[kind] = counts.get(kind, 0) + 1
-		valid.append(item)
-	kept, check_dropped = check_output(assign_ids(valid, run_id))
-	return kept, dropped + check_dropped
+
+def drop_log_lines(detail: dict[str, dict[str, int]]) -> list[str]:
+	"""``TG_GROUP_POOL_DROP`` lines: kinds from ``KINDS``, fixed tokens and integers only."""
+	lines: list[str] = []
+	for kind in KINDS:
+		seen = detail["seen"].get(kind, 0)
+		for reason in (SHAPE_REASON, EXCLUDED_ENTRY_REASON):
+			count = detail[reason].get(kind, 0)
+			if count:
+				lines.append(f"{DROP_LOG_PREFIX} kind={kind} reason={reason} count={count} seen={seen}")
+	return lines
 
 
 def classify(reply: str) -> tuple[str, list[dict[str, Any]]]:
@@ -574,6 +878,8 @@ def compose_prompt(
 		f"- cadence: {cadence}",
 		f"- run_id: {run_id}",
 		f"- now (UTC): {now.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+		f"- day (UTC): {now.strftime('%Y-%m-%d')}",
+		f"- ISO week (UTC): {now.strftime('%G-W%V')}",
 		f"- round: {round_number} of at most {max_rounds} bridge query rounds",
 		f"- bridge target: {BRIDGE_TARGET}; row limit per request: {row_limit}",
 	]
@@ -679,11 +985,15 @@ def cmd_validate(args: argparse.Namespace) -> int:
 		print("[]")
 		print("kept=0 dropped=0 reason=no_exclusion_list", file=sys.stderr)
 		return 3
-	kept, dropped = validate_proposals(
+	kept, dropped, detail = validate_proposals_detail(
 		value["proposals"], args.cadence, args.run_id, not args.no_bridge_evidence, excluded
 	)
 	print(compact(kept))
+	# The counts line stays first: scripts/tg_group_pool.sh reads it from the
+	# start of stderr. TG_GROUP_POOL_DROP lines follow (issue #12915).
 	print(f"kept={len(kept)} dropped={dropped}", file=sys.stderr)
+	for line in drop_log_lines(detail):
+		print(line, file=sys.stderr)
 	return 0
 
 
