@@ -4955,12 +4955,36 @@ rb_judge_sync_merge_guard() {
     SYNC_MERGE_BLOCKED_GUARD_STATE="unreadable"
     SYNC_MERGE_BLOCKED_GUARD_BLOCKERS="unknown"
     RB_SYNC_MERGE_DEFERRED="true"
+    rb_judge_export_sync_merge_blockers
     return 1
   fi
   if ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_sync_merge_blocked_guard "${1:-${PR_NUMBER}}" "${PR_BASE_REF:-}"; then
     RB_SYNC_MERGE_DEFERRED="true"
+    rb_judge_export_sync_merge_blockers
     return 1
   fi
+  rb_judge_export_sync_merge_blockers
+  return 0
+}
+
+# Issue #12886: hands the guard's result to the later review-blocked comment
+# and Telegram steps of the same job through GITHUB_ENV (no workflow change),
+# so a deferral on `blocked` can name its blockers (e.g. `ci/final (missing)`)
+# instead of "mergeability still computing". The names come from rulesets
+# and commit statuses a PR head can influence: the state must match
+# ^[a-z_]+$, the blockers lose control characters and backticks, keep only
+# [A-Za-z0-9 ._/:(),@+-] and at most 300 characters, so no newline can add
+# another env line. A merge that proceeds writes both empty; the last call of
+# the run wins. No API call. Always returns 0.
+rb_judge_export_sync_merge_blockers() {
+  local rb_esm_state="" rb_esm_blockers=""
+  if [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ]; then
+    rb_esm_state="${SYNC_MERGE_BLOCKED_GUARD_STATE:-}"
+    [[ "${rb_esm_state}" =~ ^[a-z_]+$ ]] || rb_esm_state=""
+    rb_esm_blockers="$(printf '%s' "${SYNC_MERGE_BLOCKED_GUARD_BLOCKERS:-}" | LC_ALL=C tr -d '`\000-\037\177' | LC_ALL=C tr -cd 'A-Za-z0-9 ._/:(),@+-' | cut -c1-300 | head -n1)" || rb_esm_blockers=""
+  fi
+  [ -n "${GITHUB_ENV:-}" ] || return 0
+  printf 'RB_JUDGE_SYNC_MERGE_STATE=%s\nRB_JUDGE_SYNC_MERGE_BLOCKERS=%s\n' "${rb_esm_state}" "${rb_esm_blockers}" >> "${GITHUB_ENV}" 2>/dev/null || true
   return 0
 }
 
@@ -5371,6 +5395,74 @@ rb_judge_head_ref_fallback() {
   return 0
 }
 # END rb-judge final-CI wait mark (#11092)
+
+# BEGIN rb-judge merge_with_followup checks wait (#12886)
+# PR #12793 (run 53209769514): the merge_with_followup decision read the
+# check-runs once, took a missing ci/final as fine, and the sync merge guard
+# then deferred on `ci/final (missing)`; nothing started final CI and the next
+# round asked the model again. With auto-merge on, this decision now waits
+# like `merge` does: _pr_wait_for_required_checks (scripts/pr_checks_lib.sh)
+# starts a missing final CI through _pr_ensure_final_ci and polls up to
+# AUTO_MERGE_CHECKS_WAIT_MINUTES (default 45). FINAL_CI_MERGE_RESUME_ENABLED
+# =false keeps the wait from posting its own merge-train mark, as for `merge`.
+#
+# `rb_judge_mwf_wait_for_checks <pr json>`: returns 0 when the required
+# checks passed. Otherwise returns 1 with RB_MWF_CHECKS_REASON set to
+# `blocking_check_runs` (wait outcome failed|timeout|blocked) or
+# `check_runs_query_failed` (query_failed, `unavailable` from the library
+# stub, or anything else: fail closed). A timed-out wait leaves the
+# head-bound final-CI wait mark (#11092) through rb_judge_mark_final_ci_wait,
+# so the sweep dispatches final CI on this head instead of the judge. No API
+# call of its own beyond the wait's checks reads, its one final-CI dispatch
+# and that mark.
+rb_judge_mwf_wait_for_checks() {
+  RB_MWF_CHECKS_REASON="check_runs_query_failed"
+  # The head ref from the judge's own PR read, for _pr_ensure_final_ci when
+  # its own PR read fails (no extra call), as in the `merge` decision.
+  # shellcheck disable=SC2034  # read by _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
+  PR_FINAL_CI_HEAD_REF_FALLBACK="$(rb_judge_head_ref_fallback "${1:-}")"
+  # Classify a final-CI wait mark only from this run's dispatch result.
+  PR_FINAL_CI_OUTCOME=""
+  PR_FINAL_CI_REASON=""
+  PR_CHECKS_WAIT_OUTCOME=""
+  if PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_CHECKS_SELF_RUN_ID="${GITHUB_RUN_ID:-}" FINAL_CI_MERGE_RESUME_ENABLED=false \
+      _pr_wait_for_required_checks "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}"; then
+    RB_MWF_CHECKS_REASON=""
+    return 0
+  fi
+  case "${PR_CHECKS_WAIT_OUTCOME:-}" in
+    failed|timeout|blocked) RB_MWF_CHECKS_REASON="blocking_check_runs" ;;
+    *) RB_MWF_CHECKS_REASON="check_runs_query_failed" ;;
+  esac
+  if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "timeout" ]; then
+    # rb_judge_mark_final_ci_wait acts only on checks_not_ready; it checks the
+    # CI name and state, the same-repository head ref, the once-per-run latch
+    # and this run's dispatch outcome itself.
+    RB_MERGE_STATUS="checks_not_ready"
+    rb_judge_mark_final_ci_wait merge_with_followup || true
+  fi
+  return 1
+}
+
+# `rb_judge_mwf_red_ready <waited>`: prints `true` when the blocking result is
+# a settled red required check that goes to rb_judge_route_red_checks (#10063):
+# after the wait, only outcome `failed` (a timeout or `blocked` is not red);
+# after the single read (auto-merge off), blocking with nothing pending, as
+# before. Prints `false` otherwise. No API call.
+rb_judge_mwf_red_ready() {
+  if [ "${1:-false}" = "true" ]; then
+    if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
+      echo "true"
+      return 0
+    fi
+  elif [ "${PR_CHECKS_LAST_PENDING:-0}" = "0" ]; then
+    echo "true"
+    return 0
+  fi
+  echo "false"
+  return 0
+}
+# END rb-judge merge_with_followup checks wait (#12886)
 
 case "${RB_ACTION}" in
   merge)
@@ -6341,7 +6433,19 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
           # _checks_ok stays false, so no merge is attempted.
           _checks_ok="false"
           _checks_reason="check_runs_query_failed"
-          if command -v _pr_checks_completed >/dev/null 2>&1; then
+          _rb_mwf_checks_waited="false"
+          if [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
+            # Issue #12886: wait like the `merge` decision (a missing final CI
+            # is started and waited for; a timeout leaves the final-CI wait
+            # mark). Auto-merge off keeps the single read below: the outcome
+            # is a manual merge either way.
+            _rb_mwf_checks_waited="true"
+            if rb_judge_mwf_wait_for_checks "${_pr_json:-}"; then
+              _checks_ok="true"
+            else
+              _checks_reason="${RB_MWF_CHECKS_REASON:-check_runs_query_failed}"
+            fi
+          elif command -v _pr_checks_completed >/dev/null 2>&1; then
             if PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_CHECKS_SELF_RUN_ID="${GITHUB_RUN_ID:-}" \
                  _pr_checks_completed "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF}"; then
               _checks_ok="true"
@@ -6366,11 +6470,14 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
               # hand-over, like the `merge` path, instead of a stall. The
               # switch off keeps the pre-#10063 blocking_check_runs outcome.
               _rb_mwf_red_status=""
+              # Issue #12886: after the wait only outcome=failed is red; after
+              # the single read, blocking with nothing pending (as before).
+              _rb_mwf_red_ready="$(rb_judge_mwf_red_ready "${_rb_mwf_checks_waited}")"
               # The contractual `outcome=disabled` line (and the switch's
               # unrecognised-value warning) for this mode too.
-              [ "${PR_CHECKS_LAST_PENDING:-0}" != "0" ] || [ "$(rb_judge_red_check_switch)" = "true" ] \
+              [ "${_rb_mwf_red_ready}" != "true" ] || [ "$(rb_judge_red_check_switch)" = "true" ] \
                 || rb_judge_red_check_log disabled "mode=merge_with_followup"
-              if [ "${PR_CHECKS_LAST_PENDING:-0}" = "0" ] && [ "$(rb_judge_red_check_switch 2>/dev/null)" = "true" ]; then
+              if [ "${_rb_mwf_red_ready}" = "true" ] && [ "$(rb_judge_red_check_switch 2>/dev/null)" = "true" ]; then
                 RB_MERGE_STATUS="checks_failed"
                 rb_judge_route_red_checks merge_with_followup || true
                 case "${RB_MERGE_STATUS}" in

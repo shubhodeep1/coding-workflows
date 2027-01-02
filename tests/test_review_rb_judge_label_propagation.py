@@ -2357,6 +2357,15 @@ def _build_merge_with_followup_harness(
 	helpers_begin = script_text.index("# BEGIN rb-judge merge error capture (#7659)")
 	helpers_end = script_text.index("# END rb-judge merge error capture (#7659)", helpers_begin)
 	merge_err_helpers = script_text[helpers_begin:helpers_end]
+	# Issue #12886: with auto-merge on, the branch waits through
+	# rb_judge_mwf_wait_for_checks, which uses the #11092 final-CI wait mark
+	# helpers; copy both blocks in from the real script.
+	for helper_begin, helper_end in (
+		("# BEGIN rb-judge final-CI wait mark (#11092)", "# END rb-judge final-CI wait mark (#11092)"),
+		("# BEGIN rb-judge merge_with_followup checks wait (#12886)", "# END rb-judge merge_with_followup checks wait (#12886)"),
+	):
+		block_start = script_text.index(helper_begin)
+		merge_err_helpers += "\n" + script_text[block_start:script_text.index(helper_end, block_start)]
 	return f"""#!/usr/bin/env bash
 set -euo pipefail
 

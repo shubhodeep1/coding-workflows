@@ -296,7 +296,9 @@ def test_call_is_absent_from_the_routing_and_merge_paths() -> None:
 
 
 def test_red_check_routing_is_unchanged() -> None:
-	expected = """              if [ "${PR_CHECKS_LAST_PENDING:-0}" = "0" ] && [ "$(rb_judge_red_check_switch 2>/dev/null)" = "true" ]; then
+	# Issue #12886: rb_judge_mwf_red_ready holds the predicate (after the wait
+	# only outcome=failed; after the single read, nothing pending).
+	expected = """              if [ "${_rb_mwf_red_ready}" = "true" ] && [ "$(rb_judge_red_check_switch 2>/dev/null)" = "true" ]; then
                 RB_MERGE_STATUS="checks_failed"
                 rb_judge_route_red_checks merge_with_followup || true
                 case "${RB_MERGE_STATUS}" in

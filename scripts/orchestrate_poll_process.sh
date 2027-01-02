@@ -4416,6 +4416,79 @@ _stall_merge_required_checks_enabled()
 	esac
 }
 
+# Issue #12886: the poller's rb-judge merge_with_followup path defers the
+# sync merge when GitHub reports the PR blocked. When the blocker is the final
+# CI status missing on the head (`ci/final (missing)`, the guard's
+# `<ctx> (missing)` token), nothing started final CI and the next tick asked
+# the judge again (PR #12793). A poller tick must stay short, so this never
+# waits: it starts final CI once for the head and leaves the head-bound
+# final-CI wait mark (#11092), then leaves the merge to a later tick.
+#
+#   _rb_mwf_final_ci_kick <pr> <head sha> <base ref> <pr json>
+#
+# Acts only when SYNC_MERGE_BLOCKED_GUARD_STATE=blocked and one of
+# SYNC_MERGE_BLOCKED_GUARD_BLOCKERS (joined with ", ") equals
+# `${FINAL_CI_WIRING_STATUS_CONTEXT:-ci/final} (missing)`. Uses the final-CI
+# workflow captured at startup (_OPP_STALL_MERGE_FINAL_CI_WORKFLOW, #9732);
+# empty means final CI is off here (reason=final_ci_off). Dispatches only for
+# a head branch of GITHUB_REPOSITORY (reason=fork_head otherwise). Marks only
+# after `dispatched` (final_ci_dispatched), `deferred:ci_wiring_behind`
+# (final_ci_wiring_behind) or `deferred:release_gate_active`
+# (final_ci_release_gate); `exists` (a run in flight or finished: no second
+# dispatch on the next tick), `dispatch_failed` (retried next tick) and the
+# rest leave no mark.
+# API audit (§14): _rb_mwf_json and _pr_checks_completed carry no Actions runs
+# listing, so _pr_ensure_final_ci makes its own runs read, plus one dispatch
+# and one status POST for the mark, and only on this rare deferred branch.
+# Log: `RB_JUDGE_MERGE_WAIT pr=<n> head=<sha> reason=<token> source=poller
+# outcome=marked|failed|disabled|skipped`. Always returns 0.
+_rb_mwf_final_ci_kick()
+{
+	local kick_pr="${1:-}" kick_sha="${2:-}" kick_base="${3:-}" kick_json="${4:-}"
+	local kick_ctx="${FINAL_CI_WIRING_STATUS_CONTEXT:-ci/final}" kick_wf="${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}"
+	local kick_found="false" kick_item="" kick_ref="" kick_head_repo="" kick_reason="" kick_outcome="skipped"
+	[ "${SYNC_MERGE_BLOCKED_GUARD_STATE:-}" = "blocked" ] || return 0
+	[[ "${kick_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${kick_sha}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	while IFS= read -r kick_item; do
+		if [ "${kick_item}" = "${kick_ctx} (missing)" ]; then
+			kick_found="true"
+			break
+		fi
+	done < <(printf '%s\n' "${SYNC_MERGE_BLOCKED_GUARD_BLOCKERS:-}" | sed 's/, /\n/g')
+	[ "${kick_found}" = "true" ] || return 0
+	if [ -z "${kick_wf}" ]; then
+		echo "RB_JUDGE_MERGE_WAIT pr=${kick_pr} head=${kick_sha} reason=final_ci_off source=poller outcome=skipped"
+		return 0
+	fi
+	kick_head_repo="$(printf '%s' "${kick_json}" | jq -r 'if type == "object" then (.head.repo.full_name // "") else "" end' 2>/dev/null | head -n1 || true)"
+	if [ -n "${kick_head_repo}" ] && [ "${kick_head_repo,,}" = "${GITHUB_REPOSITORY,,}" ]; then
+		kick_ref="$(printf '%s' "${kick_json}" | jq -r '(.head.ref // "") | if type == "string" then . else "" end' 2>/dev/null | head -n1 || true)"
+	fi
+	if [ -z "${kick_ref}" ]; then
+		echo "RB_JUDGE_MERGE_WAIT pr=${kick_pr} head=${kick_sha} reason=fork_head source=poller outcome=skipped"
+		return 0
+	fi
+	PR_FINAL_CI_OUTCOME=""
+	PR_FINAL_CI_REASON=""
+	if declare -F _pr_ensure_final_ci >/dev/null 2>&1; then
+		PR_CHECKS_REPOSITORY="${GITHUB_REPOSITORY}" REVIEW_FINAL_CI_WORKFLOW="${kick_wf}" PR_FINAL_CI_BASE_REF="${kick_base}" \
+			_pr_ensure_final_ci "${GITHUB_REPOSITORY}" "${kick_pr}" "${kick_sha}" "${kick_ref}" || true
+	fi
+	case "${PR_FINAL_CI_OUTCOME:-}:${PR_FINAL_CI_REASON:-}" in
+		dispatched:*) kick_reason="final_ci_dispatched" ;;
+		deferred:ci_wiring_behind) kick_reason="final_ci_wiring_behind" ;;
+		deferred:release_gate_active) kick_reason="final_ci_release_gate" ;;
+		*) return 0 ;;
+	esac
+	if declare -F _pr_judge_merge_pending_mark >/dev/null 2>&1; then
+		PR_JUDGE_MERGE_PENDING_OUTCOME=""
+		PR_CHECKS_REPOSITORY="${GITHUB_REPOSITORY}" _pr_judge_merge_pending_mark "${kick_pr}" "${kick_sha}" merge_with_followup "" final_ci || true
+		kick_outcome="${PR_JUDGE_MERGE_PENDING_OUTCOME:-skipped}"
+	fi
+	echo "RB_JUDGE_MERGE_WAIT pr=${kick_pr} head=${kick_sha} reason=${kick_reason} source=poller outcome=${kick_outcome}"
+	return 0
+}
+
 # Issue #9732: the standalone attempt_merge chain under the review auto-merge
 # rule. Since #9528 Phase 4 ci.yml has no pull_request trigger, so the named
 # CI check (lint) exists on a head only after a final-CI dispatch; the wait
@@ -54458,6 +54531,9 @@ ${RB_FIX_DESC}
                 if ! declare -F _pr_sync_merge_blocked_guard >/dev/null 2>&1 \
                   || ! _pr_sync_merge_blocked_guard "${_rb_mwf_json}" "${_rb_mwf_base}"; then
                   echo "::warning::PR #${RB_PR} sync merge deferred: GitHub reports mergeable_state=${SYNC_MERGE_BLOCKED_GUARD_STATE:-unknown} (blockers: ${SYNC_MERGE_BLOCKED_GUARD_BLOCKERS:-unknown}). Leaving issue in ai:review-blocked — next poll cycle will re-fire the judge."
+                  # Issue #12886: a missing final CI status is started once
+                  # for this head and marked; no wait inside the tick.
+                  { declare -F _rb_mwf_final_ci_kick >/dev/null 2>&1 && _rb_mwf_final_ci_kick "${RB_PR}" "${_rb_mwf_sha}" "${_rb_mwf_base}" "${_rb_mwf_json}"; } || true
                 elif gh pr merge "${RB_PR}" --repo "${GITHUB_REPOSITORY}" --squash "${_rb_mwf_match_arg[@]}" 2>/dev/null; then
                   # A merge can change other PRs' mergeability: flush all.
                   _invalidate_pr_json_cache "${GITHUB_REPOSITORY}" || true

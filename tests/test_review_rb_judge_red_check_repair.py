@@ -500,7 +500,10 @@ def test_merge_with_followup_routes_a_red_head() -> None:
 	assert 'rb_judge_route_red_checks merge_with_followup || true' in block
 	# Blocking with nothing pending routes even when the snapshot cannot show
 	# the head (missing, disabled sentinel, another head): no names-file gate.
-	assert '[ "${PR_CHECKS_LAST_PENDING:-0}" = "0" ] && [ "$(rb_judge_red_check_switch 2>/dev/null)" = "true" ]' in block
+	# Issue #12886: the predicate lives in rb_judge_mwf_red_ready (after the
+	# wait only outcome=failed; after the single read, nothing pending).
+	assert '_rb_mwf_red_ready="$(rb_judge_mwf_red_ready "${_rb_mwf_checks_waited}")"' in block
+	assert '[ "${_rb_mwf_red_ready}" = "true" ] && [ "$(rb_judge_red_check_switch 2>/dev/null)" = "true" ]' in block
 	assert 'RB_JUDGE_CI_FAILURE_NAMES_FILE' not in block
 	alert = _alert_text(WORKFLOW.read_text(encoding="utf-8"))
 	assert re.search(r"^\s+final_ci_handover\)$", alert, re.M) and re.search(r"^\s+final_ci_repair_requested\)$", alert, re.M)
@@ -1120,3 +1123,158 @@ def test_run_cancelled_posts_the_final_ci_wait_mark(tmp_path: Path) -> None:
 	# Without the run_cancelled argument the wait-timeout gate still applies.
 	run = _run(tmp_path, tail=stub + 'RB_MERGE_STATUS="checks_not_ready"\nrb_judge_mark_final_ci_wait merge\n')
 	assert "MARK " not in run["result"].stdout and "RB_JUDGE_MERGE_WAIT" not in run["result"].stdout
+
+
+# ---------------------------------------------------------------------------
+# Issue #12886: merge_with_followup waits for final CI like the merge decision
+# ---------------------------------------------------------------------------
+
+MWF_BEGIN = "# BEGIN rb-judge merge_with_followup checks wait (#12886)"
+MWF_END = "# END rb-judge merge_with_followup checks wait (#12886)"
+FCW_BEGIN = "# BEGIN rb-judge final-CI wait mark (#11092)"
+FCW_END = "# END rb-judge final-CI wait mark (#11092)"
+
+MWF_STUBS = r"""
+_pr_wait_for_required_checks()
+{
+  echo "WAIT repo=${PR_CHECKS_REPOSITORY:-} self=${PR_CHECKS_SELF_RUN_ID:-} resume=${FINAL_CI_MERGE_RESUME_ENABLED:-} args=$*" >> "${MWF_LOG}"
+  if [ "${FAKE_CI_ABSENT:-0}" = "1" ]; then
+    PR_FINAL_CI_OUTCOME="dispatched"
+    PR_FINAL_CI_REASON="absent"
+    echo "DISPATCH" >> "${MWF_LOG}"
+  fi
+  PR_CHECKS_LAST_CI_NAME="${FAKE_CI_NAME:-lint}"
+  PR_CHECKS_LAST_CI_STATE="${FAKE_CI_STATE:-pending}"
+  PR_CHECKS_LAST_PENDING="${FAKE_PENDING:-0}"
+  PR_CHECKS_WAIT_OUTCOME="${FAKE_WAIT_OUTCOME:-timeout}"
+  [ "${FAKE_WAIT_OUTCOME:-timeout}" = "success" ]
+}
+_pr_judge_merge_pending_mark()
+{
+  echo "MARK $*" >> "${MWF_LOG}"
+  PR_JUDGE_MERGE_PENDING_OUTCOME="marked"
+}
+"""
+
+
+def _section(begin: str, end: str) -> str:
+	text = SCRIPT.read_text(encoding="utf-8")
+	start = text.index(begin)
+	return text[start:text.index(end, start) + len(end)]
+
+
+def _mwf_run(tmp_path: Path, *, with_stubs: bool = True, **env_overrides: str) -> dict:
+	log = tmp_path / f"mwf{len(list(tmp_path.glob('mwf*')))}.log"
+	log.write_text("", encoding="utf-8")
+	pr_json = json.dumps({"head": {"ref": "ai/issue-1", "repo": {"full_name": "o/r"}}})
+	env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", MWF_LOG=str(log), REPOSITORY="o/r", PR_NUMBER="42",
+		RB_JUDGED_HEAD_SHA=JUDGED, PR_BASE_REF="main", GITHUB_RUN_ID="777", PR_JSON=pr_json)
+	for key in ("RB_JUDGE_MERGE_PENDING_MARKED", "PR_CHECKS_WAIT_OUTCOME", "RB_MERGE_STATUS"):
+		env.pop(key, None)
+	env.update(env_overrides)
+	script = ("set -euo pipefail\n" + (MWF_STUBS if with_stubs else "")
+		+ _section(FCW_BEGIN, FCW_END) + "\n" + _section(MWF_BEGIN, MWF_END) + "\n"
+		+ 'if rb_judge_mwf_wait_for_checks "${PR_JSON}"; then echo "OK=1"; else echo "OK=0"; fi\n'
+		+ 'echo "REASON=${RB_MWF_CHECKS_REASON}"\necho "STATUS=${RB_MERGE_STATUS:-}"\n'
+		+ 'echo "RED=$(rb_judge_mwf_red_ready true)"\n')
+	result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+	assert result.returncode == 0, result.stderr
+	fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if re.match(r"^(OK|REASON|STATUS|RED)=", line))
+	return {"result": result, "log": log.read_text(encoding="utf-8").splitlines(), "fields": fields}
+
+
+def test_mwf_wait_uses_the_merge_decision_call_shape(tmp_path: Path) -> None:
+	run = _mwf_run(tmp_path, FAKE_WAIT_OUTCOME="success", FAKE_CI_STATE="success")
+	assert run["fields"]["OK"] == "1" and run["fields"]["REASON"] == ""
+	waits = [line for line in run["log"] if line.startswith("WAIT ")]
+	assert waits == [f"WAIT repo=o/r self=777 resume=false args=42 {JUDGED} main"]
+	assert not [line for line in run["log"] if line.startswith("MARK ")]
+
+
+def test_mwf_missing_final_ci_is_dispatched_once_and_merges_when_green(tmp_path: Path) -> None:
+	run = _mwf_run(tmp_path, FAKE_CI_ABSENT="1", FAKE_WAIT_OUTCOME="success", FAKE_CI_STATE="success")
+	assert run["fields"]["OK"] == "1"
+	assert run["log"].count("DISPATCH") == 1
+	assert not [line for line in run["log"] if line.startswith("MARK ")]
+
+
+def test_mwf_timeout_leaves_the_final_ci_mark_once(tmp_path: Path) -> None:
+	run = _mwf_run(tmp_path, FAKE_CI_ABSENT="1", FAKE_WAIT_OUTCOME="timeout", FAKE_PENDING="1")
+	assert run["fields"]["OK"] == "0"
+	assert run["fields"]["REASON"] == "blocking_check_runs"
+	assert run["fields"]["STATUS"] == "checks_not_ready"
+	assert run["fields"]["RED"] == "false"
+	marks = [line for line in run["log"] if line.startswith("MARK ")]
+	assert marks == [f"MARK 42 {JUDGED} merge_with_followup  final_ci"]
+	out = run["result"].stdout
+	assert f"RB_JUDGE_MERGE_WAIT pr=42 head={JUDGED} reason=checks_wait_timeout source=judge outcome=marked" in out
+
+
+def test_mwf_failed_wait_goes_to_the_red_route_without_a_mark(tmp_path: Path) -> None:
+	run = _mwf_run(tmp_path, FAKE_WAIT_OUTCOME="failed", FAKE_CI_STATE="failure")
+	assert run["fields"]["OK"] == "0"
+	assert run["fields"]["REASON"] == "blocking_check_runs"
+	assert run["fields"]["RED"] == "true"
+	assert not [line for line in run["log"] if line.startswith("MARK ")]
+
+
+def test_mwf_query_failure_and_missing_library_fail_closed(tmp_path: Path) -> None:
+	for outcome in ("query_failed", "unexpected_token"):
+		run = _mwf_run(tmp_path, FAKE_WAIT_OUTCOME=outcome)
+		assert run["fields"]["OK"] == "0" and run["fields"]["REASON"] == "check_runs_query_failed"
+		assert not [line for line in run["log"] if line.startswith("MARK ")]
+	# The library stub at the top of the script (outcome `unavailable`).
+	text = SCRIPT.read_text(encoding="utf-8")
+	stub = text[text.index("if ! type _pr_wait_for_required_checks >/dev/null 2>&1; then"):]
+	stub = stub[:stub.index("\nfi\n") + 4]
+	log = tmp_path / "stub.log"
+	script = "set -euo pipefail\n" + stub + _section(FCW_BEGIN, FCW_END) + "\n" + _section(MWF_BEGIN, MWF_END) + "\n" \
+		+ 'if rb_judge_mwf_wait_for_checks "{}"; then echo "OK=1"; else echo "OK=0"; fi\necho "REASON=${RB_MWF_CHECKS_REASON}"\n'
+	env = dict(os.environ, REPOSITORY="o/r", PR_NUMBER="42", RB_JUDGED_HEAD_SHA=JUDGED, MWF_LOG=str(log))
+	result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+	assert result.returncode == 0, result.stderr
+	assert "OK=0" in result.stdout and "REASON=check_runs_query_failed" in result.stdout
+
+
+def test_mwf_fork_head_timeout_leaves_no_mark(tmp_path: Path) -> None:
+	fork = json.dumps({"head": {"ref": "main", "repo": {"full_name": "fork/r"}}})
+	run = _mwf_run(tmp_path, FAKE_WAIT_OUTCOME="timeout", FAKE_PENDING="1", PR_JSON=fork)
+	assert run["fields"]["REASON"] == "blocking_check_runs"
+	assert not [line for line in run["log"] if line.startswith("MARK ")]
+
+
+def test_mwf_red_ready_keeps_the_single_read_predicate(tmp_path: Path) -> None:
+	script = "set -euo pipefail\n" + _section(MWF_BEGIN, MWF_END) + "\n" + \
+		'PR_CHECKS_LAST_PENDING=0; echo "A=$(rb_judge_mwf_red_ready false)"\n' \
+		'PR_CHECKS_LAST_PENDING=2; echo "B=$(rb_judge_mwf_red_ready false)"\n' \
+		'PR_CHECKS_LAST_PENDING=0; PR_CHECKS_WAIT_OUTCOME=blocked; echo "C=$(rb_judge_mwf_red_ready true)"\n'
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.split() == ["A=true", "B=false", "C=false"]
+
+
+def _mwf_arm() -> str:
+	text = SCRIPT.read_text(encoding="utf-8")
+	start = text.index("  merge_with_followup)\n", text.index("# END rb-judge merge_with_followup checks wait (#12886)"))
+	return text[start:text.index('if [ "${MERGE_CONFIRMED}" = "true" ]', start)]
+
+
+def test_mwf_arm_waits_only_with_auto_merge_and_keeps_the_order() -> None:
+	arm = _mwf_arm()
+	wait = arm.index('if rb_judge_mwf_wait_for_checks "${_pr_json:-}"; then')
+	auto = arm.rindex('if [ "${ENABLE_AUTO_MERGE}" = "true" ]; then', 0, wait)
+	single = arm.index('_pr_checks_completed "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF}"')
+	head_check = arm.index('echo "judge_skip_reason=unresolved_head_sha"')
+	start_guard = arm.index('! rb_judge_merge_open_guard start "${_pr_json:-}"')
+	fresh = arm.index('_pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF}"')
+	live = arm.index('[ "${ENABLE_AUTO_MERGE}" = "true" ] && ! rb_judge_merge_open_guard; then')
+	sync = arm.index("if ! rb_judge_sync_merge_guard; then")
+	merge = arm.index('gh pr merge "${PR_NUMBER}"')
+	assert head_check < auto < wait < single < start_guard < fresh < live < sync < merge
+	# The timeout mark lives in the wait helper; the red route still needs checks_failed.
+	assert 'rb_judge_route_red_checks merge_with_followup || true' in arm
+	assert 'echo "judge_skip_reason=blocking_check_runs"' in arm
+	assert 'echo "judge_skip_reason=check_runs_query_failed"' in arm
+	block = _section(MWF_BEGIN, MWF_END)
+	assert 'rb_judge_mark_final_ci_wait merge_with_followup || true' in block
+	assert 'RB_MERGE_STATUS="checks_not_ready"' in block

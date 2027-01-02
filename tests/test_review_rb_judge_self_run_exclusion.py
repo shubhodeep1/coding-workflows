@@ -717,6 +717,138 @@ def test_local_sanitize_fallback_rewrites_all_invalid_utf8_like_shared_helper() 
 		assert prompt_file.read_bytes() == b""
 
 
+# ---------------------------------------------------------------------------
+# Issue #12886: a blocked sync merge names its blockers (e.g. ci/final).
+# ---------------------------------------------------------------------------
+
+
+COMMENT_STEP = REPO_ROOT / "scripts" / "review_autofix_step_post_review_blocked_comment.sh"
+TELEGRAM_STEP = REPO_ROOT / "scripts" / "review_autofix_step_telegram_rb_judge_decision.sh"
+FAKE_GH_BODY = """#!/usr/bin/env bash
+prev=""
+for arg in "$@"; do
+  if [ "${prev}" = "-f" ] && [ "${arg#body=}" != "${arg}" ]; then
+    printf '%s' "${arg#body=}" > "${FAKE_BODY_FILE}"
+  fi
+  prev="${arg}"
+done
+exit 0
+"""
+TG_STUB = """tg_send_tracked() { printf '%s' "$2" > "${FAKE_MSG_FILE}"; printf '%s' "$3" > "${FAKE_LEVEL_FILE}"; }
+tg_send_msg() { :; }
+tg_store_msg_id() { :; }
+"""
+
+
+def _step_env(td: Path, **extra: str) -> dict:
+	bin_dir = td / "bin"
+	bin_dir.mkdir(exist_ok=True)
+	(bin_dir / "gh").write_text(FAKE_GH_BODY, encoding="utf-8")
+	(bin_dir / "gh").chmod(0o755)
+	support = td / "support"
+	support.mkdir(exist_ok=True)
+	(support / "tg_helpers.sh").write_text(TG_STUB, encoding="utf-8")
+	env = dict(TEST_SUBPROCESS_ENV)
+	env.update({
+		"PATH": f"{bin_dir}:{TEST_SUBPROCESS_ENV['PATH']}", "SUPPORT_SCRIPTS_DIR": str(support),
+		"GITHUB_OUTPUT": str(td / "out"), "PR_NUMBER": "12793", "AUTOFIX_STEP_REPOSITORY": "o/r",
+		"AUTOFIX_STEP_RUN_ID": "1", "MAX_AUTOFIX_ITERATIONS": "3", "FAKE_BODY_FILE": str(td / "body"),
+		"FAKE_MSG_FILE": str(td / "msg"), "FAKE_LEVEL_FILE": str(td / "level"),
+		"JUDGE_SKIP_REASON": "mergeability_pending", "JUDGE_HANDLED": "false",
+	})
+	env.update(extra)
+	return env
+
+
+def _comment_body(**extra: str) -> str:
+	with tempfile.TemporaryDirectory(prefix="rb_blocked_comment_") as raw:
+		td = Path(raw)
+		result = subprocess.run(["bash", str(COMMENT_STEP)], env=_step_env(td, **extra), capture_output=True, text=True, check=False)
+		assert result.returncode == 0, result.stderr
+		return (td / "body").read_text(encoding="utf-8")
+
+
+def _telegram_msg(**extra: str) -> str:
+	with tempfile.TemporaryDirectory(prefix="rb_blocked_tg_") as raw:
+		td = Path(raw)
+		result = subprocess.run(["bash", str(TELEGRAM_STEP)], env=_step_env(td, **extra), capture_output=True, text=True, check=False)
+		assert result.returncode == 0, result.stderr
+		assert (td / "level").read_text(encoding="utf-8") == "DEBUG"
+		return (td / "msg").read_text(encoding="utf-8")
+
+
+def test_blocked_comment_names_the_missing_final_ci() -> None:
+	body = _comment_body(RB_JUDGE_SYNC_MERGE_STATE="blocked", RB_JUDGE_SYNC_MERGE_BLOCKERS="ci/final (missing)")
+	assert "waiting for ci/final (missing)" in body
+	assert "`ci/final (missing)`" in body
+	assert "mergeability still computing" not in body
+
+
+def test_blocked_comment_keeps_the_old_text_when_blockers_are_unknown() -> None:
+	for extra in ({}, {"RB_JUDGE_SYNC_MERGE_STATE": "blocked", "RB_JUDGE_SYNC_MERGE_BLOCKERS": "unknown"},
+			{"RB_JUDGE_SYNC_MERGE_STATE": "blocked", "RB_JUDGE_SYNC_MERGE_BLOCKERS": "none"},
+			{"RB_JUDGE_SYNC_MERGE_STATE": "unknown", "RB_JUDGE_SYNC_MERGE_BLOCKERS": "ci/final (missing)"}):
+		body = _comment_body(**extra)
+		assert "AI review/autofix — mergeability still computing" in body
+		assert "waiting for" not in body
+
+
+def test_blocked_comment_strips_backticks_from_blockers() -> None:
+	body = _comment_body(RB_JUDGE_SYNC_MERGE_STATE="blocked", RB_JUDGE_SYNC_MERGE_BLOCKERS="ci/final` (missing)")
+	assert "ci/final (missing)" in body
+	assert "ci/final`" not in body
+
+
+def test_telegram_names_the_blockers_and_keeps_the_old_text_otherwise() -> None:
+	msg = _telegram_msg(RB_JUDGE_SYNC_MERGE_STATE="blocked", RB_JUDGE_SYNC_MERGE_BLOCKERS="ci/final (missing)")
+	assert msg.startswith("PR review blocked — waiting for ci/final (missing)\nStall recovery will retry automatically")
+	msg = _telegram_msg()
+	assert msg.startswith("PR review blocked — GitHub mergeability still computing\n")
+	msg = _telegram_msg(JUDGE_HANDLED="true", JUDGE_ACTION="merge", JUDGE_MERGE_STATUS="mergeability_pending",
+		RB_JUDGE_SYNC_MERGE_STATE="blocked", RB_JUDGE_SYNC_MERGE_BLOCKERS="ci/final (missing)")
+	assert "(mergeability_pending); waiting for ci/final (missing)\n" in msg
+	msg = _telegram_msg(JUDGE_HANDLED="true", JUDGE_ACTION="merge", JUDGE_MERGE_STATUS="mergeability_pending")
+	assert "waiting for" not in msg.split("\n")[0]
+
+
+def _export_helper() -> str:
+	src = _rb_judge_text()
+	start = src.index("rb_judge_export_sync_merge_blockers() {")
+	return src[start:src.index("\n}\n", start) + 3]
+
+
+def test_sync_merge_blockers_export_is_one_sanitized_line_each() -> None:
+	with tempfile.TemporaryDirectory(prefix="rb_sync_export_") as raw:
+		env_file = Path(raw) / "github_env"
+		env = dict(TEST_SUBPROCESS_ENV, GITHUB_ENV=str(env_file))
+		script = (_export_helper()
+			+ 'RB_SYNC_MERGE_DEFERRED=true\nSYNC_MERGE_BLOCKED_GUARD_STATE=blocked\n'
+			+ "SYNC_MERGE_BLOCKED_GUARD_BLOCKERS=$'ci/final (missing)\\nEVIL=1 `x` $(id)'\n"
+			+ 'rb_judge_export_sync_merge_blockers\n'
+			+ 'RB_SYNC_MERGE_DEFERRED=true\nSYNC_MERGE_BLOCKED_GUARD_STATE=$\'blocked\\nX=1\'\n'
+			+ 'rb_judge_export_sync_merge_blockers\n'
+			+ 'RB_SYNC_MERGE_DEFERRED=false\nrb_judge_export_sync_merge_blockers\n')
+		result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], env=env, capture_output=True, text=True, check=False)
+		assert result.returncode == 0, result.stderr
+		lines = env_file.read_text(encoding="utf-8").splitlines()
+		assert lines == [
+			"RB_JUDGE_SYNC_MERGE_STATE=blocked",
+			"RB_JUDGE_SYNC_MERGE_BLOCKERS=ci/final (missing)EVIL1 x (id)",
+			"RB_JUDGE_SYNC_MERGE_STATE=",
+			"RB_JUDGE_SYNC_MERGE_BLOCKERS=ci/final (missing)EVIL1 x (id)",
+			"RB_JUDGE_SYNC_MERGE_STATE=",
+			"RB_JUDGE_SYNC_MERGE_BLOCKERS=",
+		]
+
+
+def test_sync_merge_guard_exports_on_every_exit() -> None:
+	src = _rb_judge_text()
+	start = src.index("rb_judge_sync_merge_guard() {")
+	guard = src[start:src.index("\n}\n", start)]
+	assert guard.count("rb_judge_export_sync_merge_blockers") == 3
+	assert guard.count("return 1") == 2 and guard.count("return 0") == 1
+
+
 def main() -> int:
 	# Direct `python3 tests/<file>.py` entrypoint — sibling review-blocked
 	# regression modules use this harness, and allowlisted contract tests

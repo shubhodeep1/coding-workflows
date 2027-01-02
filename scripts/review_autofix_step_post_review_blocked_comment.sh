@@ -94,8 +94,19 @@ case "${JUDGE_SKIP_REASON:-}" in
     BODY_DETAIL="The review-blocked judge could not act because the PR has merge conflicts against its base branch (mergeable=false). Please resolve the conflicts (rebase or merge the base branch) and push; the autofix loop will re-run."
     ;;
   mergeability_pending)
-    BODY_HEADING="AI review/autofix — mergeability still computing"
-    BODY_DETAIL="The review-blocked judge could not act because GitHub was still computing the PR's mergeability state when the gate ran. Stall recovery will re-fire the judge shortly; no action is required unless the state remains unknown for an extended period."
+    # Issue #12886: review_rb_judge.sh exports the sync merge guard's state
+    # and blockers through GITHUB_ENV. When GitHub reported the PR blocked
+    # with known blockers (e.g. `ci/final (missing)`), name them; otherwise
+    # (unset, unknown, or a different state) keep the original text.
+    RB_SYNC_BLOCKER_NAMES="$(printf '%s' "${RB_JUDGE_SYNC_MERGE_BLOCKERS:-}" | LC_ALL=C tr -d '`\000-\037\177' | cut -c1-300 | tr -d '\n')"
+    if [ "${RB_JUDGE_SYNC_MERGE_STATE:-}" = "blocked" ] && [ -n "${RB_SYNC_BLOCKER_NAMES}" ] \
+      && [ "${RB_SYNC_BLOCKER_NAMES}" != "unknown" ] && [ "${RB_SYNC_BLOCKER_NAMES}" != "none" ]; then
+      BODY_HEADING="AI review/autofix — waiting for ${RB_SYNC_BLOCKER_NAMES}"
+      BODY_DETAIL="GitHub reports this PR blocked until these required checks pass: \`${RB_SYNC_BLOCKER_NAMES}\`. The merge was deferred. When a status is missing, the final CI run is started or already running for this head, and the merge retries once the checks pass. No action is required unless the checks fail."
+    else
+      BODY_HEADING="AI review/autofix — mergeability still computing"
+      BODY_DETAIL="The review-blocked judge could not act because GitHub was still computing the PR's mergeability state when the gate ran. Stall recovery will re-fire the judge shortly; no action is required unless the state remains unknown for an extended period."
+    fi
     ;;
   base_freshness_unknown)
     # review_rb_judge.sh: the merge-base freshness gate could not verify the
