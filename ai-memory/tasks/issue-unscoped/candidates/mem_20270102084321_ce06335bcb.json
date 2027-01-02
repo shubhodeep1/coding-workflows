@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Helper scripts that query GitHub or external state, such as `memory_helpers.sh` and the issue/PR audit, are expected to fail open with telemetry. Tests assert the fail-open and telemetry behavior explicitly.",
   "timestamps": {
     "created_at": "2027-01-02T08:43:21Z",
-    "promoted_at": null,
+    "promoted_at": "2027-01-02T08:44:06Z",
     "superseded_at": null
   }
 }

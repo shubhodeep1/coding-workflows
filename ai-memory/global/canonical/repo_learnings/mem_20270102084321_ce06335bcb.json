@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "Changes to `memory_helpers.sh` came with `test_memory_helpers_fail_open_telemetry.py`. The audit script was adjusted to ignore noisy signals like the Copilot review check. New helper logic should keep the fail-open contract and log a distinguishable reason, so telemetry and audits stay accurate.",
+  "fingerprint": "4688489b04f9e9e8859afa9e154ed9bc29b4b98b95b23048669ac61eef6180cb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53272958738",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53272958738",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12880",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12882",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12884",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12890",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12896",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12883",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12887",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12888",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12892",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12900"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270102084321_ce06335bcb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Helper scripts that query GitHub or external state, such as `memory_helpers.sh` and the issue/PR audit, are expected to fail open with telemetry. Tests assert the fail-open and telemetry behavior explicitly.",
+  "timestamps": {
+    "created_at": "2027-01-02T08:43:21Z",
+    "promoted_at": "2027-01-02T08:44:06Z",
+    "superseded_at": null
+  }
+}
