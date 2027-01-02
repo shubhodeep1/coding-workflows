@@ -876,6 +876,18 @@ def _workflow_reviewer_models() -> list[str]:
 	raise AssertionError("REVIEWER_MODELS block not found in workflow")
 
 
+# Fixed four-model panel for the review-tier resolver tests. The random lite /
+# standard picks and the pinned standard list need more seats than the
+# two-seat default roster (Opus + Luna) offers, so these tests no longer read
+# the workflow's REVIEWER_MODELS; test_review_pool_reviewer.py pins that.
+_REVIEW_TIER_FIXTURE_PANEL = [
+	"anthropic/claude-opus-5.5",
+	"z-ai/glm-5.3-flash",
+	"openai/gpt-6-luna",
+	"anthropic/claude-sonnet-5.5",
+]
+
+
 def _reviewer_failback_chains() -> dict[str, list[str]]:
 	payload = json.loads(REVIEWER_FAILBACK_CHAINS.read_text(encoding="utf-8"))
 	if not isinstance(payload, dict):
@@ -1314,7 +1326,7 @@ def _run_review_tier_harness(
 			"REVIEW_TIER_LITE_REVIEWER_SLUG": "z-ai/glm-5.3-flash",
 			"REVIEW_TIER_STANDARD_MAX_LOC": "200",
 			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "z-ai/glm-5.3-flash,openai/gpt-6-luna",
-			"REVIEWER_MODELS": "\n".join(_workflow_reviewer_models()) + "\n",
+			"REVIEWER_MODELS": "\n".join(_REVIEW_TIER_FIXTURE_PANEL) + "\n",
 			"PR_DIFF_FILE": str(files["pr_diff"]),
 			"ORIGINAL_PR_DIFF_FILE": str(files["pr_diff"]),
 			"RAW_REVIEWER_PR_DIFF_FILE": str(files["pr_diff"]),
@@ -4410,7 +4422,7 @@ def test_reviewer_risk_tier_classifier_honours_thresholds_and_always_full_regex(
 
 
 def test_review_tier_resolver_routes_lite_standard_and_full_and_handles_overrides() -> None:
-	reviewer_models = _workflow_reviewer_models()
+	reviewer_models = list(_REVIEW_TIER_FIXTURE_PANEL)
 	lite_diff = textwrap.dedent(
 		"""\
 		diff --git a/README.md b/README.md
@@ -4640,7 +4652,7 @@ def _numbered_code_diff(files: dict[str, int]) -> str:
 
 
 def test_review_tier_random_pick_is_seeded_by_pr_number_and_pinned_by_variables() -> None:
-	reviewer_models = _workflow_reviewer_models()
+	reviewer_models = list(_REVIEW_TIER_FIXTURE_PANEL)
 	lite_diff = _numbered_code_diff({"src/app.py": 5})
 	standard_diff = _numbered_code_diff({"src/app.py": 120})
 	unpinned = {"REVIEW_TIER_LITE_REVIEWER_SLUG": "", "REVIEW_TIER_STANDARD_REVIEWER_SLUGS": ""}
@@ -4733,7 +4745,7 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 	"""By default every tier draws from the whole panel; a pinned standard list
 	becomes the lite pool (PR #6438: the panel models now cost about the same,
 	so no model is reserved for the full tier)."""
-	reviewer_models = _workflow_reviewer_models()
+	reviewer_models = list(_REVIEW_TIER_FIXTURE_PANEL)
 	assert len(reviewer_models) == 4
 
 	workflow_text = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
@@ -4921,7 +4933,7 @@ def test_risk_tier_sole_mistral_retries_with_live_larger_window_reviewer() -> No
 
 def test_review_tier_disabled_keeps_risk_tier_selection_and_pick_guards_short_args() -> None:
 	"""Turning the size tiers off leaves the panel to the risk-tier resolver."""
-	reviewer_models = _workflow_reviewer_models()
+	reviewer_models = list(_REVIEW_TIER_FIXTURE_PANEL)
 	small_unprotected_diff = _numbered_code_diff({"src/app.py": 5})
 
 	# Both resolvers off: the full panel runs.
@@ -5276,16 +5288,14 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 				"a same-provider fallback slug"
 			)
 
-	assert sorted(mapped) == [
-		"openai/gpt-6-luna",
-		"z-ai/glm-5.3-flash",
-	]
-	# The Claude review-panel slots never run on OpenRouter: they retry on
-	# REVIEWER_POOL_FALLBACK_MODEL in the Claude account pool itself, so they
-	# have no chain entry.
-	assert sorted(unmapped) == ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5"]
+	assert sorted(mapped) == ["openai/gpt-6-luna"]
+	# The Claude review-panel slot never runs on OpenRouter: it retries on
+	# REVIEWER_POOL_FALLBACK_MODEL in the Claude account pool itself, so it
+	# has no chain entry.
+	assert sorted(unmapped) == ["anthropic/claude-opus-5.5"]
 	assert "anthropic/claude-opus-5.5" not in chains
 	assert "anthropic/claude-sonnet-5.5" not in chains
+	# Off the default panel since the two-seat change; kept for operator overrides.
 	assert chains["z-ai/glm-5.3-flash"] == ["z-ai/glm-5.3-flashx"]
 	# Retired from the panel in the 2026-10 refresh; kept for operator overrides.
 	assert chains["deepseek/deepseek-v4-pro"] == ["deepseek/deepseek-v3.2"]
