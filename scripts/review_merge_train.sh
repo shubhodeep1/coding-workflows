@@ -2582,7 +2582,9 @@ _mt_lease_idle_probe()
 # Input: $1 the _mt_list_open_prs output (one JSON object per line), $2 the
 # base filter ("" = every base).
 # A base with a labelled waiter and no lease ref yet is visited too, as a free
-# lease (_mt_merge_lease_recordless_bases).
+# lease (_mt_merge_lease_recordless_bases): its first visit costs 1 per-base
+# matching-refs read plus the create of an empty released record (1 base-tip
+# read + 1 commit POST + 1 ref POST); later ticks list the ref like any other.
 # API calls: 1 matching-refs read (none when the idle probe seeded the
 # listing, _MT_LEASE_REFS_SEED); per lease ref 1 commit read, because the
 # listing's `object.sha` seeds _merge_lease_read (_MERGE_LEASE_READ_SEED_SHA);
@@ -2885,11 +2887,24 @@ _mt_merge_lease_tick()
 		# A staged library older than the seed does not consume it; clear it.
 		_MERGE_LEASE_READ_SEED_SHA=""
 		# No record yet (a base from _mt_merge_lease_recordless_bases): a free
-		# lease, and the first grant creates the ref. Counted as updated now,
-		# so ready_fallback never takes a missing record for a long-idle one.
+		# lease. Seed an empty released record through the create path a first
+		# acquire uses (as _merge_lease_release_hold_holder does), so its
+		# `updated=` persists: ready_fallback never takes a missing record for a
+		# long-idle one, yet counts idle time from this first visit instead of
+		# never (a waiter whose ci/final stays pending would otherwise wait for
+		# good), and later ticks reach the base through the listing. A lost
+		# create race (3) leaves the competitor's record, re-read, in the
+		# globals. A failed write (1) takes the read_failed path below; the next
+		# tick retries.
 		if [ "${tick_rc}" -eq 2 ]; then
 			tick_rc=0
-			MERGE_LEASE_UPDATED="$(date -u +%s)"
+			_merge_lease_write "${tick_base}" released "" "" "" || tick_rc=$?
+			if [ "${tick_rc}" -eq 0 ]; then
+				MERGE_LEASE_UPDATED="$(date -u +%s)"
+				_mt_log "MERGE_LEASE base=${tick_base} mode=tick outcome=seeded reason=recordless_waiter"
+			elif [ "${tick_rc}" -eq 3 ]; then
+				tick_rc=0
+			fi
 		fi
 		if [ "${tick_rc}" -ne 0 ]; then
 			_mt_warn "MERGE_LEASE base=${tick_base} mode=tick outcome=unavailable reason=read_failed"
@@ -3595,11 +3610,12 @@ _mt_merge_lease_tick()
 # Input: $1 the open-PR JSON lines, $2 the matching-refs listing (an array),
 # $3 the ref prefix (refs/merge-lease/). Output: one ref name per base with an
 # open, non-draft waiter and no ref in $2. No API call. Fail-open: bad input
-# prints nothing, which is the listing-only tick.
+# prints nothing, which is the listing-only tick. The listing goes in through
+# a file descriptor, not argv, so a long one cannot hit the per-argument limit.
 _mt_merge_lease_recordless_bases()
 {
-	printf '%s\n' "$1" | jq -rs --argjson refs "$2" --arg p "$3" --arg l "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" \
-		'([ $refs[] | select(type == "object") | .ref ]) as $have
+	printf '%s\n' "$1" | jq -rs --slurpfile refs <(printf '%s' "$2") --arg p "$3" --arg l "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" \
+		'([ ($refs[0] // [])[] | select(type == "object") | .ref ]) as $have
 		| [ .[] | select(type == "object" and (.draft // false) == false and ((.base // "") | type == "string" and length > 0))
 			| select([ (.labels // [])[] | if type == "object" then .name else . end ] | index($l) != null) | $p + .base ]
 		| unique[] | select(. as $r | $have | index($r) == null)' 2>/dev/null || true

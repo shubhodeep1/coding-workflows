@@ -128,12 +128,29 @@ class ReadyGrantTick(unittest.TestCase):
 			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=final_ci_pending", out, env)
 			self.assertNotIn("outcome=granted", out, env)
 			self.assertIn(WAIT, h.state["labels"]["5"], env)
+			# The empty released record is created once, so its `updated=`
+			# starts the idle clock ready_fallback reads on later ticks.
+			self.assertIn("MERGE_LEASE base=main mode=tick outcome=seeded reason=recordless_waiter", out, env)
+			self.assertIn(REF, h.state.get("refs", {}), env)
+			self.assertIn("state=released", h.record(), env)
+
+	def test_failed_seed_on_a_base_without_a_lease_record_grants_nothing(self) -> None:
+		st = _free([dict(_pull(5), mergeable=True, mergeable_state="clean")], [5])
+		st.pop("refs")
+		_gates_ok(st, 5)
+		_ci_final(st, 5, "success")
+		st["fail"] = ["git/refs"]
+		h, out = _tick(st, FCI)
+		self.assertIn("MERGE_LEASE base=main mode=tick outcome=unavailable reason=read_failed", out)
+		self.assertNotIn("outcome=granted", out)
+		self.assertIn(WAIT, h.state["labels"]["5"])
 
 	def test_base_without_record_and_without_waiter_is_not_visited(self) -> None:
 		st = _free([_pull(5)], [])
 		st.pop("refs")
 		h, out = _tick(st, FCI)
 		self.assertNotIn("base=main", out)
+		self.assertFalse(any("-X POST repos/owner/repo/git/refs" in c for c in h.calls), h.calls)
 
 	def test_final_ci_pending_waiter_is_skipped_and_keeps_label(self) -> None:
 		st = _free([_pull(5), _pull(6)], [5, 6])
