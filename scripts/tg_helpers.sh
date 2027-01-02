@@ -581,6 +581,41 @@ _tg_valid_phase()
 }
 
 # ---------------------------------------------------------------
+# _tg_gh_auth_header_file — Write "Authorization: token <GH_TOKEN>" to a
+# new 0600 file under ${RUNNER_TEMP:-${TMPDIR:-/tmp}} and print its path,
+# so a GitHub read can pass -H "@<path>" (curl 7.55+) and the token never
+# appears on a process command line (/proc/<pid>/cmdline, SEC-002). The
+# header is written by the printf builtin, not an external command.
+# Process substitution (<(...)) is not used: curl_gh_api re-runs curl with
+# the same arguments on every retry, and such an fd can be read only once.
+# Returns 1 (nothing printed, no file left) when the file cannot be
+# created or written, or the token holds CR or LF (header injection).
+# Callers treat that as a read failure and never fall back to putting the
+# token on argv. Every caller removes the file right after its call; a job
+# cancelled mid-call can leave it (still 0600) in RUNNER_TEMP, which the
+# runner clears per job. Never prints the token or the file contents.
+# Usage: hdr=$(_tg_gh_auth_header_file) || <read failure>
+# ---------------------------------------------------------------
+_tg_gh_auth_header_file()
+{
+	local tg_hdr_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}" tg_hdr_file="" tg_hdr_token="${GH_TOKEN:-}"
+	tg_hdr_file=$(umask 077 && mktemp "${tg_hdr_dir}/tg_gh_auth.XXXXXX" 2>/dev/null) || return 1
+	[ -n "${tg_hdr_file}" ] || return 1
+	case "${tg_hdr_token}" in
+		*$'\n'*|*$'\r'*)
+			rm -f "${tg_hdr_file}" 2>/dev/null || true
+			return 1
+			;;
+	esac
+	if ! { printf 'Authorization: token %s\n' "${tg_hdr_token}" >"${tg_hdr_file}"; } 2>/dev/null; then
+		rm -f "${tg_hdr_file}" 2>/dev/null || true
+		return 1
+	fi
+	printf '%s' "${tg_hdr_file}"
+	return 0
+}
+
+# ---------------------------------------------------------------
 # _tg_tracking_author_login — Resolve the login trusted to have written
 # tracking comments and store it in _TG_TRACKING_AUTHOR_CURRENT (no output;
 # call it in the current shell, not inside $(...), so the cache survives).
@@ -602,7 +637,7 @@ _tg_tracking_author_login()
 		_TG_TRACKING_AUTHOR_CURRENT="github-actions[bot]"
 		return 0
 	fi
-	local user_json="" login="" attempts="${GH_RETRY_MAX_ATTEMPTS:-5}"
+	local user_json="" login="" attempts="${GH_RETRY_MAX_ATTEMPTS:-5}" tg_auth_hdr=""
 	# A 403 from /user is permanent for installation tokens; keep the
 	# fallback quick by allowing at most 2 attempts.
 	[[ "${attempts}" =~ ^[0-9]+$ ]] || attempts=5
@@ -610,11 +645,17 @@ _tg_tracking_author_login()
 	# API audit (§14): the comment-page reads in this file do not return the
 	# caller's identity and no cached login exists here, so this is one GET
 	# per process after the first success.
-	if user_json=$(GH_RETRY_MAX_ATTEMPTS="${attempts}" curl_gh_api -s --max-time 30 \
-		-H "Authorization: token ${GH_TOKEN:-}" \
-		-H "Accept: application/vnd.github.v3+json" \
-		"https://api.github.com/user" 2>/dev/null); then
-		login=$(printf '%s' "${user_json}" | jq -r 'if type == "object" and (.login | type) == "string" then .login else empty end' 2>/dev/null) || login=""
+	# The token goes through a 0600 header file, never argv (SEC-002); when
+	# the file cannot be made, no call is made and the fallback below runs.
+	tg_auth_hdr=$(_tg_gh_auth_header_file) || tg_auth_hdr=""
+	if [ -n "${tg_auth_hdr}" ]; then
+		if user_json=$(GH_RETRY_MAX_ATTEMPTS="${attempts}" curl_gh_api -s --max-time 30 \
+			-H "@${tg_auth_hdr}" \
+			-H "Accept: application/vnd.github.v3+json" \
+			"https://api.github.com/user" 2>/dev/null); then
+			login=$(printf '%s' "${user_json}" | jq -r 'if type == "object" and (.login | type) == "string" then .login else empty end' 2>/dev/null) || login=""
+		fi
+		rm -f "${tg_auth_hdr}" 2>/dev/null || true
 	fi
 	if [[ "${login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
 		_TG_TRACKING_AUTHOR_LOGIN="$(printf '%s' "${login}" | tr '[:upper:]' '[:lower:]')"
@@ -660,7 +701,7 @@ _tg_snapshot_tracking_entries()
 		marker_re="$(_tg_tracking_phase_re "${phase}")"
 	fi
 	local api_base="https://api.github.com/repos/${GITHUB_REPOSITORY}/issues"
-	local page=1 max_pages=100 entries="" ctx comments_json count page_entries
+	local page=1 max_pages=100 entries="" ctx comments_json count page_entries tg_auth_hdr="" tg_read_rc=0
 	while true; do
 		if [ -n "${phase}" ]; then
 			ctx="phase cleanup (issue #${issue_num}, phase ${phase}, page ${page})"
@@ -671,15 +712,24 @@ _tg_snapshot_tracking_entries()
 			echo "::warning::Issue comments for ${ctx} exceed ${max_pages} pages; aborting cleanup" >&2
 			return 1
 		fi
-		# Bound each attempt so a stalled read cannot hold cleanup until the
-		# job timeout (curl_gh_api passes extra args through to curl).
-		comments_json=$(curl_gh_api -s --max-time 30 \
-			-H "Authorization: token ${GH_TOKEN}" \
-			-H "Accept: application/vnd.github.v3+json" \
-			"${api_base}/${issue_num}/comments?per_page=100&page=${page}") || {
+		# The token goes through a 0600 header file, never argv (SEC-002); a
+		# header-file failure is a read failure.
+		tg_read_rc=0
+		tg_auth_hdr=$(_tg_gh_auth_header_file) || {
 			echo "::warning::Failed to fetch issue comments for ${ctx}; aborting cleanup" >&2
 			return 1
 		}
+		# Bound each attempt so a stalled read cannot hold cleanup until the
+		# job timeout (curl_gh_api passes extra args through to curl).
+		comments_json=$(curl_gh_api -s --max-time 30 \
+			-H "@${tg_auth_hdr}" \
+			-H "Accept: application/vnd.github.v3+json" \
+			"${api_base}/${issue_num}/comments?per_page=100&page=${page}") || tg_read_rc=$?
+		rm -f "${tg_auth_hdr}" 2>/dev/null || true
+		if [ "${tg_read_rc}" -ne 0 ]; then
+			echo "::warning::Failed to fetch issue comments for ${ctx}; aborting cleanup" >&2
+			return 1
+		fi
 		count=$(printf '%s' "${comments_json}" | jq 'if type=="array" then length else error("not an array") end' 2>/dev/null) || count=""
 		if ! [[ "${count}" =~ ^[0-9]+$ ]]; then
 			echo "::warning::Unparsable issue comments page for ${ctx}; aborting cleanup" >&2
@@ -718,22 +768,35 @@ _tg_snapshot_tracking_entries()
 # The existing comments read could not be reused: it never returned the
 # newest page. Fails (status 1) when either read fails; callers then
 # create a new marker as before.
+# Each read is bounded by --max-time 30 (BUG-006) and sends the token
+# through a 0600 header file (_tg_gh_auth_header_file), never argv
+# (SEC-002); a header-file failure is a read failure (status 1). The
+# last-page read's own status is passed through unchanged.
 # Usage: _tg_newest_comments_json 42
 # ---------------------------------------------------------------
 _tg_newest_comments_json()
 {
 	local issue_num="$1" api_base="https://api.github.com/repos/${GITHUB_REPOSITORY}/issues" issue_json total last_page
-	issue_json=$(curl_gh_api -s \
-		-H "Authorization: token ${GH_TOKEN}" \
+	local tg_auth_hdr="" tg_read_rc=0
+	tg_auth_hdr=$(_tg_gh_auth_header_file) || return 1
+	# Bound each attempt so a stalled read cannot hold the caller until the
+	# job timeout (curl_gh_api passes extra args through to curl).
+	issue_json=$(curl_gh_api -s --max-time 30 \
+		-H "@${tg_auth_hdr}" \
 		-H "Accept: application/vnd.github.v3+json" \
-		"${api_base}/${issue_num}") || return 1
+		"${api_base}/${issue_num}") || tg_read_rc=$?
+	rm -f "${tg_auth_hdr}" 2>/dev/null || true
+	[ "${tg_read_rc}" -eq 0 ] || return 1
 	total=$(printf '%s' "${issue_json}" | jq -r '.comments // empty' 2>/dev/null) || return 1
 	[[ "${total}" =~ ^[0-9]+$ ]] || return 1
 	last_page=$(( total > 0 ? (total + 99) / 100 : 1 ))
-	curl_gh_api -s \
-		-H "Authorization: token ${GH_TOKEN}" \
+	tg_auth_hdr=$(_tg_gh_auth_header_file) || return 1
+	curl_gh_api -s --max-time 30 \
+		-H "@${tg_auth_hdr}" \
 		-H "Accept: application/vnd.github.v3+json" \
-		"${api_base}/${issue_num}/comments?per_page=100&page=${last_page}"
+		"${api_base}/${issue_num}/comments?per_page=100&page=${last_page}" || tg_read_rc=$?
+	rm -f "${tg_auth_hdr}" 2>/dev/null || true
+	return "${tg_read_rc}"
 }
 
 # ---------------------------------------------------------------
