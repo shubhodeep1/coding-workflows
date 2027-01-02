@@ -463,6 +463,40 @@ def test_forged_request_and_repair_markers_do_not_force_a_hand_over(tmp_path: Pa
 	assert sum(1 for call in run["calls"] if call[:2] == ["api", "user"]) == 1
 
 
+def _infra_comment(minutes_ago: int, head: str = JUDGED, author: str = "workflow-pat-user") -> dict:
+	from datetime import datetime, timedelta, timezone
+
+	at = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	return {"author": author, "created_at": at,
+		"body": f"**Final CI repair not applied** (`infrastructure`).\n\n<!-- ai:final-ci-repair:v1 pr=42 from={head} repair=infrastructure attempt=1 -->"}
+
+
+def test_red_check_does_not_count_an_infrastructure_fallback(tmp_path: Path) -> None:
+	from datetime import datetime, timedelta, timezone
+
+	def ago(minutes: int) -> str:
+		return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+	# Issue #12882: the scan counts an infrastructure fallback as neither tried nor repaired.
+	scan = 'rb_judge_red_check_scan workflow-pat-user\n'
+	run = _run(tmp_path, comments=[_infra_comment(30)], tail=scan)
+	assert "tried=0 repaired=0" in run["result"].stdout, run["result"].stdout + run["result"].stderr
+	# The judge's request that started the killed run is answered by the
+	# fallback: the judge asks again instead of handing over (head_requested).
+	comments = [_request_comment(created_at=ago(400)), _infra_comment(300)]
+	run = _run(tmp_path, comments=comments, tail=_route())
+	assert _status(run) == "final_ci_repair_requested", run["result"].stdout + run["result"].stderr
+	assert run["dispatches"] == ["dispatch pr=42"] and _label_calls(run) == []
+	# A request newer than the fallback still counts (the once-per-head bound).
+	comments = [_infra_comment(400), _request_comment(created_at=ago(300))]
+	run = _run(tmp_path, comments=comments, tail=_route())
+	assert _status(run) == "final_ci_handover" and "reason=head_requested" in run["result"].stdout
+	# An infrastructure marker by another author answers nothing.
+	comments = [_request_comment(created_at=ago(400)), _infra_comment(300, author="mallory")]
+	run = _run(tmp_path, comments=comments, tail=_route())
+	assert _status(run) == "final_ci_handover" and "reason=head_requested" in run["result"].stdout
+
+
 def test_recent_request_is_an_in_flight_repair(tmp_path: Path) -> None:
 	from datetime import datetime, timedelta, timezone
 

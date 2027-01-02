@@ -2268,7 +2268,13 @@ UNREACHABLE_PRE_ISSUES_FILE="${UNREACHABLE_PRE_ISSUES_FILE:-${RUNTIME_DIR}/revie
 # Issue #10438: author-side notes (findings with no repository change site)
 # for the editor-summary comment; never sent to the follow-up issue step.
 NO_CHANGE_SITE_NOTES_FILE="${NO_CHANGE_SITE_NOTES_FILE:-${RUNTIME_DIR}/review_no_change_site_notes.tsv}"
-rm -f "${UNREACHABLE_NEW_FILE}" "${UNREACHABLE_ALL_FILE}" "${UNREACHABLE_PRE_ISSUES_FILE}" "${NO_CHANGE_SITE_NOTES_FILE}"
+# Issue #12765: the files of every security-lens finding parsed this round
+# (any status, sticky and duplicate entries included), one per line, sorted.
+# Written on every full run with the feature on, even when empty, so
+# "none raised" and "unknown" differ; the security-hold release decision in
+# review_apply_fixes.sh needs it. Removed first so a failed run leaves none.
+SECURITY_RAISED_PATHS_FILE="${SECURITY_RAISED_PATHS_FILE:-${RUNTIME_DIR}/review_security_raised_paths.txt}"
+rm -f "${UNREACHABLE_NEW_FILE}" "${UNREACHABLE_ALL_FILE}" "${UNREACHABLE_PRE_ISSUES_FILE}" "${NO_CHANGE_SITE_NOTES_FILE}" "${SECURITY_RAISED_PATHS_FILE}"
 
 mkdir -p "$(dirname "${LEDGER_STATUS_FILE}")"
 
@@ -3068,6 +3074,12 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ]; then
 		printf '%s' "${no_change_site_rows}" | LC_ALL=C sort > "${NO_CHANGE_SITE_NOTES_FILE}"
 	fi
 	rewrite_review_issues_without_residuals "${REVIEW_ISSUES_FILE}" "${keep_block_ids_file}" "${residual_block_ids_file}" "${filtered_review_issues_file}" "${unreachable_block_ids_file}" "${hold_block_ids_file}"
+	# Issue #12765: this round's security-lens files (see SECURITY_RAISED_PATHS_FILE).
+	for issue_id in "${!CURRENT_PRESENT[@]}"; do
+		if unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
+			printf '%s\n' "${CURRENT_FILE["${issue_id}"]}"
+		fi
+	done | LC_ALL=C sort -u > "${SECURITY_RAISED_PATHS_FILE}"
 else
 	rewrite_review_issues_without_residuals "${REVIEW_ISSUES_FILE}" "${keep_block_ids_file}" "${residual_block_ids_file}" "${filtered_review_issues_file}"
 fi

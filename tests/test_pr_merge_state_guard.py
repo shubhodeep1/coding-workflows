@@ -57,6 +57,12 @@ if args[:2] == ["issue", "list"]:
 	sys.exit(0)
 if args and args[0] == "api" and "graphql" in args:
 	sys.exit(0)
+# Issue #12765: the security hold reads the PR comments (no record here).
+if args and args[0] == "api" and "/comments?per_page=100" in joined and "-X" not in args:
+	if os.environ.get("FAKE_COMMENTS_FAIL"):
+		sys.exit(1)
+	sys.stdout.write(os.environ.get("FAKE_COMMENTS", "[[]]") + "\n")
+	sys.exit(0)
 if args and args[0] == "api" and "/labels" in joined:
 	sys.exit(0)
 if args and args[0] == "api" and "/statuses/" in joined:
@@ -696,3 +702,44 @@ def test_unreadable_guard_warning_names_the_real_retry_path(tmp_path: Path) -> N
 	assert "FINAL_CI_MERGE_PENDING reason=open_guard_unavailable" in res.stdout
 	# The guard itself never marks (the tick and the judge call it too).
 	assert not any("statuses" in c or "/labels" in c for c in _calls(tmp_path))
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: the durable security hold refuses the deterministic-skip merge
+# ---------------------------------------------------------------------------
+
+SEC_RECORD = ("<!-- ai:security-hold:v1 pr=5800 entry=iss_aaaaaaaaaaaaaaaa path=" + "b" * 16
+	+ " followup=900 tracker=0 -->")
+
+
+def test_det_skip_security_hold_refuses_merge_and_labels(tmp_path: Path) -> None:
+	comments = json.dumps([[{"id": 1, "user": {"login": "github-actions[bot]"}, "body": "held\n\n" + SEC_RECORD}]])
+	for name, extra in (("held", {"FAKE_COMMENTS": comments}), ("unreadable", {"FAKE_COMMENTS_FAIL": "1"})):
+		(tmp_path / name).mkdir()
+		res = _det_skip(tmp_path / name, [_pull(), _pull()], **extra)
+		assert res.returncode == 0, res.stdout + res.stderr
+		assert _merge_calls(tmp_path / name) == []
+		assert not any("ai:ready-to-merge" in c or "ai:review-skipped" in c for c in _label_calls(tmp_path / name))
+		assert f"AUTOFIX_DET_SKIP_MERGE_BOUND pr={PR} head_sha={SHA} action=refuse reason=unreachable_security_hold" in res.stdout
+		# The security hold is checked before the must-fix hold.
+		assert "reason=unreachable_must_fix_hold" not in res.stdout
+	off_dir = tmp_path / "off"
+	off_dir.mkdir()
+	off = _det_skip(off_dir, [_pull(), _pull()], FAKE_COMMENTS_FAIL="1", REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
+	assert _merge_calls(off_dir) == [f"pr merge {PR} --repo o/r --squash --auto --match-head-commit {SHA}"]
+	assert "reason=unreachable_security_hold" not in off.stdout
+
+
+def test_security_hold_checked_before_must_fix_on_every_merge_path() -> None:
+	det = (ROOT / "scripts" / "review_autofix_step_deterministic_skip_merge.sh").read_text(encoding="utf-8")
+	assert det.index("elif deterministic_skip_security_hold_active; then") < det.index("elif deterministic_skip_must_fix_hold_active; then")
+	body = det[det.index("deterministic_skip_security_hold_active()\n{"):]
+	body = body[: body.index("\n}\n")]
+	assert '[ "${freshness_helper_verified}" = "true" ]' in body and "_pr_unreachable_security_hold" in body
+	auto = AUTO_MERGE.read_text(encoding="utf-8")
+	assert auto.index("if review_unreachable_security_hold_active; then") < auto.index('review_must_fix_hold_state="unreadable"\n')
+	fn = auto[auto.index("review_unreachable_security_hold_active()\n{"):]
+	fn = fn[: fn.index("\n}\n")]
+	assert '_pr_unreachable_security_hold "${GITHUB_REPOSITORY:-}" "${PR_NUMBER:-}" "${INITIAL_HEAD_SHA:-}"' in fn
+	# A missing library holds (fail closed).
+	assert "return 0" in fn[fn.index("if ! type _pr_unreachable_security_hold"):]

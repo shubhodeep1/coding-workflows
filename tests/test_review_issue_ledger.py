@@ -2207,3 +2207,49 @@ def main() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: this round's security-lens files for the security-hold release
+# ---------------------------------------------------------------------------
+
+def _raised_block(block_id: str, file_path: str, lens: str) -> str:
+	return (
+		f"=== ISSUE {block_id} ===\n"
+		f"FILE: {file_path}\n"
+		"LINES: 2\n"
+		f"LENS: {lens}\n"
+		"SEVERITY: high\n"
+		"CLASSIFICATION: must-fix\n"
+		"EVIDENCE:\n"
+		"  reviewer_1> \"Missing guard on this step.\"\n"
+		"CURRENT_CODE:\n"
+		"  total = a + b\n"
+		"SUGGESTED_APPROACH:\n"
+		"  Add the guard.\n"
+		f"=== END ISSUE {block_id} ===\n"
+	)
+
+
+def test_security_raised_paths_written_every_full_run(tmp_path: Path) -> None:
+	_seed_repo(tmp_path, ["def add(a, b):", "\ttotal = a + b", "\treturn total"])
+	raised = tmp_path / "runtime" / "review_security_raised_paths.txt"
+	text = (
+		_raised_block("001", "src/module.py", "SECURITY & INPUT VALIDATION")
+		+ _raised_block("002", "src/module.py", "TRUST-BOUNDARY REVIEW")
+		+ _raised_block("003", "README.md", "CORRECTNESS & LOGIC")
+	)
+	first = _run_ledger(tmp_path, "", 1, review_issues_text=text)
+	assert first.returncode == 0, first.stderr
+	# Security lenses only, sorted and de-duplicated.
+	assert raised.read_text(encoding="utf-8") == "src/module.py\n"
+	ledger_before = (tmp_path / ".ai" / "review_issue_ledger.txt").read_text(encoding="utf-8")
+	assert "review_security_raised_paths" not in ledger_before
+	# A round with no security finding writes the file empty ("none raised").
+	second = _run_ledger(tmp_path, "", 2, review_issues_text=_raised_block("003", "README.md", "CORRECTNESS & LOGIC"))
+	assert second.returncode == 0, second.stderr
+	assert raised.exists() and raised.read_text(encoding="utf-8") == ""
+	# Switched off: the file is not written (the hold is off too).
+	third = _run_ledger(tmp_path, "", 3, review_issues_text=text, unreachable_enabled="false")
+	assert third.returncode == 0, third.stderr
+	assert not raised.exists()

@@ -30,6 +30,18 @@
 #      RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED (default `true`; only
 #      `false`, any case, skips this check).
 #
+#      Stacked near-copy lines (#12884): a touched document (*.md, *.txt,
+#      *.rst outside .github/, .ai/, .claude/, prompts/, agents.d/,
+#      changelog.d/, not a root dotfile, not agents.md / AGENTS.md) or prompt
+#      file (prompts/*.txt|md, prompts/_templates/*.txt|md) must not hold two
+#      lines of 200 characters or more, adjacent or separated only by blank
+#      lines, whose words are near copies (difflib ratio >= 0.9) unless a merge
+#      parent (HEAD or MERGE_HEAD) holds both lines.  PR #12778 kept both
+#      wordings of one long prompt line.  Each rejected file logs
+#      `RESOLVER_STACKED_LINE reason=stacked_line file=... line=...`; an
+#      error inside the check logs reason=stacked_line_check_error and
+#      rejects (fail closed).  No switch.
+#
 #   3. Workflow → script reference integrity.  For every modified
 #      .github/workflows/*.yml file, invoke check_workflow_script_refs.py
 #      to verify all script paths it references exist in scripts/.  This
@@ -90,7 +102,7 @@ while [ "$#" -gt 0 ]; do
 			fi
 			shift 2 ;;
 		-h|--help)
-			sed -n '2,63p' "$0"; exit 0 ;;
+			sed -n '2,75p' "$0"; exit 0 ;;
 		*)
 			echo "::error::check_resolver_diff.sh: unknown argument: $1" >&2
 			exit 2 ;;
@@ -478,6 +490,170 @@ elif [ "${#dupdef_candidates[@]}" -gt 0 ]; then
 	trap - EXIT
 	if [ "${dupdef_failed}" -gt 0 ]; then
 		echo "::error::${dupdef_failed} touched file(s) define a top-level name twice. Aborting." >&2
+		exit 1
+	fi
+fi
+
+# ---------------------------------------------------------------------------
+# (2c) Stacked near-copy long lines (#12884)
+# ---------------------------------------------------------------------------
+# PR #12778: both sides edited one ~3,000-character line of a prompt file and
+# the resolution kept both wordings, one above the other.  Reject two long
+# near-identical lines (adjacent, or with only blank lines between them) in a
+# touched document or prompt file unless a merge parent already holds both.
+
+# Same path rules as the additive pre-pass in review_conflict_prepare.sh
+# (_conflict_prepare_additive_kind): prints `doc`, `prompt` or nothing.
+_resolver_stacked_line_kind()
+{
+	local stacked_kind_path="$1" stacked_kind_base="${1##*/}"
+	case "${stacked_kind_path}" in
+		prompts/.*|prompts/_templates/.*|prompts/_templates/*/*) return 0 ;;
+		prompts/_templates/*.txt|prompts/_templates/*.md) echo prompt; return 0 ;;
+		prompts/*/*) return 0 ;;
+		prompts/*.txt|prompts/*.md) echo prompt; return 0 ;;
+		.github/*|.ai/*|.claude/*|prompts/*|agents.d/*|changelog.d/*|agents.md|AGENTS.md|*/../*|../*) return 0 ;;
+	esac
+	case "${stacked_kind_path}" in
+		*/*) ;;
+		.*) return 0 ;;
+	esac
+	case "${stacked_kind_base}" in
+		*.md|*.txt|*.rst) echo doc ;;
+	esac
+	return 0
+}
+
+# _resolver_stacked_scan <resolved-file> [parent-file...]
+#   Reads only; never executes the content.  Exit 0: no stacked pair.
+#   Exit 1: 1-based line number of the first stacked line on stdout.
+#   Any other exit (internal error, a near-copy pair too long to compare):
+#   check error.  Bytes that are not UTF-8 are kept (surrogateescape).
+_resolver_stacked_scan()
+{
+	PYTHONDONTWRITEBYTECODE=1 python3 - "$@" <<'PY'
+import collections
+import difflib
+import sys
+
+MIN_CHARS = 200
+MIN_RATIO = 0.9
+# Bounds the quadratic SequenceMatcher.ratio() cost; a pair that passes the
+# linear quick ratios with more words than this is a check error (fail closed).
+MAX_WORDS = 5000
+
+
+def bare_lines(path):
+	with open(path, "rb") as fh:
+		text = fh.read().decode("utf-8", "surrogateescape")
+	return [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
+
+
+def near_copy(a, b):
+	a_words, b_words = a.split(), b.split()
+	sm = difflib.SequenceMatcher(None, a_words, b_words, autojunk=False)
+	if sm.real_quick_ratio() < MIN_RATIO or sm.quick_ratio() < MIN_RATIO:
+		return False
+	if max(len(a_words), len(b_words)) > MAX_WORDS:
+		raise ValueError("near-copy pair too long to compare")
+	return sm.ratio() >= MIN_RATIO
+
+
+def main():
+	lines = bare_lines(sys.argv[1])
+	parents = []
+	for parent in sys.argv[2:]:
+		try:
+			# Counts, not a set: a line stacked on an exact copy of itself is
+			# exempt only when the parent holds it twice.
+			parents.append(collections.Counter(bare_lines(parent)))
+		except Exception:
+			# An unreadable parent gives no exemption.
+			continue
+	count = len(lines)
+	for i in range(count):
+		first = lines[i]
+		if len(first) < MIN_CHARS or first.strip() == "":
+			continue
+		j = i + 1
+		while j < count and lines[j].strip() == "":
+			j += 1
+		if j >= count:
+			continue
+		second = lines[j]
+		if len(second) < MIN_CHARS:
+			continue
+		# Parent exemption first, so a pair a parent already holds is never
+		# compared (and never hits the MAX_WORDS check error).
+		need = 2 if first == second else 1
+		if any(seen[first] >= need and seen[second] >= 1 for seen in parents):
+			continue
+		if not near_copy(first, second):
+			continue
+		print(i + 1)
+		return 1
+	return 0
+
+
+try:
+	sys.exit(main())
+except SystemExit:
+	raise
+except BaseException:
+	sys.exit(3)
+PY
+}
+
+stacked_candidates=()
+while IFS= read -r touched; do
+	[ -z "${touched}" ] && continue
+	if [ ! -f "${touched}" ] || [ -L "${touched}" ]; then
+		continue
+	fi
+	[ -n "$(_resolver_stacked_line_kind "${touched}")" ] || continue
+	stacked_candidates+=("${touched}")
+done < "${TOUCHED_SET}"
+
+if [ "${#stacked_candidates[@]}" -gt 0 ]; then
+	stacked_have_merge_head=0
+	if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+		stacked_have_merge_head=1
+	fi
+	stacked_tmpdir="$(mktemp -d)"
+	trap 'rm -rf "${stacked_tmpdir}"' EXIT
+	stacked_failed=0
+	for candidate in "${stacked_candidates[@]}"; do
+		stacked_parents=()
+		if git cat-file blob "HEAD:./${candidate}" > "${stacked_tmpdir}/head" 2>/dev/null; then
+			stacked_parents+=("${stacked_tmpdir}/head")
+		else
+			rm -f "${stacked_tmpdir}/head"
+		fi
+		if [ "${stacked_have_merge_head}" = "1" ] && \
+			git cat-file blob "MERGE_HEAD:./${candidate}" > "${stacked_tmpdir}/merge_head" 2>/dev/null; then
+			stacked_parents+=("${stacked_tmpdir}/merge_head")
+		else
+			rm -f "${stacked_tmpdir}/merge_head"
+		fi
+		stacked_rc=0
+		stacked_line="$(_resolver_stacked_scan "${candidate}" ${stacked_parents[@]+"${stacked_parents[@]}"})" || stacked_rc=$?
+		rm -f "${stacked_tmpdir}/head" "${stacked_tmpdir}/merge_head"
+		if [ "${stacked_rc}" -eq 0 ]; then
+			continue
+		fi
+		stacked_failed=$((stacked_failed + 1))
+		if [ "${stacked_rc}" -eq 1 ] && [[ "${stacked_line}" =~ ^[0-9]+$ ]]; then
+			echo "RESOLVER_STACKED_LINE reason=stacked_line file=${candidate} line=${stacked_line}" >&2
+			echo "::error::Conflict resolver stacked two near-identical long lines in ${candidate} (line ${stacked_line}); write one line that carries both sides' edits." >&2
+		else
+			echo "RESOLVER_STACKED_LINE reason=stacked_line_check_error file=${candidate} line=0" >&2
+			echo "::error::Stacked-line check failed for ${candidate} (internal error rc=${stacked_rc}); rejecting the resolution." >&2
+		fi
+	done
+	rm -rf "${stacked_tmpdir}"
+	trap - EXIT
+	if [ "${stacked_failed}" -gt 0 ]; then
+		echo "::error::${stacked_failed} touched file(s) hold stacked near-identical long lines. Aborting." >&2
 		exit 1
 	fi
 fi
