@@ -1330,6 +1330,63 @@ def test_plan_autopilot_status_issue_is_a_tracker() -> None:
 	assert ipa.blocked_latch(stalled_decision, None, NOW, _settings()) == "stalled_pipeline:ai:plan-decision"
 
 
+NO_WAIT_DECISION_BODY = "\n".join([
+	"The plan autopilot could not refresh `docs/plans/x.md` without a decision.",
+	"",
+	"Auto-decided: Q2. The plan autopilot picked each question's RECOMMENDED option.",
+	"Waiting for you: none. The next audit applies these decisions.",
+	"",
+	"## Questions",
+	"",
+	"Q2: Which gate? A) one B) two (RECOMMENDED)",
+	"",
+	"<!-- ai:plan-decision:v1 plan=docs/plans/x.md -->",
+])
+
+
+def test_plan_decision_waiting_none_gets_unapplied_latch() -> None:
+	"""#12895: a trusted, stale plan-decision issue whose questions were all auto-decided waits on the pipeline."""
+	item = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY)
+	settings = _settings(redacted_repo=False)
+	assert ipa.blocked_latch(item, None, NOW, settings) == ipa.PLAN_DECISION_UNAPPLIED_LATCH == "stalled_pipeline:plan-decision-unapplied"
+	crlf = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY.replace("\n", "\r\n"))
+	assert ipa.blocked_latch(crlf, None, NOW, settings) == ipa.PLAN_DECISION_UNAPPLIED_LATCH
+	# Not stalled yet: no latch at all, as before.
+	fresh = _item(labels=["ai:plan-decision"], updated_at=_iso(1), body=NO_WAIT_DECISION_BODY)
+	assert ipa.blocked_latch(fresh, None, NOW, settings) == ""
+
+
+def test_plan_decision_latch_unchanged_when_waiting_or_redacted() -> None:
+	waiting_body = NO_WAIT_DECISION_BODY.replace(ipa.PLAN_DECISION_NO_WAIT_LINE, "Waiting for you: Q1 (funds, trading behaviour, keys, wallets or accounts).")
+	old = "stalled_pipeline:ai:plan-decision"
+	waiting = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=waiting_body)
+	assert ipa.blocked_latch(waiting, None, NOW, _settings(redacted_repo=False)) == old
+	no_wait = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY)
+	# A redacted repository, or a missing flag, fails closed (D7).
+	assert ipa.blocked_latch(no_wait, None, NOW, _settings(redacted_repo=True)) == old
+	assert ipa.blocked_latch(no_wait, None, NOW, _settings()) == old
+	untrusted = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY, author="mallory", association="NONE")
+	assert ipa.blocked_latch(untrusted, None, NOW, _settings(redacted_repo=False)) == old
+	pr = _item(pr=True, labels=["ai:plan-decision"], updated_at=_iso(48), body=NO_WAIT_DECISION_BODY)
+	assert ipa.blocked_latch(pr, None, NOW, _settings(redacted_repo=False)) == old
+	# The line must be a whole line, not a quote inside one.
+	quoted = _item(labels=["ai:plan-decision"], updated_at=_iso(48), body="> " + ipa.PLAN_DECISION_NO_WAIT_LINE + " (quoted)")
+	assert ipa.blocked_latch(quoted, None, NOW, _settings(redacted_repo=False)) == old
+
+
+def test_plan_decision_unapplied_latch_in_digest_honours_redaction() -> None:
+	"""#12895: the report-building call site passes the repository's redacted flag."""
+	transport = FakeTransport({"user/repos": [], f"repos/{HOST}/issues?state=open": [
+		_issue(9, labels=["ai:plan-decision"], updated_at=_iso(50), body=NO_WAIT_DECISION_BODY)]})
+	raw, _ = _collect(transport)
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	assert [entry["latch"] for entry in digest["blocked"]] == [ipa.PLAN_DECISION_UNAPPLIED_LATCH]
+	for record in raw["repos"]:
+		record["redacted"] = True
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	assert [entry["latch"] for entry in digest["blocked"]] == ["stalled_pipeline:ai:plan-decision"]
+
+
 def test_known_tracker_dropped_from_next_state_and_counted() -> None:
 	digest, state = ipa.classify(_blocked_raw(["ai:needs-human"]), {}, _settings(), now=NOW, log=lambda _line: None)
 	assert f"{HOST}#9" in state["blocked"]

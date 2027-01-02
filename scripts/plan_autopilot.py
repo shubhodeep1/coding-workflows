@@ -266,6 +266,15 @@ DEFAULT_STALE_HOURS = 24
 DECISION_REASK_ENV = "PLAN_AUTOPILOT_DECISION_REASK_HOURS"
 DEFAULT_DECISION_REASK_HOURS = 72
 MAX_DECISION_REASK_HOURS = 720
+# Issue #12895: a complete auto-decided answer set forwarded this many hours ago
+# and still not applied is logged (outcome=unapplied), re-armed and listed in
+# the status report (0 turns the bound off). Default set here (CLAUDE.md §8).
+DECISION_UNAPPLIED_ENV = "PLAN_AUTOPILOT_DECISION_UNAPPLIED_HOURS"
+DEFAULT_DECISION_UNAPPLIED_HOURS = 48
+MAX_DECISION_UNAPPLIED_HOURS = 720
+# State-marker fields of one decision issue (issue #12895).
+AUTO_FORWARDED_FIELD = "auto_forwarded_at"
+AUTO_UNAPPLIED_LOGGED_FIELD = "auto_unapplied_logged_at"
 DECISION_LOG_PREFIX = "PLAN_AUTOPILOT_DECISION"
 # Issue #12671: one line per stored keyword-guard hold released because the
 # current HUMAN_ONLY_GUARD_RE no longer matches its unchanged question.
@@ -487,6 +496,39 @@ def decision_reask_hours_from_env(raw: str | None) -> int:
 		shown = re.sub(r"[^A-Za-z0-9_-]", "", value)[:32]
 		print(f"::warning::{DECISION_REASK_ENV} is invalid (configured='{shown}'; must be an integer 0-{MAX_DECISION_REASK_HOURS}); using {DEFAULT_DECISION_REASK_HOURS}.")
 	return DEFAULT_DECISION_REASK_HOURS
+
+
+def decision_unapplied_hours_from_env(raw: str | None) -> int:
+	"""PLAN_AUTOPILOT_DECISION_UNAPPLIED_HOURS: an integer 0-720 (0 = bound off); otherwise 48 (issue #12895)."""
+	value = (raw or "").strip()
+	if re.fullmatch(r"0|[1-9][0-9]{0,2}", value) and int(value) <= MAX_DECISION_UNAPPLIED_HOURS:
+		return int(value)
+	if value:
+		shown = re.sub(r"[^A-Za-z0-9_-]", "", value)[:32]
+		print(f"::warning::{DECISION_UNAPPLIED_ENV} is invalid (configured='{shown}'; must be an integer 0-{MAX_DECISION_UNAPPLIED_HOURS}); using {DEFAULT_DECISION_UNAPPLIED_HOURS}.")
+	return DEFAULT_DECISION_UNAPPLIED_HOURS
+
+
+def _valid_marker_ts(raw: Any, now: dt.datetime) -> dt.datetime | None:
+	"""A state-marker timestamp, or None when malformed or more than 5 minutes ahead (issue #12895).
+
+	The marker is untrusted: a forged future value is dropped, so it can neither
+	hold the unapplied line back nor repeat it.
+	"""
+	stamp = _parse_ts(raw)
+	if stamp is None or stamp > now + dt.timedelta(minutes=5):
+		return None
+	return stamp
+
+
+def _unapplied_since(entry: Any, now: dt.datetime, hours: int) -> dt.datetime | None:
+	"""When a complete auto answer set was first forwarded, if that is at least ``hours`` ago and not refused."""
+	if hours <= 0 or not isinstance(entry, dict) or entry.get("auto_refused"):
+		return None
+	forwarded_at = _valid_marker_ts(entry.get(AUTO_FORWARDED_FIELD), now)
+	if forwarded_at is None or now - forwarded_at < dt.timedelta(hours=hours):
+		return None
+	return forwarded_at
 
 
 def valid_repo(repo: str) -> bool:
@@ -1805,7 +1847,7 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 		# The auto fields describe one issue: a replaced issue for the same
 		# plan starts clean, and an issue with no comment has no auto comment.
 		if helper is not None and int(before.get("number") or 0) == number:
-			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "human_only_ids", "guard_hold_ids", "member_qids", "auto_refused", "auto_unclassified"):
+			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "human_only_ids", "guard_hold_ids", "member_qids", "auto_refused", "auto_unclassified", AUTO_FORWARDED_FIELD, AUTO_UNAPPLIED_LOGGED_FIELD):
 				if field in before:
 					seen[path][field] = before[field]
 			if count == 0:
@@ -1850,8 +1892,15 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 			if auto["active"]:
 				if not auto["complete"]:
 					# Applied only once every question has an answer, auto or human.
+					# The set is no longer complete, so its unapplied timer stops (#12895).
+					seen[path].pop(AUTO_FORWARDED_FIELD, None)
+					seen[path].pop(AUTO_UNAPPLIED_LOGGED_FIELD, None)
 					held.append(path)
 					continue
+				# Issue #12895: the first forward of the complete auto set starts
+				# the unapplied timer; later forwards keep it.
+				first = _valid_marker_ts(seen[path].get(AUTO_FORWARDED_FIELD), _parse_ts(collected_at) or _now())
+				seen[path][AUTO_FORWARDED_FIELD] = _iso(first) if first is not None else collected_at
 				answers[path] = auto["text"][:MAX_TEXT * 2]
 				questions[path] = decision_questions(str(issue.get("body") or ""))
 				continue
@@ -3152,6 +3201,18 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 			asked_at = str((existing or {}).get("asked_at") or "")
 		known[path] = {"number": number, "comments": int((known.get(path) or {}).get("comments") or 0), "asked_at": asked_at}
 		known[path].update(_auto_decide_write(repo, path, number, auto_plan, existing or {}))
+		if same_questions and not refused and not auto_plan.get("refused") and not known[path].get("auto_refused"):
+			# Issue #12895: the same questions asked again keep the unapplied
+			# timer; changed questions or a refused set start without it.
+			for field in (AUTO_FORWARDED_FIELD, AUTO_UNAPPLIED_LOGGED_FIELD):
+				if field in (existing or {}):
+					known[path][field] = existing[field]
+			if path not in forwarded and auto_plan.get("decided") and not auto_plan.get("waiting"):
+				# A complete auto set asked again but not forwarded this run
+				# (the collect skip on an unchanged comment count, or state
+				# written before the timer existed): the next collect re-reads
+				# the comments, forwards the set and starts its timer.
+				known[path]["comments"] = -1
 		# Logged only once the issue and state entry are written, and only for
 		# a release this run did not hold again (truncated or refused).
 		for qid in released:
@@ -3225,7 +3286,25 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 			# No earlier window stays empty (every trusted answer counts): the
 			# collect time would postdate the answer and drop it.
 			known[path] = dict(known[path], comments=-1, asked_at=str(before.get("asked_at") or known[path].get("asked_at") or ""))
-	return {"decision_issues": known, "opened": opened, "closed": closed, "applied": applied, "suppressed": sorted(suppressed)}
+	# Issue #12895: a complete auto answer set forwarded at least the bound ago
+	# that the audit did not apply is logged once per bound, and the next
+	# collect re-reads the comments so the set is forwarded again. A plan asked
+	# again counts too: it keeps its timer only when this run neither forwarded
+	# nor refused its set (a refused or changed set carries no timer).
+	unapplied_hours = decision_unapplied_hours_from_env(os.environ.get(DECISION_UNAPPLIED_ENV))
+	unapplied_now = _now()
+	unapplied: list[str] = []
+	for path in sorted(known):
+		entry = known[path]
+		if _unapplied_since(entry, unapplied_now, unapplied_hours) is None:
+			continue
+		logged_at = _valid_marker_ts(entry.get(AUTO_UNAPPLIED_LOGGED_FIELD), unapplied_now)
+		if logged_at is not None and unapplied_now - logged_at < dt.timedelta(hours=unapplied_hours):
+			continue
+		decision_log_line("unapplied", "auto_complete_not_applied", path, entry.get("number"))
+		known[path] = dict(entry, comments=-1, **{AUTO_UNAPPLIED_LOGGED_FIELD: _iso(unapplied_now)})
+		unapplied.append(path)
+	return {"decision_issues": known, "opened": opened, "closed": closed, "applied": applied, "suppressed": sorted(suppressed), "unapplied": unapplied}
 
 
 def cmd_decisions(args: argparse.Namespace) -> int:
@@ -3579,6 +3658,13 @@ def render_report(state: dict[str, Any], outcome: str, reason: str, data: dict[s
 	pending = (state.get("decisions") or {}).get("decision_issues") or data.get("decision_issues") or {}
 	if pending:
 		lines += ["## Decisions pending", ""] + [f"- `{p}` — #{v.get('number')}{_auto_report_suffix(v)}" for p, v in sorted(pending.items()) if isinstance(v, dict)] + [""]
+		# Issue #12895: complete auto answer sets forwarded at least the bound
+		# ago and still not applied (computed from the entries, every run).
+		unapplied_hours = decision_unapplied_hours_from_env(os.environ.get(DECISION_UNAPPLIED_ENV))
+		stuck = [(p, v, _unapplied_since(v, now, unapplied_hours)) for p, v in sorted(pending.items())]
+		stuck_lines = [f"- `{p}` — #{v.get('number')}: auto answers forwarded since {_iso(since)}, not applied yet" for p, v, since in stuck if since is not None]
+		if stuck_lines:
+			lines += ["## Decisions not applied", ""] + stuck_lines + [""]
 	pr = (state.get("apply") or {}).get("pr_number")
 	lines.append(f"Maintenance PR: {'#' + str(pr) if pr else 'none'}")
 	dispatch = state.get("dispatch") or {}

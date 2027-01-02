@@ -137,7 +137,10 @@ scan and ledger honour only that many ``state=done`` resets),
 
 Log lines (never a title or body; redacted repositories as ``private:<hash>#<n>``):
 ``ISSUE_PR_AUDIT_HOLD item=<display> fix=<ref|operator-step> outcome=placed|exists|met|failed|unmet|overdue|skipped reason=<token>``,
-``ISSUE_PR_AUDIT_ACT op=operator_step|approval_step item=<display> outcome=upserted|failed|skipped reason=<token>``,
+``ISSUE_PR_AUDIT_ACT op=operator_step|approval_step item=<display> outcome=upserted|failed|skipped reason=<token>``
+(``reason=no_owner_question`` (#12895): an operator step on a trusted ``ai:plan-decision``
+issue whose body says ``Waiting for you: none.``, or whose step names a ``Q<n>`` the whole
+body's ``## Questions`` section does not ask; refused before any read or write),
 ``ISSUE_PR_AUDIT_ACT outcome=skipped reason=<token>``,
 ``ISSUE_PR_AUDIT_ACT op=act_items placed= met= failed= unmet= overdue= operator_steps= approvals= capped=``,
 ``ISSUE_PR_AUDIT_ACT op=history reads= capped= failed= pages=``.
@@ -195,6 +198,12 @@ APPROVAL_FALLBACK = (
 	"Read the guard comment on the item, then either clear its gate label and redispatch it to continue, "
 	"or close it to reject the change."
 )
+# #12895: plan-decision issues (scripts/plan_autopilot.py decision_body).
+PLAN_DECISION_LABEL = "ai:plan-decision"
+PLAN_DECISION_MARKER_LINE_RE = re.compile(r"^<!-- ai:plan-decision:v1 plan=docs/plans/[A-Za-z0-9._-]{1,200}\.md -->$")
+# A question ID in the step text or anywhere in the body's `## Questions`
+# section (lenient on the body side, so a real question is never missed).
+STEP_QUESTION_ID_RE = re.compile(r"\bQ([1-9][0-9]{0,2})\b")
 FIX_ISSUE_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]{0,8})$")
 PIN_USES_RE_TEMPLATE = r"uses:\s*['\"]?{host}/[^@\s'\"]+@([0-9a-f]{{40}})\b"
 CONSUMER_POLL_WORKFLOW = ".github/workflows/ai-orchestrate-poll.yml"
@@ -241,6 +250,33 @@ def _model_line(text: Any, limit: int) -> str:
 def _model_block(text: Any, limit: int) -> str:
 	cleaned = act.clean_model_text(act.rewrite_auto_close(text if isinstance(text, str) else ""), multiline=True)
 	return cleaned[:limit].rstrip()
+
+
+def _plan_decision_no_owner_question(entry: dict[str, Any], step_in: dict[str, Any]) -> bool:
+	"""True when an operator step on a plan-decision issue asks the owner nothing real (#12895).
+
+	Only a non-PR, non-redacted entry by a trusted author (the digest body is
+	empty otherwise) with the ``ai:plan-decision`` label counts. True when the
+	body carries the exact no-wait line, or when the body is whole (its last
+	line is the decision marker; the digest cuts bodies at ``ipa.BODY_MAX``)
+	and the step names a ``Q<n>`` the ``## Questions`` section does not ask.
+	"""
+	if entry.get("is_pr") or entry.get("redacted") is not False or entry.get("trusted_author") is not True:
+		return False
+	if PLAN_DECISION_LABEL not in _labels_of(entry):
+		return False
+	body = entry.get("body") if isinstance(entry.get("body"), str) else ""
+	lines = [line.strip() for line in body.replace("\r\n", "\n").split("\n")]
+	if ipa.PLAN_DECISION_NO_WAIT_LINE in lines:
+		return True
+	filled = [line for line in lines if line]
+	if not filled or not PLAN_DECISION_MARKER_LINE_RE.match(filled[-1]) or "## Questions" not in lines:
+		return False
+	section = "\n".join(lines[lines.index("## Questions") + 1:-1])
+	asked = {match.group(1) for match in STEP_QUESTION_ID_RE.finditer(section)}
+	step_text = " ".join(str(step_in.get(key) or "") for key in ("title", "instructions"))
+	named = {match.group(1) for match in STEP_QUESTION_ID_RE.finditer(step_text)}
+	return bool(named - asked)
 
 
 def hold_marker(number: int, fix: str, cycle: int, state: str = "") -> str:
@@ -778,6 +814,12 @@ class ItemsRun:
 			if not _model_line(step_in.get("title"), ipa.ACTION_TITLE_MAX) or not _model_block(step_in.get("instructions"), ipa.ACTION_INSTRUCTIONS_MAX):
 				self.log(f"ISSUE_PR_AUDIT_ACT op=operator_step item={entry['display']} outcome=skipped reason=step_invalid")
 				self.record(entry, "operator_step", "skipped", "step_invalid")
+				return False
+			if _plan_decision_no_owner_question(entry, step_in):
+				# #12895: the decision needs no owner answer (all auto-decided) or
+				# the step names a question the issue does not ask.
+				self.log(f"ISSUE_PR_AUDIT_ACT op=operator_step item={entry['display']} outcome=skipped reason=no_owner_question")
+				self.record(entry, "operator_step", "skipped", "no_owner_question")
 				return False
 		elif kind == "fix_issue":
 			fix = self.resolve_fix(str(action.get("cause") or ""), digest, act_issues, today_name)
