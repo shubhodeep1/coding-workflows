@@ -253,6 +253,11 @@ CI_BUDGET_ISSUE_MARKER = "<!-- ai:ci-budget:v1 "
 # imported. Anchored to a whole body line; honoured only for a trusted author.
 AUDIT_PLAN_DECISION_MARKER_RE = re.compile(r"^<!-- ai:plan-decision:v1 plan=(docs/plans/[A-Za-z0-9._-]{1,200}\.md) -->[ \t]*\r?$", re.MULTILINE)
 PLAN_DECISION_LABEL = "ai:plan-decision"
+# #12895: the line decision_body in scripts/plan_autopilot.py writes when every
+# question was auto-decided (copied, not imported; a test guards the drift).
+# Such an issue waits on the pipeline, not on its owner.
+PLAN_DECISION_NO_WAIT_LINE = "Waiting for you: none. The next audit applies these decisions."
+PLAN_DECISION_UNAPPLIED_LATCH = "stalled_pipeline:plan-decision-unapplied"
 # Unblock-judge fix-up issue marker (scripts/unblock_actions.py).
 UNBLOCK_FIXUP_MARKER_PREFIX = "<!-- ai:unblock-fixup:v1 item="
 # First body line of an unblock-judge follow-up issue (scripts/unblock_actions.py).
@@ -1922,6 +1927,24 @@ def is_queued_latch(latch: str) -> bool:
 	return bool(latch) and latch.startswith(QUEUED_LATCH_PREFIX)
 
 
+def _plan_decision_no_owner_wait(item: dict[str, Any], settings: dict[str, Any]) -> bool:
+	"""A trusted ``ai:plan-decision`` issue whose body says nothing waits for the owner (#12895).
+
+	Fails closed: pull requests, a missing or true ``redacted_repo`` flag (D7:
+	body-derived facts about a private item stay out of the public report),
+	unlabelled issues and untrusted authors (the ``_plan_decision_identity``
+	trust rule) return False.
+	"""
+	if item.get("is_pr") or settings.get("redacted_repo") is not False:
+		return False
+	if PLAN_DECISION_LABEL not in (item.get("labels") or []):
+		return False
+	if not is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return False
+	body = str(item.get("body") or "").replace("\r\n", "\n")
+	return any(line.strip() == PLAN_DECISION_NO_WAIT_LINE for line in body.split("\n"))
+
+
 def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.datetime, settings: dict[str, Any]) -> str:
 	"""Why an open item is blocked with no path to completion; ``""`` when it is not.
 
@@ -1965,6 +1988,9 @@ def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.d
 			if (now - hold_at) < dt.timedelta(hours=queued_max_hours):
 				return WIP_CAP_QUEUED_LATCH
 			return WIP_CAP_STALLED_LATCH
+	if _plan_decision_no_owner_wait(item, settings):
+		# #12895: every question was auto-decided; the pipeline owes the apply.
+		return PLAN_DECISION_UNAPPLIED_LATCH
 	return "stalled_pipeline:" + ",".join(pipeline)
 
 
@@ -2243,7 +2269,7 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 			if log_budget <= 0:
 				break
 			key = item_key(item["repo"], item["number"])
-			latch = blocked_latch(item, details.get(key), now, {**settings, "pipeline_login": pipeline_login})
+			latch = blocked_latch(item, details.get(key), now, {**settings, "pipeline_login": pipeline_login, "redacted_repo": bool(record.get("redacted"))})
 			state_key = item_key(record["display"], item["number"])
 			# A silent autopilot (#12684) has no run log to read.
 			if not latch or is_queued_latch(latch) or latch == AUTOPILOT_SILENT_LATCH or (isinstance(known.get(state_key), dict) and known[state_key].get("fingerprint") == blocked_fingerprint(item, latch)):
@@ -2578,7 +2604,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		for item in record.get("open") or []:
 			key = item_key(item["repo"], item["number"])
 			detail = details.get(key)
-			latch = blocked_latch(item, detail, now, signal_settings)
+			latch = blocked_latch(item, detail, now, {**signal_settings, "redacted_repo": redacted})
 			if not latch:
 				if item.get("state") == "open" and NEVER_BLOCKED_LABEL not in (item.get("labels") or []) and is_tracker_item(item, settings):
 					trackers += 1
