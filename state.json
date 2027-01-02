@@ -22,26 +22,6 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12930,
-      "head_branch": "ai/issue-12930",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53301932899",
-      "issue_status": "merged",
-      "local_id": "plan-autopilot-apply-unexpected-reason",
-      "phase": "ai:merged",
-      "run_id": 53301932899,
-      "run_status": "in_progress",
-      "started_at": "2027-01-02T13:10:22Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1264,
-        "total": 1268
-      },
-      "tracking_issue": 12927,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
       "github_issue": 12931,
       "head_branch": "ai/issue-12931",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53299859961",
@@ -77,14 +57,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-02T13:42:28Z",
+  "tick_at": "2027-01-02T13:49:11Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 3,
     "tokens": {
-      "input": 62,
-      "output": 19221,
-      "total": 19283
+      "input": 58,
+      "output": 17957,
+      "total": 18015
     },
     "tracking_issues": 2
   },
