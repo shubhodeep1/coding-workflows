@@ -45,7 +45,8 @@ from pathlib import Path
 
 # Issue #12039: the reasons the review gate re-arms a terminal head for one
 # more review. Anything else is treated as no re-arm (fail closed).
-ALLOWED_REARM_REASONS = ("force_review", "final_ci_failed", "stall_retrigger")
+# Issue #12765: security_hold_resume is the security-hold sweep's dispatch.
+ALLOWED_REARM_REASONS = ("force_review", "final_ci_failed", "stall_retrigger", "security_hold_resume")
 
 
 def bool_to_env(value: bool) -> str:

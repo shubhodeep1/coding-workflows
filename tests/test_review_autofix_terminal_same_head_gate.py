@@ -524,3 +524,154 @@ def test_gate_mergeable_retry_runs_before_the_same_head_checks() -> None:
 	assert "exit 1" not in block
 	# The existing mergeable_not_true answers stay.
 	assert "reason=mergeable_not_true" in gate
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: a security-hold sweep dispatch re-arms one review
+# ---------------------------------------------------------------------------
+
+
+def _security_hold_dispatch(created_at: str, *, author: str = MARKER_AUTHOR_LOGIN, author_type: str = "User", head: str = HEAD, comment_id: int = 51) -> dict[str, object]:
+	return {"id": comment_id, "author_login": author, "author_type": author_type, "created_at": created_at,
+		"body": f"Scheduled a full review of this head.\n\n<!-- ai:security-hold-dispatch:v1 head={head} followup=900 tracker=0 attempt=1 -->"}
+
+
+def _run_parser_security_hold(comments: list[dict[str, object]], security_hold_comments: list[dict[str, object]]) -> dict[str, str]:
+	old = os.environ.get("SECURITY_HOLD_DISPATCH_COMMENTS_JSON")
+	os.environ["SECURITY_HOLD_DISPATCH_COMMENTS_JSON"] = json.dumps(security_hold_comments)
+	try:
+		return _run_parser(comments, HEAD)
+	finally:
+		if old is None:
+			os.environ.pop("SECURITY_HOLD_DISPATCH_COMMENTS_JSON", None)
+		else:
+			os.environ["SECURITY_HOLD_DISPATCH_COMMENTS_JSON"] = old
+
+
+def test_parser_security_hold_dispatch_after_terminal_marker_rearms() -> None:
+	for created_at in (TERMINAL_TIME, "2026-09-12T16:30:00Z"):
+		for author, author_type in ((MARKER_AUTHOR_LOGIN, "User"), ("github-actions[bot]", "Bot")):
+			decision = _run_parser_security_hold(_terminal_comments(), [_security_hold_dispatch(created_at, author=author, author_type=author_type)])
+			assert decision["terminal"] == "false" and decision["security_hold_resume"] == "true", (created_at, author)
+			assert decision["stall_retrigger"] == "false" and decision["final_ci_failed"] == "false"
+
+
+def test_parser_security_hold_dispatch_that_cannot_rearm() -> None:
+	assert _run_parser(_terminal_comments(), HEAD)["security_hold_resume"] == "false"
+	for comment in (
+		_security_hold_dispatch("2026-09-12T15:00:00Z"),
+		_security_hold_dispatch("2026-09-12T16:30:00Z", author="mallory"),
+		_security_hold_dispatch("2026-09-12T16:30:00Z", author="github-actions[bot]", author_type="User"),
+		_security_hold_dispatch("2026-09-12T16:30:00Z", head=OTHER_HEAD),
+		dict(_security_hold_dispatch("2026-09-12T16:30:00Z"), body=_security_hold_dispatch("x")["body"] + "\ntrailing footer"),
+	):
+		decision = _run_parser_security_hold(_terminal_comments(), [comment])
+		assert decision["terminal"] == "true" and decision["security_hold_resume"] == "false", comment
+	# The re-armed review's output (an editor summary from the pipeline login) stops it.
+	summary = {"id": 60, "author_login": MARKER_AUTHOR_LOGIN, "author_type": "User", "created_at": "2026-09-12T17:00:00Z",
+		"body": "AI autofix editor summary\n\nChange status:\n- not-edited\n"}
+	decision = _run_parser_security_hold(_terminal_comments(), [_security_hold_dispatch("2026-09-12T16:30:00Z"), summary])
+	assert decision["terminal"] == "true" and decision["security_hold_resume"] == "false"
+
+
+def test_gate_wires_the_security_hold_dispatch_marker() -> None:
+	gate = _gate_block()
+	assert 'or ($b | contains("<!-- ai:security-hold-dispatch:v1 ")) or ($b | contains("<!-- review-autofix-clean:v1 "))' in gate
+	assert 'SECURITY_HOLD_DISPATCH_COMMENTS_JSON="${terminal_security_hold_comments_json}"' in gate
+	assert 'terminal_no_skip_reason=" reason=security_hold_resume"' in gate
+	assert '"${terminal_stall_retrigger}" "${terminal_security_hold_resume}")"' in gate
+	assert gate.index('terminal_no_skip_reason=" reason=stall_retrigger"') < gate.index('terminal_no_skip_reason=" reason=security_hold_resume"')
+	restore = (REPO_ROOT / "scripts" / "review_autofix_step_restore_partial_resume.sh").read_text(encoding="utf-8")
+	assert '"stall_retrigger", "security_hold_resume")' in restore
+
+
+def test_partial_finalize_rearm_allowlist_matches_restore_step() -> None:
+	# Issue #12765: a security_hold_resume re-armed round must keep its
+	# rearm_reason in the partial marker (same-head prune, no second re-arm).
+	import ast
+	import re as _re
+	restore = (REPO_ROOT / "scripts" / "review_autofix_step_restore_partial_resume.sh").read_text(encoding="utf-8")
+	finalize = (REPO_ROOT / "scripts" / "review_autofix_step_partial_finalize.sh").read_text(encoding="utf-8")
+	allowed = ast.literal_eval(_re.search(r"ALLOWED_REARM_REASONS = (\([^)]*\))", restore).group(1))
+	body = finalize[finalize.index("def rearm_reason(name: str) -> str:"):]
+	body = body[: body.index("\n\n\n")]
+	finalize_allowed = ast.literal_eval(_re.search(r"raw in (\([^)]*\))", body).group(1))
+	assert set(finalize_allowed) == set(allowed)
+	assert "security_hold_resume" in finalize_allowed
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: a security-hold resume review is never narrowed to a delta
+# ---------------------------------------------------------------------------
+
+def _security_hold_full_review_block() -> str:
+	gate = (REPO_ROOT / "scripts" / "review_autofix_step_evaluate_gate.sh").read_text(encoding="utf-8")
+	start = gate.index("# ----- Security-hold resume review runs in full (issue #12765) -----")
+	end = gate.index('echo "should_run=${SHOULD_RUN}" >> "${GITHUB_OUTPUT}"', start)
+	return gate[start:end]
+
+
+def _run_security_hold_full_review(tmp_path: Path, comments: list[dict[str, object]], **env_overrides: str) -> subprocess.CompletedProcess[str]:
+	comments_file = tmp_path / "gate_comments.json"
+	comments_file.write_text(json.dumps(comments), encoding="utf-8")
+	fetch_log = tmp_path / "helper_calls.log"
+	preamble = (
+		"set -euo pipefail\n"
+		'gate_marker_fetch_state="pending"\ngate_marker_author_login=""\n'
+		f'gate_marker_comments_file="{comments_file}"\n'
+		"gate_fetch_marker_comments()\n{\n"
+		'  gate_marker_fetch_state="ok"\n'
+		f'  gate_marker_author_login="{MARKER_AUTHOR_LOGIN}"\n'
+		"}\n"
+	)
+	# Stub the head-gate helper: it would verify a repair / resolve head.
+	helper_dir = tmp_path / ".codex-head-gate-src" / "scripts"
+	helper_dir.mkdir(parents=True, exist_ok=True)
+	(helper_dir / "review_head_gate.sh").write_text(
+		f'echo "$1" >> "{fetch_log}"\n'
+		f'[ "$1" = final-ci-repair ] && echo "final_ci_repair_from={OTHER_HEAD}"\n'
+		f'[ "$1" = merge-resolve ] && echo "merge_resolve_from={OTHER_HEAD}"\n'
+		"exit 0\n",
+		encoding="utf-8",
+	)
+	env = {
+		**os.environ, "SHOULD_RUN": "true", "FINAL_CI_REPAIR": "false", "HEAD_GATE_HELPER_VERIFIED": "true",
+		"PR_NUMBER": "42", "REPOSITORY": "o/r", "pr_head_sha_gate": HEAD, "pr_base_ref_gate": "main",
+		"TERMINAL_REARM_REASON": "",
+	}
+	env.update(env_overrides)
+	script = preamble + _security_hold_full_review_block() + 'echo "DIFF_BASE=${REVIEW_DIFF_BASE_SHA} REMERGE=${REVIEW_REMERGE_HEAD}"\n'
+	return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
+
+
+def _repair_marker() -> dict[str, object]:
+	return {"id": 70, "author_login": MARKER_AUTHOR_LOGIN, "author_type": "User", "created_at": "2026-09-12T14:00:00Z",
+		"body": f"x\n\n<!-- ai:final-ci-repair:v1 pr=42 from={OTHER_HEAD} repair={HEAD} attempt=1 -->"}
+
+
+def test_security_hold_resume_review_skips_the_delta_and_remerge_diff(tmp_path: Path) -> None:
+	# Without a dispatch marker a verified repair head keeps its delta review.
+	plain = _run_security_hold_full_review(tmp_path, [_repair_marker()])
+	assert f"DIFF_BASE={OTHER_HEAD} REMERGE=" in plain.stdout
+	assert "op=gate_full_review" not in plain.stdout
+	for author, author_type in ((MARKER_AUTHOR_LOGIN, "User"), ("github-actions[bot]", "Bot")):
+		resumed = _run_security_hold_full_review(tmp_path, [_repair_marker(), _security_hold_dispatch("2026-09-12T16:30:00Z", author=author, author_type=author_type)])
+		assert "DIFF_BASE= REMERGE=" in resumed.stdout, author
+		assert f"UNREACHABLE_SECURITY_HOLD op=gate_full_review pr=42 head={HEAD} reason=security_hold_resume" in resumed.stdout
+	# The terminal re-arm reason alone is enough.
+	rearmed = _run_security_hold_full_review(tmp_path, [_repair_marker()], TERMINAL_REARM_REASON="security_hold_resume")
+	assert "DIFF_BASE= REMERGE=" in rearmed.stdout
+
+
+def test_security_hold_resume_that_does_not_force_a_full_review(tmp_path: Path) -> None:
+	summary = {"id": 60, "author_login": MARKER_AUTHOR_LOGIN, "author_type": "User", "created_at": "2026-09-12T17:00:00Z",
+		"body": "AI autofix editor summary\n\nChange status:\n- not-edited\n"}
+	for comments in (
+		# The resume review already ran (its editor summary follows the marker).
+		[_repair_marker(), _security_hold_dispatch("2026-09-12T16:30:00Z"), summary],
+		# Untrusted author, another head.
+		[_repair_marker(), _security_hold_dispatch("2026-09-12T16:30:00Z", author="mallory")],
+		[_repair_marker(), _security_hold_dispatch("2026-09-12T16:30:00Z", head=OTHER_HEAD)],
+	):
+		res = _run_security_hold_full_review(tmp_path, comments)
+		assert f"DIFF_BASE={OTHER_HEAD} REMERGE=" in res.stdout, comments
