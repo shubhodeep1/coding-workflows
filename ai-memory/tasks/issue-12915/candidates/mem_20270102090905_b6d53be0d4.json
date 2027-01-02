@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12915,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12915\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12919\",\"pr_number\":12919,\"branch\":\"ai/issue-12915\",\"run_id\":\"53274436119\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53274436119\",\"changed_files\":[\"agents.d/12915-tg-group-pool-receiver-shapes.md\",\"changelog.d/12915-tg-group-pool-receiver-shapes.md\",\"scripts/templates/tg_group_pool_common.md\",\"scripts/templates/tg_group_pool_daily.md\",\"scripts/templates/tg_group_pool_hourly.md\",\"scripts/templates/tg_group_pool_weekly.md\",\"scripts/tg_group_pool.py\",\"scripts/tg_group_pool.sh\",\"tests/test_tg_group_pool.py\"]}",
+  "fingerprint": "caa2f2839246c2a2aa7ec6b2a4b25b07f4f088e41e70e874949534c7d2623429",
+  "lineage": {
+    "issue_number": 12915,
+    "parent_ids": [],
+    "pr_number": 12919,
+    "run_id": "53274436119",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53274436119",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12919"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270102090905_b6d53be0d4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12915,
+    "level": "run",
+    "pr_number": 12919,
+    "run_id": "53274436119"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12915: https://github.com/shubhodeep1/coding-workflows/pull/12919",
+  "timestamps": {
+    "created_at": "2027-01-02T09:09:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
