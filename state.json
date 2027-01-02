@@ -1,11 +1,41 @@
 {
   "deferred": [],
-  "running": [],
+  "running": [
+    {
+      "github_issue": 12931,
+      "head_branch": "ai/issue-12931",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53299859961",
+      "issue_status": "done",
+      "local_id": "codex-version-default-parity",
+      "phase": "ai:done",
+      "run_id": 53299859961,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T12:51:12Z",
+      "substate": "StreamingTurn",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12931,
+      "head_branch": "ai/issue-12931",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53299860046",
+      "issue_status": "done",
+      "local_id": "codex-version-default-parity",
+      "phase": "ai:done",
+      "run_id": 53299860046,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T12:51:12Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "CI quick"
+    }
+  ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-02T12:49:18Z",
+  "tick_at": "2027-01-02T13:11:55Z",
   "totals": {
     "deferred": 0,
-    "running": 0,
+    "running": 2,
     "tokens": {
       "input": 0,
       "output": 0,
