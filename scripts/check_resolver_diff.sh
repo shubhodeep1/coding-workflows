@@ -285,7 +285,8 @@ _resolver_stacked_gate()
 		if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
 			stacked_have_merge_head=1
 		fi
-		stacked_tmpdir="$(mktemp -d)"
+		# errexit is off here (the gate is called on the left of `||`): fail closed.
+		stacked_tmpdir="$(mktemp -d)" || { echo "::error::Stacked-line check could not create a temp dir; rejecting the resolution." >&2; return 1; }
 		trap 'rm -rf "${stacked_tmpdir}"' EXIT
 		stacked_failed=0
 		for candidate in "${stacked_candidates[@]}"; do

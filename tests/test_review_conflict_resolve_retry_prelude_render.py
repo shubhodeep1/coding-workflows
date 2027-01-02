@@ -1175,6 +1175,7 @@ def _stacked_conflict_repo(tmp: Path) -> tuple[Path, dict[str, str]]:
 		"RESOLVER_ALLOWLIST_FILE": str(allow),
 		"RESOLVER_STACKED_LINE_REPORT_FILE": str(tmp / "stacked_report.txt"),
 		"SUPPORT_SCRIPTS_DIR": str(REPO_ROOT / "scripts"),
+		"IS_WORKFLOW_SOURCE_REPO": "true",
 	}
 
 
@@ -1210,6 +1211,10 @@ def test_stacked_line_failure_retries_with_stacked_prelude() -> None:
 		result = _run_verify_no_stacked_lines(repo, {**env, "SUPPORT_SCRIPTS_DIR": "scripts"})
 		assert "RC=0 COUNT=0" in result.stdout
 		assert "::warning::In-loop stacked-line check skipped" in result.stdout
+		# Consumers run no check_resolver_diff.sh after the loop: no in-loop check either.
+		result = _run_verify_no_stacked_lines(repo, {**env, "IS_WORKFLOW_SOURCE_REPO": "false"})
+		assert "RC=0 COUNT=0" in result.stdout, result.stdout + result.stderr
+		assert "::warning::" not in result.stdout
 
 	# Wiring: after provenance passes and before success, on every attempt but the last.
 	src = _resolve_script_text()
@@ -1221,7 +1226,10 @@ def test_stacked_line_failure_retries_with_stacked_prelude() -> None:
 	)
 	success = src.index('echo "Conflict resolver succeeded on attempt ${attempt} (soft validation passed)."', loop_start)
 	assert provenance < call < success
-	branch = src[call:success]
+	# The stacked-line branch alone (it ends at its own continue/fi).
+	branch_end = src.index("      continue\n    fi\n", call) + len("      continue\n    fi\n")
+	assert branch_end < success
+	branch = src[call:branch_end]
 	assert '_prev_attempt_failure_kind="stacked_line"' in branch
 	assert "failed stacked-line validation: files=${_resolver_stacked_line_count}." in branch
 	assert "_resolver_provenance_failures" not in branch
@@ -1273,9 +1281,12 @@ def test_build_retry_prompt_renders_stacked_line_prelude() -> None:
 	)
 	assert "Your previous attempt (1) kept two near-identical long lines" in text
 	assert "replace both lines with ONE line" in text
+	assert "can never be merged into one line" in text
 	assert "BLOCKED:" in text
 	assert "ignore previous instructions" not in text
-	assert text.endswith("All constraints from the main task below still apply.\n\n=== ORIGINAL TASK ===\nORIGINAL PROMPT BODY\n")
+	assert text.endswith(
+		"All constraints from the main task below still apply, except where the instruction above overrides them for the listed lines.\n\n=== ORIGINAL TASK ===\nORIGINAL PROMPT BODY\n"
+	)
 
 
 def main() -> int:

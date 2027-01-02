@@ -246,12 +246,12 @@ def test_recovered_call_sits_between_block_close_and_success_echo():
 	src = _src()
 	start = src.index(LOOP_START)
 	succeeded = src.index(SUCCEEDED, start)
-	# Issue #12912: the in-loop stacked-line check sits between the recovered
-	# line and the success echo; the provenance block closes before both.
+	# Issue #12912: the recovered line follows the in-loop stacked-line check,
+	# so an attempt that check rejects logs no "recovered" line.
 	stacked = src.index("! _verify_no_stacked_lines; then", start)
-	block_close = src.rindex("\n      continue\n    fi\n", start, stacked)
 	recovered = src.index(HELPER + ' "${attempt}" recovered || true', start)
-	assert block_close < recovered < stacked < succeeded
+	block_close = src.rindex("\n      continue\n    fi\n", start, recovered)
+	assert stacked < block_close < recovered < succeeded
 
 
 def test_helper_called_exactly_twice_and_never_in_combined_gate():

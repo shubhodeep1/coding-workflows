@@ -1462,3 +1462,24 @@ def test_stacked_kind_matches_check_resolver_diff_path_rules(tmp_path):
 	proc = subprocess.run(["bash", "-c", program], env=_env(), capture_output=True, text=True, check=True)
 	assert proc.stdout.split("\n")[: len(paths)] == [stacked_kind(p) for p in paths]
 	assert stacked_kind("README.md") == "doc" and stacked_kind("prompts/mode-x.txt") == "prompt"
+
+
+@pytest.mark.parametrize("reordered", [False, True], ids=["base_order", "ours_edits_swapped"])
+def test_long_doc_line_cluster_keeps_each_sides_edit_order(tmp_path, reordered):
+	# ours inserts X at 200 and Z at 203; theirs replaces 200..203 with Y, so
+	# all three edits form one cluster. Only the two sides' interleaving is
+	# open: ours' own X and Z must stay in base order.
+	x, z, y = _OURS_CLAUSE[:6], _OURS_CLAUSE[6:], _THEIRS_CLAUSE
+	ours = _LONG_WORDS[:200] + x + _LONG_WORDS[200:203] + z + _LONG_WORDS[203:]
+	theirs = _LONG_WORDS[:200] + y + _LONG_WORDS[203:]
+	middle = z + y + x if reordered else x + y + z
+	merged = _long_line(_LONG_WORDS[:200] + middle + _LONG_WORDS[203:])
+	assert len(merged) > 4096
+	repo = _long_doc_repo(tmp_path, ours=ours, theirs=theirs)
+	proc, _report = _run_check(repo, ["README.md"], {"README.md": _readme(merged)}, combined=True)
+	if reordered:
+		assert _result(proc)[0] == 1, proc.stdout
+		assert {row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")} == {"bounds"}
+	else:
+		assert _result(proc) == (0, 0), proc.stdout
+		assert "combined_accepted=1 new_lines=1" in proc.stdout
