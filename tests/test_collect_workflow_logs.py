@@ -9970,6 +9970,80 @@ def test_collector_gh_reserve_gates_pat_budget_archives():
 	assert "0 archives unavailable" in report
 
 
+def test_collector_gh_reserve_export_keeps_failed_and_cancelled_runs():
+	# Export-only runs the notable-log pass left "not_selected": below the
+	# reserve only the success is skipped; failed and cancelled are fetched.
+	runs = [
+		{
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"event": "push",
+			"run_attempt": 1,
+			"workflow_family": "implement",
+			"conclusion": conclusion,
+			"duration_seconds": 10,
+			"created_at": "2026-04-10T12:00:00Z",
+			"jobs_fetch_status": "not_required",
+			"log_download_status": "not_selected",
+		}
+		for run_id, conclusion in ((701, "failure"), (702, "cancelled"), (703, "success"))
+	]
+	guard = collector._CollectorReserveGuard("", 1000)
+	guard.remaining = 5
+	buffer = io.BytesIO()
+	with zipfile.ZipFile(buffer, "w") as archive:
+		archive.writestr("1_build.txt", "log\n")
+	with tempfile.TemporaryDirectory(prefix="collector-reserve-export-test-") as td:
+		with patch.object(collector, "_fetch_run_log_archive", return_value=buffer.getvalue()) as archives:
+			collector.export_categorized_logs(
+				Path(td) / "logs", runs, max_log_runs=10, token="", errors=[],
+				log_archive_cache={}, reserve_guard=guard,
+			)
+	fetched = {call.args[1] for call in archives.call_args_list}
+	assert {701, 702} <= fetched
+	assert 703 not in fetched
+	statuses = {run["run_id"]: run["log_download_status"] for run in runs}
+	assert statuses[701] != "skipped_budget_reserve"
+	assert statuses[702] != "skipped_budget_reserve"
+	assert statuses[703] == "skipped_budget_reserve"
+
+
+def test_collector_gh_reserve_uses_the_lower_header_budget():
+	# /rate_limit can report a used-up core allowance as healthy (issue
+	# #11866): the x-ratelimit headers of a normal REST call win when lower.
+	def fake(rate_limit_remaining, header_result):
+		def fake_gh_api_json(endpoint: str, **kwargs: object):
+			if endpoint == "rate_limit":
+				return {"resources": {"core": {"remaining": rate_limit_remaining}}}
+			assert endpoint == "repos/owner/repo" and kwargs.get("include_response_meta") is True
+			if isinstance(header_result, Exception):
+				raise header_result
+			return {}, {"status_code": 200, "headers": header_result}
+		return fake_gh_api_json
+
+	cases = (
+		({"x-ratelimit-resource": "core", "x-ratelimit-remaining": "0"}, 0, "below_reserve"),
+		({"x-ratelimit-resource": "core", "x-ratelimit-remaining": "4000"}, 3901, "ok"),
+		({"x-ratelimit-resource": "search", "x-ratelimit-remaining": "0"}, 3901, "ok"),
+		(RuntimeError("gh api failed (exit=1): HTTP 403: API rate limit exceeded for user ID 1."), 0, "below_reserve"),
+		(RuntimeError("gh api failed (exit=1): HTTP 502"), 3901, "ok"),
+	)
+	for header_result, expected, outcome in cases:
+		guard = collector._CollectorReserveGuard("", 1000)
+		stderr = io.StringIO()
+		with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo"}):
+			with patch.object(collector, "gh_api_json", fake(3901, header_result)), patch("sys.stderr", stderr):
+				guard.refresh()
+		assert guard.remaining == expected, header_result
+		assert f"COLLECTOR_GH_RESERVE outcome={outcome} remaining={expected} reserve=1000" in stderr.getvalue()
+	# No GITHUB_REPOSITORY: only /rate_limit is read.
+	guard = collector._CollectorReserveGuard("", 1000)
+	with patch.dict(os.environ, {"GITHUB_REPOSITORY": ""}):
+		with patch.object(collector, "gh_api_json", fake(3901, AssertionError("no header read"))), patch("sys.stderr", io.StringIO()):
+			guard.refresh()
+	assert guard.remaining == 3901
+
+
 def main() -> int:
 	# Same isolation as the autouse fixture, for this non-pytest runner.
 	os.environ.setdefault("COLLECTOR_GH_RESERVE_CALLS", "0")

@@ -109,7 +109,7 @@ _memory_clone_detail_category()
 	fi
 	# 401/403 count only in an HTTP/error-status context, as in
 	# _memory_stderr_category.
-	if LC_ALL=C grep -qE 'Authentication failed|([Ee]rror|[Hh][Tt][Tt][Pp][/0-9.]*|[Ss]tatus|code)[: ]*40[13]([^0-9]|$)|(^|[^0-9])(401 [Uu]nauthorized|403 [Ff]orbidden)|could not read Username|could not read Password|terminal prompts disabled' "${clone_err_path}" 2>/dev/null; then
+	if LC_ALL=C grep -qE 'Authentication failed|([Ee]rror|[Hh][Tt][Tt][Pp][/0-9.]*|[Ss]tatus|code)[: ]*40[13]([^0-9]|$)|(^|[^0-9])(401 [Uu]nauthorized|403 [Ff]orbidden)|could not read Username|could not read Password|terminal prompts disabled|Permission denied \(publickey' "${clone_err_path}" 2>/dev/null; then
 		printf 'auth\n'
 	elif LC_ALL=C grep -qE 'Remote branch .* not found|Repository not found|does not appear to be a git repository' "${clone_err_path}" 2>/dev/null; then
 		printf 'not_found\n'

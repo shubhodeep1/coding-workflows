@@ -887,7 +887,8 @@ implement_prepush_test_gate_remediation_precheck()
 	esac
 	# Done-check targets would drive repair turns: main re-runs this prep.
 	if implement_prepush_test_gate_persist_enabled; then
-		implement_prepush_test_gate_acceptance_prep
+		# stderr dropped here only: main re-runs the prep and logs it there.
+		implement_prepush_test_gate_acceptance_prep 2>/dev/null
 		[ -z "${gate_acceptance_tests:-}" ] || return 1
 	fi
 	return 0

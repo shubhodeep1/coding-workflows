@@ -1684,7 +1684,9 @@ class _CollectorReserveGuard:
     """Cached view of the PAT core budget for gating optional fetches.
 
     Input: the collector's existing token and the reserve floor. Cost: one
-    gh api rate_limit call per refresh() (free against the REST limit); with
+    gh api rate_limit call per refresh() (free against the REST limit) plus,
+    when GITHUB_REPOSITORY is set, one GET repos/<repo> header read (one core
+    call; the lower remaining count wins, issue #11866); with
     reserve 0 there are no calls and no log line. Fail open: any read or
     parse failure caches None, so below_reserve() stays False.
     """
@@ -1710,6 +1712,12 @@ class _CollectorReserveGuard:
                 remaining = value
         except Exception:  # noqa: BLE001
             remaining = None
+        # /rate_limit can report a used-up core allowance as healthy
+        # (agents.md, issue #11866), so the lower of it and the headers of
+        # one normal REST call is used; either read alone still counts.
+        header_remaining = self._core_remaining_from_headers()
+        if header_remaining is not None:
+            remaining = header_remaining if remaining is None else min(remaining, header_remaining)
         self.remaining = remaining
         if remaining is None:
             outcome = "unavailable"
@@ -1722,6 +1730,29 @@ class _CollectorReserveGuard:
             f"remaining={remaining if remaining is not None else 'unknown'} reserve={self.reserve}",
             file=sys.stderr,
         )
+
+    def _core_remaining_from_headers(self) -> int | None:
+        """Core calls left from the x-ratelimit-* headers of GET repos/<GITHUB_REPOSITORY>.
+
+        One core call per refresh (a refused call uses up nothing). A
+        primary-limit refusal counts as 0 left. None (fail open) when
+        GITHUB_REPOSITORY is unset or invalid, the headers are not the core
+        resource, or the read fails otherwise.
+        """
+        repo = str(os.getenv("GITHUB_REPOSITORY", "") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+            return None
+        try:
+            result = gh_api_json(f"repos/{repo}", token=self.token, retries=1, include_response_meta=True)
+        except Exception as exc:  # noqa: BLE001
+            return 0 if _is_primary_rate_limit_text(str(exc)) else None
+        if not isinstance(result, tuple) or len(result) != 2 or not isinstance(result[1], dict):
+            return None
+        headers = result[1].get("headers")
+        if not isinstance(headers, dict) or str(headers.get("x-ratelimit-resource", "")).lower() != "core":
+            return None
+        value = str(headers.get("x-ratelimit-remaining", "")).strip()
+        return int(value) if re.fullmatch(r"[0-9]{1,9}", value) else None
 
     def tick(self) -> None:
         self.ticks += 1
@@ -5430,7 +5461,10 @@ def export_categorized_logs(
             # loop did not select is optional; selected runs (for example
             # memory-cached failures) are still fetched.
             reserve_guard.tick()
-            if reserve_guard.below_reserve() and run.get("log_download_status") in {
+            # Failed and cancelled runs keep their log fetches under the floor.
+            if reserve_guard.below_reserve() and str(run.get("conclusion") or "").lower() not in (
+                DIAGNOSTIC_FAILURE_CONCLUSIONS | {"cancelled"}
+            ) and run.get("log_download_status") in {
                 "not_selected",
                 JOBS_FETCH_STATUS_SKIPPED_BUDGET_RESERVE,
             }:

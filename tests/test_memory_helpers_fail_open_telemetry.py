@@ -436,6 +436,7 @@ def _run_force_tick_clone_with_stderr(tmp_path, fn, clone_stderr, *, extra_prelu
 		("fatal: could not read Password for 'https://x-access-token@github.com': terminal prompts disabled\n", "auth"),
 		("fatal: terminal prompts disabled\n", "auth"),
 		("fatal: could not read Password for 'https://github.com': No such device or address\n", "auth"),
+		("git@github.com: Permission denied (publickey).\n", "auth"),
 		("fatal: remote error: upload-pack: not our ref deadbeef\n", "ref"),
 		("fatal: couldn't find remote ref refs/heads/ai-memory\n", "ref"),
 		("fatal: invalid refspec 'x'\n", "ref"),
