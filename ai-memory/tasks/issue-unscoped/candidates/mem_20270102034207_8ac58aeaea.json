@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:9149 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The docs say each round from REVIEW_CONVERGENCE_FROM_ROUND onward logs reason=panel_too_small with the two-seat panel, but prepare() sets force_reason=input_unavailable (scripts/review_issue_ledger.sh:960-972) when the reviewer bundle or floor-tag input is unavailable, and that takes precedence (scripts/review_issue_ledger.sh:1250-1258).\n  WHY: An operator who greps the log for panel_too_small will find reason=input_unavailable instead. Both reviewers rated this NIT; severity is shown as low. The confidence is 5 from luna and 4 from glm. The opus and sonnet reviewers examined the same point and chose not to report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A finding only one reviewer raises becomes advisory-lone unless a security lens or a floor-critical tag exempts it.\" (PR description \"Convergence rule\" note)\n  expected_change_site: scripts/review_issue_ledger.sh::prepare() and its convergence tests\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, anthropic_claude-sonnet-5_5]\n  EVIDENCE: The PR changes the roster and documents that convergence does not apply with two seats, but does not change the ledger gate. prepare() still requires REVIEW_CONVERGENCE_MIN_REVIEWERS + 1 live reviewer sections, and tests/test_review_issue_ledger.py::test_convergence_small_panel_not_applied pins that behaviour. Disagreement: luna rated it MAJOR with confidence 5. sonnet-5_5 gave it NIT with confidence 2 and said it is a stale PR-body claim, not missing implementation.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (reported, then resolved as not a defect)\n  Requirement: the PR description's \"Convergence rule\" bullet says both reviewers must support a finding, and that a finding only one reviewer raises becomes `advisory-lone`.\n  Expected change site: `scripts/review_issue_ledger.sh::prepare()`.\n  Evidence: the delivered behaviour is the conservative one. With two seats, `prepare()` logs `panel_too_small` and lone findings keep blocking. `agents.md:9149` and `changelog.d/11423-review-panel-two-seats.md` both document this, and `test_convergence_small_panel_not_applied` pins it. The mismatch is in the PR description text, which is not a repository file.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:9149; scripts/review_issue_ledger.sh:960-972, 1250-1258 | severity=NIT | confidence=5\n  PROBLEM: The documentation says each round from REVIEW_CONVERGENCE_FROM_ROUND onward logs reason=panel_too_small with the two-seat panel. If the reviewer bundle or floor-tag input is unavailable, prepare() sets force_reason=input_unavailable, which takes precedence.\n  WHY: On that failure path, the ledger logs reason=input_unavailable instead. Operators following the documented log guidance will look for a reason the run did not emit.\n- TASK_GAP\n  Requirement: \"A finding only one reviewer raises becomes advisory-lone unless a security lens or a floor-critical tag exempts it.\"\n  Expected change site: scripts/review_issue_ledger.sh::prepare() and its convergence tests\n  Evidence of absence: The PR diff changes the roster and documents that convergence does not apply with two seats, but does not change the ledger gate. prepare() still requires REVIEW_CONVERGENCE_MIN_REVIEWERS + 1 live reviewer sections; with the default minimum of 2 and the new two-seat panel, a lone finding remains blocking. tests/test_review_issue_ledger.py::test_convergence_small_panel_not_applied still asserts that behavior.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:9149 | severity=NIT | confidence=4\n  PROBLEM: The reason claim is overstated. prepare() picks the reason in this order: force_reason, then disabled_round, then panel_too_small, then applied (scripts/review_issue_ledger.sh:1250-1258). force_reason is set to input_unavailable when the reviewer bundle is missing or unreadable (lines 960-963), when the floor-tags file is missing or unreadable (lines 964-967), or when the `${FLOOR_TAGS_FILE}.failed` marker exists (lines 971-973).\n  WHY: An operator whose bundle or floor-tag input was unavailable greps for panel_too_small, finds reason=input_unavailable, and cannot tell \"the gate is off because the panel is too small\" from \"the gate input was missing\". The two cases have different remedies.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6262f52e1fc9545e37f6077fcaa3673c7353236610b5df8bab47276e7c71c69c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12891,
+    "run_id": "53241651366",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53241651366",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102034207_8ac58aeaea",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12891,
+    "run_id": "53241651366"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T03:42:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
