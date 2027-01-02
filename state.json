@@ -4,48 +4,81 @@
     {
       "github_issue": 12924,
       "head_branch": "ai/issue-12924",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53284471063",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53286875422",
       "issue_status": "done",
       "local_id": "collector-failure-reasons",
       "phase": "ai:done",
-      "run_id": 53284471063,
+      "run_id": 53286875422,
       "run_status": "in_progress",
-      "started_at": "2027-01-02T10:26:10Z",
+      "started_at": "2027-01-02T10:49:28Z",
+      "tracking_issue": 12923,
+      "wave": 1,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12928,
+      "head_branch": "ai/issue-12928",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53286676083",
+      "issue_status": "done",
+      "local_id": "force-tick-poll-workflow-fallback",
+      "phase": "ai:done",
+      "run_id": 53286676083,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T10:47:29Z",
       "substate": "Succeeded",
       "tokens": {
-        "input": 16,
-        "output": 6579,
-        "total": 6595
+        "input": 4,
+        "output": 2038,
+        "total": 2042
       },
-      "tracking_issue": 12923,
+      "tracking_issue": 12927,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12930,
       "head_branch": "ai/issue-12930",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53285372728",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53287316124",
       "issue_status": "done",
       "local_id": "plan-autopilot-apply-unexpected-reason",
       "phase": "ai:done",
-      "run_id": 53285372728,
+      "run_id": 53287316124,
       "run_status": "in_progress",
-      "started_at": "2027-01-02T10:34:46Z",
+      "started_at": "2027-01-02T10:53:43Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "CI [pr:12937] [delta]"
+    },
+    {
+      "github_issue": 12934,
+      "head_branch": "ai/issue-12934",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53286400564",
+      "issue_status": "done",
+      "local_id": "sync-ai-labels-dry-run-env",
+      "phase": "ai:done",
+      "run_id": 53286400564,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T10:44:50Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1130,
+        "total": 1134
+      },
       "tracking_issue": 12927,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-02T10:51:23Z",
+  "tick_at": "2027-01-02T11:10:38Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 4,
     "tokens": {
-      "input": 16,
-      "output": 6579,
-      "total": 6595
+      "input": 8,
+      "output": 3168,
+      "total": 3176
     },
     "tracking_issues": 2
   },
@@ -76,9 +109,9 @@
       "integration_ahead_by": "1",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 3,
         "implementation_failed": 0,
-        "in_progress": 6,
+        "in_progress": 4,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
