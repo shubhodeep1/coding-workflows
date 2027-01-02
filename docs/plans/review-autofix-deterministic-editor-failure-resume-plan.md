@@ -620,6 +620,12 @@ editor forced to a recoverable failure: second run logs
   consumer action.
 - Rollback per phase: flag off, or revert the phase PR.
 
+## Activation Gates (human)
+
+| Action | Kind | Name | Read site | Default when unset | Behaviour when unset | Verified by |
+|---|---|---|---|---|---|---|
+| None | | | | | | |
+
 ## References
 
 - PR #4057 and runs 34257678201, 34266425657, 34283641666, 34290972060,
