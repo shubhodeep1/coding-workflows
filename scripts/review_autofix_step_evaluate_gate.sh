@@ -486,7 +486,9 @@ fi
 # ai:merge-resolve markers (the resolution-only review), and the
 # ai:stall-retrigger-review:v1 markers (posted by the orchestrator's stall
 # recovery retrigger_review with the GH_PAT login; the terminal same-head
-# skip reads them, issue #11457). Every other non-Bot
+# skip reads them, issue #11457), and the ai:security-hold-dispatch:v1
+# markers (posted by scripts/review_security_hold_sweep.py; both same-head
+# skips read them, issue #12765). Every other non-Bot
 # comment is kept as a slim activity record ({id, author_login,
 # author_type, author_association, created_at, body: "",
 # activity_only: true}, no body text) in the same call and in the
@@ -516,7 +518,7 @@ gate_fetch_marker_comments()
   # shellcheck disable=SC2016
   if gh api --paginate -X GET "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments" \
     -f per_page=100 \
-    --jq '[.[] | (.body // "") as $b | ((select(($b | contains("<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->")) or ($b | contains("<!-- ai:stall-retrigger-review:v1 ")) or ($b | contains("review-autofix-failure")) or ($b | contains("AI review/autofix")) or ($b | contains("AI autofix editor summary")) or ($b | contains("Editor changes lost")) or ($b | contains("Editor no-op suspicious")) or ($b | contains("<!-- ai:claude-fixer-review-skipped:")) or ($b | contains("<!-- ai:merge-base-sync:v1 ")) or ($b | contains("<!-- ai:merge-resolve ")) or ($b | contains("<!-- review-autofix-clean:v1 ")) or ($b | contains("<!-- ai:single-issue-security-pass:v1 ")) or ($b | contains("<!-- ai:freshness-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-repair:v1 ")) or ($b | contains("<!-- ai:final-ci-repair-request:v1 "))) | {id: .id, author_login: (.user.login // ""), author_type: (.user.type // ""), author_association: (.author_association // ""), created_at: (.created_at // ""), body: (if (($b | contains("<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->")) or (($b | length) <= 4000)) then $b else ($b[0:2000] + "\n[... clipped ...]\n" + $b[-2000:]) end)}) // (select((.user.type // "") != "Bot") | {id: .id, author_login: (.user.login // ""), author_type: (.user.type // ""), author_association: (.author_association // ""), created_at: (.created_at // ""), body: "", activity_only: true}))]' \
+    --jq '[.[] | (.body // "") as $b | ((select(($b | contains("<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->")) or ($b | contains("<!-- ai:stall-retrigger-review:v1 ")) or ($b | contains("review-autofix-failure")) or ($b | contains("AI review/autofix")) or ($b | contains("AI autofix editor summary")) or ($b | contains("Editor changes lost")) or ($b | contains("Editor no-op suspicious")) or ($b | contains("<!-- ai:claude-fixer-review-skipped:")) or ($b | contains("<!-- ai:merge-base-sync:v1 ")) or ($b | contains("<!-- ai:merge-resolve ")) or ($b | contains("<!-- ai:security-hold-dispatch:v1 ")) or ($b | contains("<!-- review-autofix-clean:v1 ")) or ($b | contains("<!-- ai:single-issue-security-pass:v1 ")) or ($b | contains("<!-- ai:freshness-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-repair:v1 ")) or ($b | contains("<!-- ai:final-ci-repair-request:v1 "))) | {id: .id, author_login: (.user.login // ""), author_type: (.user.type // ""), author_association: (.author_association // ""), created_at: (.created_at // ""), body: (if (($b | contains("<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->")) or (($b | length) <= 4000)) then $b else ($b[0:2000] + "\n[... clipped ...]\n" + $b[-2000:]) end)}) // (select((.user.type // "") != "Bot") | {id: .id, author_login: (.user.login // ""), author_type: (.user.type // ""), author_association: (.author_association // ""), created_at: (.created_at // ""), body: "", activity_only: true}))]' \
     2>/dev/null | jq -c -s 'add // []' > "${gate_marker_comments_file}" 2>/dev/null \
     && [ -s "${gate_marker_comments_file}" ]; then
     gate_marker_fetch_state="ok"
@@ -526,12 +528,12 @@ gate_fetch_marker_comments()
 }
 
 # ----- Terminal same-head re-arm reason (issue #12039) -----
-# gate_terminal_rearm_reason FORCE TERMINAL FINAL_CI_FAILED STALL_RETRIGGER
+# gate_terminal_rearm_reason FORCE TERMINAL FINAL_CI_FAILED STALL_RETRIGGER [SECURITY_HOLD_RESUME]
 # prints the reason a terminal head is let through for one more review, or
 # nothing: force_review when the force-review override fired (the gate never
 # reads comments on that path, so the restore step checks the cached state),
-# else final_ci_failed, else stall_retrigger when the marker parser did not
-# report the head terminal. Same order as terminal_no_skip_reason below. The
+# else final_ci_failed, else stall_retrigger, else security_hold_resume
+# (issue #12765) when the marker parser did not report the head terminal. Same order as terminal_no_skip_reason below. The
 # value leaves the gate as terminal_rearm_reason, so the "Restore same-head
 # partial resume state" step starts a fresh round instead of restoring the
 # cached terminal state.
@@ -543,6 +545,8 @@ gate_terminal_rearm_reason()
     printf '%s' "final_ci_failed"
   elif [ "${2:-}" != "true" ] && [ "${4:-}" = "true" ]; then
     printf '%s' "stall_retrigger"
+  elif [ "${2:-}" != "true" ] && [ "${5:-}" = "true" ]; then
+    printf '%s' "security_hold_resume"
   fi
   return 0
 }
@@ -715,11 +719,21 @@ if [ "${SHOULD_RUN}" = "true" ] \
           partial_marker_comments_json=""
         fi
       fi
+      # Issue #12765: the security-hold sweep's dispatch markers, plus the
+      # pipeline review output (editor summary, failure / partial / no-op
+      # comments) that ends their one re-armed review. A failed filter leaves
+      # [] (no re-arm: the head stays skipped, as before).
+      terminal_security_hold_comments_json="[]"
+      if [ -n "${partial_marker_comments_json}" ]; then
+        if ! terminal_security_hold_comments_json="$(jq -c --arg login "${terminal_marker_author_login}" '[.[] | select(((.body // "") | contains("<!-- ai:security-hold-dispatch:v1 ")) or ((((.author_login // "") | ascii_downcase) == ($login | ascii_downcase)) and ((.body // "") | test("review-autofix-failure:v1|AI review/autofix|AI autofix editor summary|Editor changes lost|Editor no-op suspicious|REVIEW_AUTOFIX_PARTIAL_V1"))))]' "${gate_marker_comments_file}" 2>/dev/null)"; then
+          terminal_security_hold_comments_json="[]"
+        fi
+      fi
       if [ -z "${partial_marker_comments_json}" ]; then
         echo "AUTOFIX_GATE_TERMINAL_SAME_HEAD_QUERY_FAILED pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} reason=api_error"
       else
         terminal_decision=""
-        if ! terminal_decision="$(PARTIAL_MARKER_COMMENTS_JSON="${partial_marker_comments_json}" FINAL_CI_FAILED_MARKER_COMMENTS_JSON="${terminal_final_ci_comments_json}" GATE_PR_NUMBER="${PR_NUMBER}" GATE_HEAD_SHA="${pr_head_sha_gate}" GATE_BASE_REF="${pr_base_ref_gate}" GATE_BASE_UPDATED_AT="${pr_updated_at_gate}" GATE_BOT_LOGIN="${AUTOFIX_BOT_LOGIN:-codex}" GATE_MARKER_AUTHOR_LOGIN="${terminal_marker_author_login}" python3 - <<'PY'
+        if ! terminal_decision="$(PARTIAL_MARKER_COMMENTS_JSON="${partial_marker_comments_json}" FINAL_CI_FAILED_MARKER_COMMENTS_JSON="${terminal_final_ci_comments_json}" GATE_PR_NUMBER="${PR_NUMBER}" SECURITY_HOLD_DISPATCH_COMMENTS_JSON="${terminal_security_hold_comments_json}" GATE_HEAD_SHA="${pr_head_sha_gate}" GATE_BASE_REF="${pr_base_ref_gate}" GATE_BASE_UPDATED_AT="${pr_updated_at_gate}" GATE_BOT_LOGIN="${AUTOFIX_BOT_LOGIN:-codex}" GATE_MARKER_AUTHOR_LOGIN="${terminal_marker_author_login}" python3 - <<'PY'
 import json
 import os
 import re
@@ -876,9 +890,50 @@ if terminal == "true" and latest_key is not None and re.fullmatch(r"[1-9][0-9]*"
     if stall_at and stall_at >= latest_key[0] and not stall_review_output_at > stall_at:
         stall_retrigger = "true"
         terminal = "false"
+
+# Issue #12765: the security-hold sweep dispatches one normal review of this
+# head once the hold's follow-up closed as completed (last non-empty line
+# `<!-- ai:security-hold-dispatch:v1 head=<sha> followup=<n> tracker=<n>
+# attempt=<k> -->`, by the pipeline login or github-actions[bot] with author
+# type Bot: the sweep's two token modes). Only a full review can write the
+# security-hold release, so a dispatch marker at or after the terminal marker
+# with no pipeline review output after it runs one review. Bounded to one:
+# that review ends with a newer partial marker, an editor summary or a
+# failure comment from the pipeline login, and the sweep posts at most three
+# dispatch markers per head.
+security_hold_resume = "false"
+try:
+    security_hold_comments = json.loads(os.environ.get("SECURITY_HOLD_DISPATCH_COMMENTS_JSON") or "[]")
+except (TypeError, ValueError):
+    security_hold_comments = []
+if terminal == "true" and latest_key is not None and re.fullmatch(r"[0-9a-f]{40}", head_sha) \
+        and isinstance(security_hold_comments, list) and marker_author_login:
+    dispatch_re = re.compile(
+        "<!-- ai:security-hold-dispatch:v1 head=" + re.escape(head_sha) + r" followup=(?:0|[1-9][0-9]{0,9}) tracker=(?:0|[1-9][0-9]{0,9}) attempt=[1-9] -->"
+    )
+    dispatch_at = ""
+    dispatch_review_output_at = ""
+    for comment in security_hold_comments:
+        if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+            continue
+        author_login = str(comment.get("author_login") or "").strip().lower()
+        created_at = str(comment.get("created_at") or "")
+        body = comment["body"]
+        lines = [line.strip() for line in body.splitlines() if line.strip()]
+        if "<!-- ai:security-hold-dispatch:v1 " in body:
+            trusted = author_login == marker_author_login \
+                or (author_login == "github-actions[bot]" and str(comment.get("author_type") or "") == "Bot")
+            if trusted and lines and dispatch_re.fullmatch(lines[-1]):
+                dispatch_at = max(dispatch_at, created_at)
+        elif author_login == marker_author_login:
+            dispatch_review_output_at = max(dispatch_review_output_at, created_at)
+    if dispatch_at and dispatch_at >= latest_key[0] and not dispatch_review_output_at > dispatch_at:
+        security_hold_resume = "true"
+        terminal = "false"
 print(f"terminal={terminal}")
 print(f"final_ci_failed={final_ci_failed}")
 print(f"stall_retrigger={stall_retrigger}")
+print(f"security_hold_resume={security_hold_resume}")
 print(f"matching_markers={matching}")
 print(f"untrusted_markers={untrusted_markers}")
 print(f"commit_bot_markers={commit_bot_markers}")
@@ -903,13 +958,16 @@ PY
           terminal_marker_comment_id="$(printf '%s\n' "${terminal_decision}" | awk -F= '$1 == "marker_comment_id" { print $2 }' | tail -n 1)"
           terminal_final_ci_failed="$(printf '%s\n' "${terminal_decision}" | awk -F= '$1 == "final_ci_failed" { print $2 }' | tail -n 1)"
           terminal_stall_retrigger="$(printf '%s\n' "${terminal_decision}" | awk -F= '$1 == "stall_retrigger" { print $2 }' | tail -n 1)"
+          terminal_security_hold_resume="$(printf '%s\n' "${terminal_decision}" | awk -F= '$1 == "security_hold_resume" { print $2 }' | tail -n 1)"
           terminal_no_skip_reason=""
           if [ "${terminal_final_ci_failed}" = "true" ]; then
             terminal_no_skip_reason=" reason=final_ci_failed"
           elif [ "${terminal_stall_retrigger}" = "true" ]; then
             terminal_no_skip_reason=" reason=stall_retrigger"
+          elif [ "${terminal_security_hold_resume}" = "true" ]; then
+            terminal_no_skip_reason=" reason=security_hold_resume"
           fi
-          TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}")"
+          TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}" "${terminal_security_hold_resume}")"
           if [ "${terminal_same_head}" = "true" ]; then
             SHOULD_RUN="false"
             SKIP_REASON="terminal_same_head"
@@ -1312,6 +1370,30 @@ final_ci_request_re = re.compile(
     "<!-- ai:final-ci-repair-request:v1 pr=" + re.escape(pr_number) + " head=" + re.escape(head_sha) + r" -->\s*$"
 )
 
+# Issue #12765: the security-hold sweep's dispatch marker for this head (last
+# non-empty line; pipeline login or github-actions[bot] with author type Bot,
+# its two token modes). Only a full review can write the security-hold
+# release, so one newer than the clean marker, with no pipeline editor
+# summary or failure comment after it, runs one review.
+security_hold_dispatch_re = re.compile(
+    "<!-- ai:security-hold-dispatch:v1 head=" + re.escape(head_sha) + r" followup=(?:0|[1-9][0-9]{0,9}) tracker=(?:0|[1-9][0-9]{0,9}) attempt=[1-9] -->"
+)
+
+def security_hold_resume_pending(newer_comments: list) -> bool:
+    dispatch_at = ""
+    output_at = ""
+    for c in newer_comments:
+        body = c.get("body")
+        if not isinstance(body, str):
+            continue
+        author = str(c.get("author_login") or "").strip().lower()
+        if "<!-- ai:security-hold-dispatch:v1 " in body:
+            if final_ci_trusted(c) and security_hold_dispatch_re.fullmatch(last_line(body)):
+                dispatch_at = max(dispatch_at, str(c.get("created_at") or ""))
+        elif author == marker_author and (body.startswith(SUMMARY_PREFIX) or any(token in body for token in FAILURE_TOKENS)):
+            output_at = max(output_at, str(c.get("created_at") or ""))
+    return bool(dispatch_at) and not output_at > dispatch_at
+
 def final_ci_trusted(comment: dict) -> bool:
     author = str(comment.get("author_login") or "").strip().lower()
     return author == marker_author or (author == "github-actions[bot]" and str(comment.get("author_type") or "") == "Bot")
@@ -1419,6 +1501,8 @@ else:
         reason = "final_ci_failed"
     elif any(isinstance(c.get("body"), str) and final_ci_request_re.search(c["body"]) and final_ci_trusted(c) for c in newer):
         reason = "final_ci_repair_request"
+    elif security_hold_resume_pending(newer):
+        reason = "security_hold_resume"
     elif not security_pass_clean and any(
         isinstance(c.get("body"), str) and security_pass_re.search(c["body"])
         for c in newer
@@ -3170,6 +3254,73 @@ PY
   fi
 fi
 
+# ----- Security-hold resume review runs in full (issue #12765) -----
+# Only a full review (no delta base, no resolution-only remerge diff) may
+# write the security-hold release (review_security_hold_release_decide in
+# scripts/review_apply_fixes.sh), so the review the security-hold sweep
+# dispatched is never narrowed to a final-CI repair delta or a merge-resolve
+# remerge diff. Active when the terminal skip re-armed for
+# security_hold_resume, or the shared marker comments hold a trusted
+# `<!-- ai:security-hold-dispatch:v1 head=<this head> ... -->` (last
+# non-empty line; pipeline login, or github-actions[bot] with author type Bot)
+# with no pipeline review output (editor summary, partial, failure or no-op
+# comment) after it. Runs only where the two delta blocks below could apply,
+# so it adds no API call (the marker comments are shared). A failed check
+# leaves the delta outputs as before (the hold stays, fail closed).
+GATE_SECURITY_HOLD_RESUME="false"
+if [ "${SHOULD_RUN}" = "true" ] && [ "${FINAL_CI_REPAIR}" != "true" ] \
+  && [ "${HEAD_GATE_HELPER_VERIFIED:-false}" = "true" ] \
+  && [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]] && [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+  if [ "${TERMINAL_REARM_REASON:-}" = "security_hold_resume" ]; then
+    GATE_SECURITY_HOLD_RESUME="true"
+  else
+    gate_fetch_marker_comments
+    if [ "${gate_marker_fetch_state}" = "ok" ] && [ -n "${gate_marker_author_login}" ] \
+      && grep -Fq "ai:security-hold-dispatch:v1 head=${pr_head_sha_gate} " "${gate_marker_comments_file}" 2>/dev/null; then
+      if [ "$(GATE_SH_HEAD="${pr_head_sha_gate}" GATE_SH_LOGIN="${gate_marker_author_login}" python3 - "${gate_marker_comments_file}" <<'PY' 2>/dev/null
+import json
+import os
+import re
+import sys
+
+head = os.environ.get("GATE_SH_HEAD", "")
+login = os.environ.get("GATE_SH_LOGIN", "").strip().lower()
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        comments = json.load(fh)
+except (OSError, ValueError):
+    comments = []
+dispatch_re = re.compile(
+    "<!-- ai:security-hold-dispatch:v1 head=" + re.escape(head) + r" followup=(?:0|[1-9][0-9]{0,9}) tracker=(?:0|[1-9][0-9]{0,9}) attempt=[1-9] -->"
+)
+output_re = re.compile(r"review-autofix-failure:v1|AI review/autofix|AI autofix editor summary|Editor changes lost|Editor no-op suspicious|REVIEW_AUTOFIX_PARTIAL_V1")
+dispatch_at = ""
+output_at = ""
+for comment in comments if isinstance(comments, list) else []:
+    if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+        continue
+    author = str(comment.get("author_login") or "").strip().lower()
+    created_at = str(comment.get("created_at") or "")
+    body = comment["body"]
+    if "<!-- ai:security-hold-dispatch:v1 " in body:
+        lines = [line.strip() for line in body.splitlines() if line.strip()]
+        trusted = (login and author == login) or (author == "github-actions[bot]" and str(comment.get("author_type") or "") == "Bot")
+        if trusted and lines and dispatch_re.fullmatch(lines[-1]):
+            dispatch_at = max(dispatch_at, created_at)
+    elif login and author == login and output_re.search(body):
+        output_at = max(output_at, created_at)
+print("true" if dispatch_at and not output_at > dispatch_at else "false")
+PY
+)" = "true" ]; then
+        GATE_SECURITY_HOLD_RESUME="true"
+      fi
+    fi
+  fi
+  if [ "${GATE_SECURITY_HOLD_RESUME}" = "true" ]; then
+    echo "UNREACHABLE_SECURITY_HOLD op=gate_full_review pr=${PR_NUMBER} head=${pr_head_sha_gate} reason=security_hold_resume"
+  fi
+fi
+
 # ----- Final-CI repair delta review (docs/plans/final-ci-failure-ci-fix-plan.md Phase 3) -----
 # A head that is a verified final-CI repair commit (review_head_gate.sh
 # final-ci-repair: trusted marker with repair=<head>, single parent `from`,
@@ -3189,7 +3340,7 @@ case "${final_ci_delta_switch}" in
   *) echo "::warning::FINAL_CI_REPAIR_DELTA_REVIEW_ENABLED has an unrecognised value; repair heads are reviewed in full. Use true or false." ;;
 esac
 if [ "${SHOULD_RUN}" = "true" ] && [ "${FINAL_CI_REPAIR}" != "true" ] \
-  && [ "${final_ci_delta_switch}" = "true" ] \
+  && [ "${final_ci_delta_switch}" = "true" ] && [ "${GATE_SECURITY_HOLD_RESUME:-false}" != "true" ] \
   && [ "${HEAD_GATE_HELPER_VERIFIED:-false}" = "true" ] \
   && [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]] && [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
   gate_fetch_marker_comments
@@ -3225,7 +3376,7 @@ case "${merge_resolve_delta_switch}" in
   *) echo "::warning::MERGE_RESOLVE_DELTA_REVIEW_ENABLED has an unrecognised value; resolution heads are reviewed in full. Use true or false." ;;
 esac
 if [ "${SHOULD_RUN}" = "true" ] && [ "${FINAL_CI_REPAIR}" != "true" ] && [ -z "${REVIEW_DIFF_BASE_SHA}" ] \
-  && [ "${merge_resolve_delta_switch}" = "true" ] \
+  && [ "${merge_resolve_delta_switch}" = "true" ] && [ "${GATE_SECURITY_HOLD_RESUME:-false}" != "true" ] \
   && [ "${HEAD_GATE_HELPER_VERIFIED:-false}" = "true" ] \
   && [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]] && [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
   gate_fetch_marker_comments

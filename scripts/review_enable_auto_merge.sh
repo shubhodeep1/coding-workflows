@@ -187,29 +187,40 @@ reviewed_head_is_current_for_labels()
 }
 
 # Issue #10057: a security finding on a path the review editor may not change
-# (ledger STATUS: unreachable with UNREACHABLE_SECURITY: true, written by
-# scripts/review_issue_ledger.sh) keeps the PR blocked. Checked before every
-# path that posts the head-gate success, allows merge labels or enables
-# auto-merge. The durable ledger is the source, so a same-head partial resume
-# keeps the hold; the runtime TSV is read too. Off with
-# REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false (the ledger then has no such
-# entries either). A missing ledger means no hold was ever recorded.
+# keeps the PR blocked. Checked before every path that posts the head-gate
+# success, allows merge labels or enables auto-merge. Issue #12765: the one
+# reader _pr_unreachable_security_hold (scripts/pr_checks_lib.sh) decides for
+# the reviewed head from the durable PR-comment records, the follow-up state
+# and the release markers; a local ledger / runtime TSV security entry with
+# no record holds too (record_missing), so a same-head partial resume keeps
+# the hold. held and unreadable return 0 (hold); a missing library holds
+# (fail closed). Off with REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false.
 review_unreachable_security_hold_active()
 {
-	local hold_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${PR_NUMBER:-0}.txt}"
+	REVIEW_SECURITY_HOLD_STATE="unreadable"
 	case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
-		false|0|no|off) return 1 ;;
+		false|0|no|off) REVIEW_SECURITY_HOLD_STATE="clear"; return 1 ;;
 	esac
-	if [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_all.tsv" ] \
-		&& awk -F '\t' '$5 == "true" { found = 1 } END { exit !found }' "${RUNTIME_DIR}/review_unreachable_all.tsv" 2>/dev/null; then
+	if ! type _pr_unreachable_security_hold >/dev/null 2>&1; then
+		echo "::warning::pr_checks_lib.sh is not loaded; the security hold cannot be read, so the merge of PR #${PR_NUMBER:-?} is held (fail closed)."
 		return 0
 	fi
-	[ -f "${hold_ledger}" ] || return 1
-	awk '/^=== ENTRY / { st = 0; sec = 0 } /^STATUS: unreachable$/ { st = 1 } /^UNREACHABLE_SECURITY: true$/ { sec = 1 } /^=== END ENTRY ===$/ { if (st && sec) found = 1 } END { exit !found }' "${hold_ledger}" 2>/dev/null
+	_pr_unreachable_security_hold "${GITHUB_REPOSITORY:-}" "${PR_NUMBER:-}" "${INITIAL_HEAD_SHA:-}" >/dev/null || true
+	REVIEW_SECURITY_HOLD_STATE="${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}"
+	# Issue #12765: a local security entry with no durable record holds and
+	# this run writes the missing record (the hold stands either way).
+	if [ "${PR_UNREACHABLE_SECURITY_HOLD_REASON:-}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+		_pr_security_hold_record_missing_post "${GITHUB_REPOSITORY:-}" "${PR_NUMBER:-}" >/dev/null 2>&1 || true
+	fi
+	[ "${REVIEW_SECURITY_HOLD_STATE}" != "clear" ]
 }
 if review_unreachable_security_hold_active; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA:-unknown} action=refuse reason=unreachable_security_hold"
-	echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: a security finding on a file the review editor may not change is still open (review ledger status unreachable, security hold). It is tracked in the PR's follow-up issue; the PR stays open."
+	if [ "${REVIEW_SECURITY_HOLD_STATE:-unreadable}" = "held" ]; then
+		echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: a security finding on a file the review editor may not change is still open (security hold, reason ${PR_UNREACHABLE_SECURITY_HOLD_REASON:-unknown}, follow-up #${PR_UNREACHABLE_SECURITY_HOLD_FOLLOWUP:-0}, tracker #${PR_UNREACHABLE_SECURITY_HOLD_TRACKER:-0}). The hold ends when the follow-up is closed as completed and a full review of the current head no longer raises it; the PR stays open."
+	else
+		echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: the security-hold state could not be read (reason ${PR_UNREACHABLE_SECURITY_HOLD_REASON:-library_unavailable}), so the merge is held for this attempt (fail closed); the PR stays open."
+	fi
 	# Auto-merge armed by an earlier round would still fire once checks pass,
 	# and the head gate withdraws it only on synchronize. Withdraw it here
 	# (best effort: one PR read, plus the disable call only when armed).

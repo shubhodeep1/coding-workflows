@@ -754,3 +754,50 @@ def test_must_fix_hold_judge_decision_sends_no_alert() -> None:
 	branch = text.index("        security_hold_unreachable_must_fix_hold)\n")
 	assert "exit 0 ;;" in text[branch:branch + 500]
 	assert branch < text.index('HOLD_REASON="${JUDGE_SKIP_REASON#security_hold_}"')
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: every judge merge path reads the durable security hold
+# ---------------------------------------------------------------------------
+
+def _judge_security_gate_driver(tmp_path: Path, reader: str) -> Path:
+	text = JUDGE.read_text(encoding="utf-8")
+	start = text.index("rb_unreachable_security_hold_active() {\n")
+	end = text.index("  rb_unreachable_must_fix_hold_check\n}\n", start) + len("  rb_unreachable_must_fix_hold_check\n}\n")
+	driver = tmp_path / "judge_security_gate.sh"
+	driver.write_text(
+		"set -euo pipefail\n"
+		"rb_security_merge_gate() { echo INNER; return 0; }\n"
+		"_pr_unreachable_must_fix_hold() { echo MUST_FIX >&2; PR_UNREACHABLE_MUST_FIX_HOLD_RESULT=clear; PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE=0; echo clear; }\n"
+		+ reader
+		+ text[start:end]
+		+ 'if rb_security_merge_gate; then echo ALLOW; else echo "HOLD=${RB_SECURITY_HOLD_REASON}"; fi\n',
+		encoding="utf-8",
+	)
+	return driver
+
+
+@pytest.mark.parametrize("action", ("merge", "merge_with_followup", "fix"))
+@pytest.mark.parametrize("state", ("held", "unreadable", "missing_library"))
+def test_judge_merge_paths_refuse_on_security_hold(tmp_path: Path, action: str, state: str) -> None:
+	reader = "" if state == "missing_library" else (
+		"_pr_unreachable_security_hold() { echo \"READ $1 $2 $3\" >&2; PR_UNREACHABLE_SECURITY_HOLD_RESULT=" + state + "; echo x; }\n"
+	)
+	driver = _judge_security_gate_driver(tmp_path, reader)
+	env = {**os.environ, "REPOSITORY": "o/r", "PR_NUMBER": "42", "RB_JUDGED_HEAD_SHA": HEAD, "RB_ACTION": action}
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	res = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True)
+	assert "HOLD=unreachable_security_hold" in res.stdout
+	assert f"action=refuse reason=unreachable_security_hold judge_action={action}" in res.stdout
+	# Security hold first: neither the inner gate nor the must-fix check runs.
+	assert "INNER" not in res.stdout and "MUST_FIX" not in res.stderr
+	if state != "missing_library":
+		assert f"READ o/r 42 {HEAD}" in res.stderr
+
+
+def test_judge_security_hold_clear_keeps_gate_order(tmp_path: Path) -> None:
+	driver = _judge_security_gate_driver(tmp_path, "_pr_unreachable_security_hold() { PR_UNREACHABLE_SECURITY_HOLD_RESULT=clear; echo clear; }\n")
+	env = {**os.environ, "REPOSITORY": "o/r", "PR_NUMBER": "42", "RB_JUDGED_HEAD_SHA": HEAD, "RB_ACTION": "merge"}
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	res = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True)
+	assert "INNER" in res.stdout and "ALLOW" in res.stdout and "MUST_FIX" in res.stderr

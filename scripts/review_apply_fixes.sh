@@ -1094,6 +1094,10 @@ request_editor_partial_finalize() {
   export AUTOFIX_PARTIAL_FINALIZE_REQUESTED="true"
   export AUTOFIX_PARTIAL_FINALIZE_REASON="${finalize_reason}"
   export AUTOFIX_PARTIAL_FINALIZE_PHASE="editor"
+  # Issue #12765: a partial, refused or failed editor round never releases a
+  # security hold; drop the release rows review_security_hold_release_decide
+  # wrote (the editor-summary step also skips on this flag).
+  [ -n "${RUNTIME_DIR:-}" ] && rm -f "${RUNTIME_DIR}/review_security_hold_release.tsv"
 
   if [ -n "${GITHUB_ENV:-}" ]; then
     {
@@ -2586,6 +2590,147 @@ _review_unreachable_rebuild_from_ledger() {
   echo "Resume: rebuilt review_unreachable_all.tsv from the ledger ($(wc -l < "${rb_all}" | tr -d " ") row(s))."
 }
 
+# Issue #12765: durable security-hold record and release decision. Both run
+# right after review_unreachable_followup_sync, so the follow-up numbers are
+# final. Helpers: _pr_security_hold_record_post, _pr_unreachable_security_hold
+# (scripts/pr_checks_lib.sh, sourced here only when not loaded yet).
+# Fail closed: a missing library or a failed record write leaves
+# ${RUNTIME_DIR}/review_security_hold_record_failed, so every merge path of
+# this job reads the hold as unreadable. Never fails the editor stage.
+_review_security_hold_lib_loaded() {
+  if ! type _pr_unreachable_security_hold >/dev/null 2>&1 && [ -n "${SUPPORT_SCRIPTS_DIR:-}" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/pr_checks_lib.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${SUPPORT_SCRIPTS_DIR}/pr_checks_lib.sh" >/dev/null 2>&1 || true
+  fi
+  type _pr_unreachable_security_hold >/dev/null 2>&1 && type _pr_security_hold_record_post >/dev/null 2>&1
+}
+
+# Rows of review_unreachable_all.tsv with column 5 `true` become
+# ai:security-hold:v1 records. Column 7 `#N` is the follow-up number, or the
+# operator-step tracker for a live_safety_hook row (workflow source repo)
+# whose N is not the ledger header's UNREACHABLE_FOLLOWUP_ISSUE (the test the
+# live-copy renderer uses); `pending` records 0/0. Column 5 of the rows is 1
+# when this round raised a security finding on the file
+# (review_security_raised_paths.txt): the record is then re-posted if a
+# release stands, which revokes it, so a re-raise on the same head holds.
+review_security_hold_record_sync() {
+  local rs_all="${RUNTIME_DIR}/review_unreachable_all.tsv" rs_rows="" rs_header=""
+  local rs_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${PR_NUMBER:-0}.txt}"
+  case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) return 0 ;;
+  esac
+  [ -s "${rs_all}" ] && awk -F '\t' '$5 == "true" { found = 1 } END { exit !found }' "${rs_all}" 2>/dev/null || return 0
+  if ! _review_security_hold_lib_loaded; then
+    echo "::warning::pr_checks_lib.sh is not loaded; the security-hold record cannot be written, so the merge of PR #${PR_NUMBER:-?} is held (fail closed)."
+    : > "${RUNTIME_DIR}/review_security_hold_record_failed"
+    return 0
+  fi
+  [ -f "${rs_ledger}" ] && rs_header="$(sed -n -E 's/^UNREACHABLE_FOLLOWUP_ISSUE: ([1-9][0-9]{0,9})$/\1/p' "${rs_ledger}" | head -n 1)"
+  rs_rows="$(mktemp "${RUNTIME_DIR}/review_security_hold_rows.XXXXXX")" || { : > "${RUNTIME_DIR}/review_security_hold_record_failed"; return 0; }
+  awk -F '\t' -v header="${rs_header}" -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" -v raisedf="${RUNTIME_DIR}/review_security_raised_paths.txt" 'BEGIN {
+    while ((getline rline < raisedf) > 0) if (rline != "") raised[rline] = 1
+  }
+  NF >= 5 && $5 == "true" {
+    f = 0; t = 0
+    if ($7 ~ /^#[1-9][0-9]*$/) {
+      n = substr($7, 2)
+      if (src == "true" && $6 == "live_safety_hook" && n != header) t = n; else f = n
+    }
+    print $1 "\t" $2 "\t" f "\t" t "\t" (($2 in raised) ? 1 : 0)
+  }' "${rs_all}" > "${rs_rows}" 2>/dev/null || : > "${rs_rows}"
+  _pr_security_hold_record_post "${REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" "${rs_rows}" \
+    || echo "::warning::Could not write the security-hold record for PR #${PR_NUMBER:-?}; the merge is held for this run (fail closed) and the next review writes it again."
+  rm -f "${rs_rows}"
+  return 0
+}
+
+# Writes ${RUNTIME_DIR}/review_security_hold_release.tsv (entry<TAB>head) for
+# every durable record this full review releases; the editor-summary step
+# posts the ai:security-hold-release:v1 markers when the editor committed
+# nothing (scripts/review_autofix_step_post_editor_summary.sh). Every
+# condition must hold (missing signal: no release):
+# - REVIEW_SECURITY_HOLD_REVIEW_SCOPE=full (set by the workflow; the default
+#   `unknown` never releases, nor does `delta`);
+# - the ledger stage ran fresh this round with exit 0 and wrote
+#   review_security_raised_paths.txt;
+# - this attempt is not a same-head resume (autofix_resume_same_head_active):
+#   stage reuse is decided per stage, so a resume can rerun the ledger on
+#   reviewer / parser output from before the follow-up closed;
+# - the reviewed head is a 40-hex SHA;
+# - the record's follow-up is closed as completed (or its operator-step entry
+#   is done), read once through _pr_unreachable_security_hold;
+# - this run attempt started after that close;
+# - no security finding this round is on the record's file (path hash): any
+#   wording, any anchor counts as still raised.
+# The records come from the PR comments, not the restored ledger, so fewer
+# ledger entries never release anything.
+review_security_hold_release_decide() {
+  local rd_out="${RUNTIME_DIR}/review_security_hold_release.tsv" rd_raised="${RUNTIME_DIR}/review_security_raised_paths.txt"
+  local rd_head="${AUTOFIX_FAILURE_HEAD_SHA:-${PR_HEAD_SHA:-}}" rd_detail="" rd_hashes="" rd_started="" rd_started_s="" rd_candidates=0 rd_released=0 rd_reason="none"
+  local rd_entry="" rd_path="" rd_f="" rd_t="" rd_completed="" rd_closed="" rd_rel="" rd_closed_s="" rd_repo="${REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+  rm -f "${rd_out}"
+  case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) return 0 ;;
+  esac
+  [ -n "${rd_head}" ] || rd_head="$(git rev-parse HEAD 2>/dev/null || true)"
+  rd_head="$(printf '%s' "${rd_head}" | tr 'A-F' 'a-f')"
+  if [ "${REVIEW_SECURITY_HOLD_REVIEW_SCOPE:-unknown}" != "full" ]; then
+    rd_reason="scope_${REVIEW_SECURITY_HOLD_REVIEW_SCOPE:-unknown}"
+  elif [ "${REVIEW_SECURITY_HOLD_LEDGER_FRESH:-0}" != "1" ]; then
+    rd_reason="ledger_not_fresh"
+  elif autofix_resume_same_head_active; then
+    rd_reason="resumed"
+  elif [ ! -f "${rd_raised}" ] || [ -L "${rd_raised}" ]; then
+    rd_reason="raised_paths_missing"
+  elif ! [[ "${rd_head}" =~ ^[0-9a-f]{40}$ ]]; then
+    rd_reason="head_unavailable"
+  elif ! _review_security_hold_lib_loaded; then
+    rd_reason="library_unavailable"
+  fi
+  [[ "${rd_head}" =~ ^[0-9a-f]{40}$ ]] || rd_head="unknown"
+  if [ "${rd_reason}" = "none" ]; then
+    rd_detail="$(mktemp "${RUNTIME_DIR}/review_security_hold_detail.XXXXXX")" || rd_detail=""
+    if [ -z "${rd_detail}" ]; then
+      rd_reason="detail_unavailable"
+    else
+      PR_UNREACHABLE_SECURITY_HOLD_DETAIL_FILE="${rd_detail}" _pr_unreachable_security_hold "${rd_repo}" "${PR_NUMBER:-}" "${rd_head}" >/dev/null || true
+      case "${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}" in
+        unreadable) rd_reason="hold_${PR_UNREACHABLE_SECURITY_HOLD_REASON:-unreadable}" ;;
+        *)
+          rd_candidates="$(awk -F '\t' '$5 == "1" && $7 == "0" { n++ } END { print n + 0 }' "${rd_detail}" 2>/dev/null || echo 0)"
+          [ "${rd_candidates}" -gt 0 ] 2>/dev/null || rd_reason="no_candidate"
+          ;;
+      esac
+    fi
+  fi
+  if [ "${rd_reason}" = "none" ]; then
+    # §14: no existing call in this job returns the run attempt's start time;
+    # one read, only when a release candidate exists.
+    rd_started="$(gh_retry gh api "repos/${rd_repo}/actions/runs/${GITHUB_RUN_ID:-0}/attempts/${GITHUB_RUN_ATTEMPT:-1}" --jq '.run_started_at // ""' 2>/dev/null | tail -n 1 || true)"
+    rd_started_s="$(date -u -d "${rd_started}" +%s 2>/dev/null || true)"
+    [ -n "${rd_started}" ] && [[ "${rd_started_s}" =~ ^[0-9]+$ ]] || rd_reason="run_start_unavailable"
+  fi
+  if [ "${rd_reason}" = "none" ]; then
+    rd_hashes="$(while IFS= read -r rd_path; do [ -n "${rd_path}" ] && printf '%s' "${rd_path}" | sha256sum | cut -c1-16; done < "${rd_raised}")"
+    : > "${rd_out}"
+    while IFS=$'\t' read -r rd_entry rd_path rd_f rd_t rd_completed rd_closed rd_rel; do
+      [ "${rd_completed}" = "1" ] && [ "${rd_rel}" = "0" ] || continue
+      rd_closed_s="$(date -u -d "${rd_closed}" +%s 2>/dev/null || true)"
+      [[ "${rd_closed_s}" =~ ^[0-9]+$ ]] && [ "${rd_started_s}" -gt "${rd_closed_s}" ] || continue
+      if grep -qxF -- "${rd_path}" <<<"${rd_hashes}"; then
+        continue
+      fi
+      printf '%s\t%s\n' "${rd_entry}" "${rd_head}" >> "${rd_out}"
+      rd_released=$((rd_released + 1))
+    done < "${rd_detail}"
+    [ "${rd_released}" -gt 0 ] || { rm -f "${rd_out}"; rd_reason="still_raised_or_started_before_close"; }
+  fi
+  [ -n "${rd_detail}" ] && rm -f "${rd_detail}"
+  echo "UNREACHABLE_SECURITY_HOLD op=release_decide pr=${PR_NUMBER:-?} head=${rd_head} candidates=${rd_candidates} released=${rd_released} reason=${rd_reason}"
+  return 0
+}
+
+REVIEW_SECURITY_HOLD_LEDGER_FRESH=0
 ledger_script=""
 if autofix_resume_can_reuse_stage "ledger" "${LEDGER_STATUS_FILE}"; then
 	echo "Resume: reusing cached ledger_status.txt from same-head partial state."
@@ -2594,6 +2739,10 @@ elif ledger_script="$(resolve_support_script review_issue_ledger.sh)"; then
   if ! bash "${ledger_script}"; then
     echo "::warning::review_issue_ledger.sh failed; continuing without ledger context"
     : > "${LEDGER_STATUS_FILE}"
+  else
+    # Issue #12765: a fresh ledger stage (exit 0) is one of the signals the
+    # security-hold release decision needs.
+    REVIEW_SECURITY_HOLD_LEDGER_FRESH=1
   fi
 else
   : > "${LEDGER_STATUS_FILE}"
@@ -2602,6 +2751,8 @@ fi
 
 echo "Artifacts: floor_tags=$(wc -c < "${FLOOR_TAGS_FILE}" 2>/dev/null || echo 0) review_issues=$(wc -c < "${REVIEW_ISSUES_FILE}" 2>/dev/null || echo 0) ledger_status=$(wc -c < "${LEDGER_STATUS_FILE}" 2>/dev/null || echo 0)"
 review_unreachable_followup_sync || echo "::warning::review_unreachable_followup_sync failed; continuing"
+review_security_hold_record_sync || echo "::warning::review_security_hold_record_sync failed; continuing"
+review_security_hold_release_decide || echo "::warning::review_security_hold_release_decide failed; continuing"
 
 # ── Smoke-test override gate ──────────────────────────────────────
 # The smoke override prepends a "you MUST call apply_patch on
