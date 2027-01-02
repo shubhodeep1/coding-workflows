@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **The release gate runs the orchestrate-poll tests on 8 parallel legs instead of 5.** In run 53180218556 the `validate-scripts (orchestrate-poll, 2)` leg of `test-and-mark-stable.yml` took 33m48s of its 45-minute limit, almost all of it in "Orchestrate poll process unit tests". The job now has 8 `orchestrate-poll` matrix legs (`CI_POLL_TEST_GROUP_COUNT` 8) and `max-parallel: 14`, so the longest leg should take about 21 minutes. The job id, step names and `timeout-minutes: 45` are unchanged. Refs #12880.

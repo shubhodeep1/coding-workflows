@@ -592,7 +592,8 @@ class ReleaseValidateScriptsShardContractTest(unittest.TestCase):
 		# budget is at least 135 (#9838, Refs #10303). mark-stable.yml still
 		# runs that serial job and keeps at least 135 minutes. #11674 split
 		# test-and-mark-stable's job into 11 legs of 25 minutes or less, so its
-		# limit is 45: the longest leg plus at least 25% headroom.
+		# limit is 45: the longest leg plus at least 25% headroom. #12880 raised
+		# that to 14 legs (8 orchestrate-poll) and kept the limit at 45.
 		self.assertGreaterEqual(
 			load_release_validate_scripts_job(RELEASE_WORKFLOWS["mark-stable"])["timeout-minutes"], 135
 		)
@@ -604,11 +605,12 @@ class ReleaseValidateScriptsShardContractTest(unittest.TestCase):
 
 RELEASE_UNIT_TESTS_LEG_SCRIPT_11674 = REPO_ROOT / "scripts" / "release_gate_validate_scripts_leg.sh"
 RELEASE_GATE_VALIDATE_SCRIPTS_TIMEOUT_11674 = 45
-RELEASE_GATE_POLL_GROUPS_11674 = 5
+# #12880: 5 -> 8
+RELEASE_GATE_POLL_GROUPS_11674 = 8
 
 
 class ReleaseGatePollGroupSplitTest(unittest.TestCase):
-	"""test-and-mark-stable runs the module in 5 orchestrate-poll legs (#11674).
+	"""test-and-mark-stable runs the module in 8 orchestrate-poll legs (#11674, #12880).
 
 	Each leg takes its `NR % total == n` group of the full module, as ci.yml's
 	orchestrate-poll matrix does, then shards that group locally.
@@ -639,7 +641,7 @@ class ReleaseGatePollGroupSplitTest(unittest.TestCase):
 		start = self.run.index('poll_group="${CI_POLL_TEST_GROUP_INDEX:-0}"')
 		end = self.run.index("\nfi\n", start) + len("\nfi\n")
 		snippet = self.run[start:end]
-		for index, count, rc in (("0", "5", 0), ("4", "5", 0), ("5", "5", 1), ("-1", "5", 1), ("x", "5", 1), ("0", "0", 1)):
+		for index, count, rc in (("0", "5", 0), ("4", "5", 0), ("5", "5", 1), ("-1", "5", 1), ("x", "5", 1), ("0", "0", 1), ("7", "8", 0), ("8", "8", 1)):
 			with self.subTest(index=index, count=count):
 				result = subprocess.run(
 					["bash", "-c", f"set -euo pipefail\nCI_POLL_TEST_GROUP_INDEX='{index}'\nCI_POLL_TEST_GROUP_COUNT='{count}'\n{snippet}"],
