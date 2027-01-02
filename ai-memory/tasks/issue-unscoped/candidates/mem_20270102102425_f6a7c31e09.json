@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/codex_isolated_workspace.py:1058-1069 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The numbered-mode budget sets aside 1 MiB for the manifest, but the raw fallback can still write chunk data up to the full MAX_INCLUDE_TOTAL.\n  WHY: With CS_OVERSIZED_TOTAL_MAX_BYTES and CS_OVERSIZED_FILE_MAX_BYTES set to 268435456, the raw fallback chunks can total 256 MiB; the manifest then pushes the export past MAX_INCLUDE_TOTAL, and copy_include rejects it. The source severity was MAJOR. anthropic_claude-opus-5_5 checked the same case and did not report it as a regression: the overflow only happens when MAX_TOTAL is the full 256 MiB, and the unchanged raw path on the merge-base has the same overflow.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/codex_isolated_workspace.py | module usage docstring, export-oversized paragraph (lines 30-31, \"A file whose numbered chunks would not fit the include budget is exported raw\") | SEVERITY: NIT\n  PROBLEM: The usage text still names only the include budget, but the fallback at line 1058 is also bounded by MAX_TOTAL_BYTES. This is documentation drift only.\n  WHY: The agents.d and changelog.d fragments already describe both limits; nothing fails at runtime. Suggested fix: \"would not fit MAX_TOTAL_BYTES or the include budget (less a 1 MiB manifest reserve)\"; 1-2 lines changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/codex_isolated_workspace.py:1058-1069 | severity=MAJOR | confidence=5\n  PROBLEM: The numbered-mode budget sets aside 1 MiB for the manifest, but the raw fallback can still write chunk data up to the full MAX_INCLUDE_TOTAL.\n  WHY: With CS_OVERSIZED_TOTAL_MAX_BYTES and CS_OVERSIZED_FILE_MAX_BYTES set to 268435456, files totaling 256 MiB pass selection. The numbered budget is 255 MiB, so the file falls back to raw, and the raw chunks can total 256 MiB. The manifest then pushes the export past MAX_INCLUDE_TOTAL, and copy_include rejects the export.\n- HARDENING_SUGGESTION (not a finding): scripts/codex_isolated_workspace.py | Location: 30-31\n  PROBLEM: The usage docstring says the raw fallback happens when numbered chunks go over the include budget, but the code also falls back when they go over MAX_TOTAL_BYTES.\n  WHY: Suggested fix: update the docstring to name both limits; 1-2 lines changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "a38e21659fbce51c82867665173c1af3863072e38ddcd1549715ef7087d77ee2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12922,
+    "run_id": "53282380727",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53282380727",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102102425_f6a7c31e09",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12922,
+    "run_id": "53282380727"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-02T10:24:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
