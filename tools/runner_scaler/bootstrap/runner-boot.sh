@@ -121,7 +121,7 @@ TOOL_CACHE_DIR="/opt/hostedtoolcache"
 # stays installed), and the review sandbox's base image
 # (scripts/review_sandbox/Dockerfile). A job asking for another version still
 # installs it as before.
-BAKE_CODEX_VERSIONS=(0.114.0 0.171.0)
+BAKE_CODEX_VERSIONS=(0.171.0)
 BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
 # Python series the routed workflows ask actions/setup-python for. Baked into
 # TOOL_CACHE_DIR from actions/python-versions the way setup-python installs
