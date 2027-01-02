@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **The daily issue/PR audit no longer flags sequential pipeline `auto/` PRs as duplicate titles.** Two same-title PRs on `auto/` heads of the same kind (for example the consumer updater's `auto/update-workflows-<release-sha>` PRs) now count as `duplicate_title` only if both were open at the same time. The audit state keeps a hash of the head kind and the end time for these PRs, so a kept peer from an earlier run gets the same check. Refs #12897

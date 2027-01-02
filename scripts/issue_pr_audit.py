@@ -68,7 +68,11 @@ also compares against items outside the window. A trusted heal issue's row
 adds ``|heal=<fp12>[.<group12>]`` (the first 12 hex characters of its heal
 fingerprint and red-main group, #12600), so a kept heal peer is compared by
 heal identity rather than by its fixed title; older three-field rows still
-parse and compare by title hash. A deep-reviewed flagged item
+parse and compare by title hash. A PR on an ``auto/`` head adds
+``|auto=<12-hex>[|end=<ISO>]`` (a hash of its head kind, with numeric and
+hex-SHA suffixes stripped, and its merge or close time, #12897), so a kept
+peer of the same kind is a duplicate only while both were open; a row with no
+``end=`` counts as still open. A deep-reviewed flagged item
 left out at the model input size cap holds its repository's cursor at the
 item's earliest in-window event (``state_update``), so the next run reviews it.
 
@@ -122,6 +126,15 @@ REPORT_GLOB = "issue-pr-audit-*.md"
 REPORT_NAME_RE = re.compile(r"^issue-pr-audit-([0-9]{4}-[0-9]{2}-[0-9]{2})(-[0-9]+)?\.md$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 GRAPHQL_BATCH = 25
+# GitHub's advisory Copilot reviewer check (#12896, AUD-002). Since 2027-01-01
+# it fails on every PR (HTTP 422 custom_instructions_too_large), so a rollup can
+# be red while every real check passed. scripts/pr_checks_lib.sh already leaves
+# out a completed check run with exactly this name (#12823); effective_rollup
+# applies the same exact-name, completed-only rule to the audit.
+COPILOT_REVIEW_CHECK_NAME = "copilot-pull-request-reviewer"
+# Check-run conclusions and status-context states that count as green when
+# effective_rollup clears a Copilot-only red rollup. Anything else is not green.
+_ROLLUP_GREEN_CHECK_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 HEAL_LIST_MAX_PAGES = 5
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 # Copied byte for byte from scripts/partial_delivery.py PR_MARKER_RE (AUD-003,
@@ -240,6 +253,11 @@ CI_BUDGET_ISSUE_MARKER = "<!-- ai:ci-budget:v1 "
 # imported. Anchored to a whole body line; honoured only for a trusted author.
 AUDIT_PLAN_DECISION_MARKER_RE = re.compile(r"^<!-- ai:plan-decision:v1 plan=(docs/plans/[A-Za-z0-9._-]{1,200}\.md) -->[ \t]*\r?$", re.MULTILINE)
 PLAN_DECISION_LABEL = "ai:plan-decision"
+# #12895: the line decision_body in scripts/plan_autopilot.py writes when every
+# question was auto-decided (copied, not imported; a test guards the drift).
+# Such an issue waits on the pipeline, not on its owner.
+PLAN_DECISION_NO_WAIT_LINE = "Waiting for you: none. The next audit applies these decisions."
+PLAN_DECISION_UNAPPLIED_LATCH = "stalled_pipeline:plan-decision-unapplied"
 # Unblock-judge fix-up issue marker (scripts/unblock_actions.py).
 UNBLOCK_FIXUP_MARKER_PREFIX = "<!-- ai:unblock-fixup:v1 item="
 # First body line of an unblock-judge follow-up issue (scripts/unblock_actions.py).
@@ -260,6 +278,16 @@ AUDIT_HEAL_FP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:fp=([0-9a-f]{64}
 AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:red-main-group=([0-9a-f]{64}) -->")
 # Forward-merge PR heads (AUD-007): one fixed title by design.
 FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
+# AUD-003 (#12897): pipeline ``auto/`` heads of one kind reuse a fixed title by
+# design (the consumer updater's ``auto/update-workflows-<release-sha-12>``).
+# The kind strips trailing ``-<digits>`` and ``-<7-40 hex>`` segments, unlike
+# creating_automation's slug, which keeps a hex release SHA and so differs
+# per release. Same-kind PRs are duplicates only while both were open.
+# The numeric (1-6 digits) and hex (7-40) suffix alternatives are disjoint so a
+# PR-author-controlled head cannot trigger exponential backtracking; heads
+# longer than AUTO_HEAD_MAX_LEN are not matched at all.
+AUTO_HEAD_KIND_RE = re.compile(r"^auto/([a-z0-9-]+?)(?:-(?:[0-9]{1,6}|[0-9a-f]{7,40}))*$")
+AUTO_HEAD_MAX_LEN = 200
 # Stall-recovery and no-op/validation re-issues (scripts/orchestrate_poll_process.sh,
 # the "**⚠️ Re-issued from #<n>**" footers) copy the original's title and body
 # (AUD-004, #11991). Pattern copied from scripts/files_touched_scope_guard.py and
@@ -325,10 +353,13 @@ EARLIER_REPORT_MAX_PRS = 3
 EARLIER_REPORT_MAX_ITEMS = 300
 RECENT_TITLE_DAYS = 7
 RECENT_TITLE_MAX = 300
-# Optional ``|heal=<fp12>[.<group12>]`` suffix on trusted heal rows (#12600).
+# Optional ``|heal=<fp12>[.<group12>]`` suffix on trusted heal rows (#12600),
+# then optional ``|auto=<12-hex kind hash>[|end=<ISO>]`` on PRs with an ``auto/``
+# head (#12897); ``end=`` is only accepted after ``auto=``.
 RECENT_TITLE_RE = re.compile(
 	r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\|([0-9]{1,9})\|([0-9a-f]{12})"
-	r"(?:\|heal=([0-9a-f]{12})(?:\.([0-9a-f]{12}))?)?$"
+	r"(?:\|heal=([0-9a-f]{12})(?:\.([0-9a-f]{12}))?)?"
+	r"(?:\|auto=([0-9a-f]{12})(?:\|end=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z))?)?$"
 )
 REPORT_HEADINGS = (
 	"Executive Summary",
@@ -923,7 +954,7 @@ _DETAIL_FIELDS = """
         changedFiles additions deletions mergeable headRefName
         commits { totalCount }
         reviews { totalCount }
-        statusRollup: commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        statusRollup: commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
         closingIssuesReferences(first: 5) { nodes { number } }
         timelineItems(last: 40, itemTypes: [REOPENED_EVENT, CLOSED_EVENT, MERGED_EVENT, LABELED_EVENT, UNLABELED_EVENT, CROSS_REFERENCED_EVENT]) {
           nodes {
@@ -973,14 +1004,77 @@ def build_detail_query(keys: list[str]) -> str:
 	return "query {\n" + "\n".join(parts) + "\n}"
 
 
+def effective_rollup(rollup_node: Any) -> str:
+	"""The check-rollup state the audit acts on (#12896, AUD-002).
+
+	Returns ``SUCCESS`` only when all hold: the raw state is ``FAILURE`` or
+	``ERROR``; the ``contexts`` list was read in full (``hasNextPage`` is
+	false); at least one context fails and every failing context is a
+	completed ``CheckRun`` named exactly ``COPILOT_REVIEW_CHECK_NAME``; and
+	every other context is green (a completed check run concluding
+	``SUCCESS``/``NEUTRAL``/``SKIPPED``, or a ``SUCCESS`` status context).
+	Otherwise it returns the raw state: a pending check, an unknown node type,
+	missing fields or a cut-short list fail closed to today's flag. Pure and
+	never raises.
+	"""
+	if not isinstance(rollup_node, dict):
+		return ""
+	raw = rollup_node.get("state")
+	raw = raw if isinstance(raw, str) else ""
+	if raw not in ("FAILURE", "ERROR"):
+		return raw
+	contexts = rollup_node.get("contexts")
+	if not isinstance(contexts, dict):
+		return raw
+	page_info = contexts.get("pageInfo")
+	if not isinstance(page_info, dict) or page_info.get("hasNextPage") is not False:
+		return raw
+	nodes = contexts.get("nodes")
+	if not isinstance(nodes, list):
+		return raw
+	copilot_failures = 0
+	for context in nodes:
+		if not isinstance(context, dict):
+			return raw
+		kind = context.get("__typename")
+		if kind == "CheckRun":
+			if context.get("status") != "COMPLETED":
+				return raw
+			conclusion = context.get("conclusion")
+			if not isinstance(conclusion, str) or not conclusion:
+				return raw
+			if conclusion in _ROLLUP_GREEN_CHECK_CONCLUSIONS:
+				continue
+			if context.get("name") == COPILOT_REVIEW_CHECK_NAME:
+				copilot_failures += 1
+				continue
+			return raw
+		if kind == "StatusContext":
+			if context.get("state") == "SUCCESS":
+				continue
+			return raw
+		return raw
+	return "SUCCESS" if copilot_failures else raw
+
+
+def _rollup_for_signals(detail: dict[str, Any] | None) -> str:
+	"""The rollup the signals read: ``rollup_effective`` when parsed, else the raw ``rollup`` (#12896)."""
+	detail = detail or {}
+	if "rollup_effective" in detail:
+		return detail.get("rollup_effective") or ""
+	return detail.get("rollup") or ""
+
+
 def parse_detail_node(node: Any) -> dict[str, Any] | None:
 	if not isinstance(node, dict):
 		return None
 	detail: dict[str, Any] = {"type": node.get("__typename") or ""}
 	if detail["type"] == "PullRequest":
 		rollup = None
+		rollup_node: Any = None
 		for commit_node in ((node.get("statusRollup") or {}).get("nodes") or []):
-			rollup = (((commit_node or {}).get("commit") or {}).get("statusCheckRollup") or {}).get("state")
+			rollup_node = ((commit_node or {}).get("commit") or {}).get("statusCheckRollup") or {}
+			rollup = rollup_node.get("state")
 		detail.update({
 			"changed_files": node.get("changedFiles") if isinstance(node.get("changedFiles"), int) else None,
 			"additions": node.get("additions"),
@@ -989,6 +1083,7 @@ def parse_detail_node(node: Any) -> dict[str, Any] | None:
 			"reviews": ((node.get("reviews") or {}).get("totalCount")),
 			"mergeable": node.get("mergeable") or "",
 			"rollup": rollup or "",
+			"rollup_effective": effective_rollup(rollup_node) or "",
 			"head_ref": node.get("headRefName") or "",
 			"closing_issues": [n.get("number") for n in ((node.get("closingIssuesReferences") or {}).get("nodes") or []) if isinstance(n, dict)],
 		})
@@ -1182,7 +1277,9 @@ def recent_title_peers(entry: Any) -> list[dict[str, Any]]:
 	created in the last RECENT_TITLE_DAYS that may be outside this window.
 	Each entry is ``<created ISO>|<number>|<title hash>``: no title text. A
 	trusted heal row adds ``|heal=<fp12>[.<group12>]`` (#12600), read back as
-	``heal_fp`` and ``heal_group``."""
+	``heal_fp`` and ``heal_group``. A PR on an ``auto/`` head adds
+	``|auto=<kind hash>[|end=<ISO>]`` (#12897), read back as ``auto_hash`` and
+	``ended_at``."""
 	peers: list[dict[str, Any]] = []
 	for raw in (entry.get("recent_titles") if isinstance(entry, dict) and isinstance(entry.get("recent_titles"), list) else []):
 		match = RECENT_TITLE_RE.match(raw) if isinstance(raw, str) else None
@@ -1192,15 +1289,36 @@ def recent_title_peers(entry: Any) -> list[dict[str, Any]]:
 				peer["heal_fp"] = match.group(4)
 				if match.group(5):
 					peer["heal_group"] = match.group(5)
+			if match.group(6):
+				peer["auto_hash"] = match.group(6)
+				if match.group(7):
+					peer["ended_at"] = match.group(7)
 			peers.append(peer)
 	return peers
 
 
-def _recent_title_row(created: str, number: int, digest: str, heal_fp: str, heal_group: str) -> str:
+def _recent_title_row(created: str, number: int, digest: str, heal_fp: str, heal_group: str, auto_hash: str = "", ended_at: str = "") -> str:
 	row = f"{created}|{number}|{digest}"
 	if heal_fp:
 		row += f"|heal={heal_fp}" + (f".{heal_group}" if heal_group else "")
+	if auto_hash:
+		row += f"|auto={auto_hash}" + (f"|end={ended_at}" if ended_at else "")
 	return row
+
+
+def _auto_head_kind(head: str) -> str:
+	"""The kind of a pipeline ``auto/`` head (AUTO_HEAD_KIND_RE, #12897);
+	``""`` when it is not an ``auto/`` head, does not fit the pattern or is
+	longer than AUTO_HEAD_MAX_LEN, so such heads keep the title comparison."""
+	if not isinstance(head, str) or not head.startswith("auto/") or len(head) > AUTO_HEAD_MAX_LEN:
+		return ""
+	match = AUTO_HEAD_KIND_RE.match(head)
+	return match.group(1) if match else ""
+
+
+def _auto_kind_hash(kind: str) -> str:
+	"""The 12-hex hash of an ``auto/`` head kind kept in ``recent_titles`` (no branch text)."""
+	return title_hash(f"auto:{kind}")
 
 
 def next_recent_titles(old_peers: list[dict[str, Any]], items: list[dict[str, Any]], now: dt.datetime, settings: dict[str, Any] | None = None) -> list[str]:
@@ -1208,21 +1326,36 @@ def next_recent_titles(old_peers: list[dict[str, Any]], items: list[dict[str, An
 	7-day comparison window and keep the newest RECENT_TITLE_MAX.
 
 	With ``settings``, a trusted heal issue (``_heal_identity``) also keeps the
-	short form of its heal identity (#12600); without it, rows are written as
-	before."""
+	short form of its heal identity (#12600), and a PR on an ``auto/`` head
+	keeps its head-kind hash and, once closed, its merge or close time
+	(#12897); without it, rows are written as before."""
 	floor = now - dt.timedelta(days=RECENT_TITLE_DAYS)
 	by_number = {
-		peer["number"]: (peer["created_at"], peer["title_hash"], peer.get("heal_fp", ""), peer.get("heal_group", ""))
+		peer["number"]: (peer["created_at"], peer["title_hash"], peer.get("heal_fp", ""), peer.get("heal_group", ""), peer.get("auto_hash", ""), peer.get("ended_at", ""))
 		for peer in old_peers
 	}
+	head_refs = (settings.get("peer_head_refs") or {}) if settings is not None else {}
 	for item in items:
 		key = normalize_title(item.get("title", ""))
 		created = parse_time(item.get("created_at"))
 		if key and created is not None and isinstance(item.get("number"), int):
 			heal = _heal_identity(item, settings) if settings is not None else None
 			heal_fp, heal_group = _heal_identity_short(heal) if heal is not None else ("", "")
-			by_number[item["number"]] = (fmt_time(created), title_hash(key), heal_fp, heal_group)
-	rows = sorted(((created, number, digest, heal_fp, heal_group) for number, (created, digest, heal_fp, heal_group) in by_number.items() if (parse_time(created) or floor - dt.timedelta(seconds=1)) >= floor), reverse=True)
+			auto_hash = ended_at = ""
+			if settings is not None and item.get("is_pr"):
+				item_head_ref = item.get("head_ref") or head_refs.get(item["number"], "")
+				kind = _auto_head_kind(item_head_ref)
+				if kind:
+					auto_hash = _auto_kind_hash(kind)
+				elif not item_head_ref and item["number"] in by_number:
+					# No head ref this run (detail cap or failed read): keep the stored kind.
+					auto_hash = by_number[item["number"]][4]
+				if auto_hash:
+					# An open (or reopened) PR has no end: the row counts as still open.
+					end = (parse_time(item.get("merged_at")) or parse_time(item.get("closed_at"))) if item.get("state") == "closed" else None
+					ended_at = fmt_time(end) if end is not None else ""
+			by_number[item["number"]] = (fmt_time(created), title_hash(key), heal_fp, heal_group, auto_hash, ended_at)
+	rows = sorted(((created, number, *fields) for number, (created, *fields) in by_number.items() if (parse_time(created) or floor - dt.timedelta(seconds=1)) >= floor), reverse=True)
 	return [_recent_title_row(*row) for row in rows[:RECENT_TITLE_MAX]]
 
 
@@ -1481,12 +1614,14 @@ def _acceptance_unmet_exempt(item: dict[str, Any], detail: dict[str, Any] | None
 	trusted and the rollup is exactly ``SUCCESS``; the body is never read (D7:
 	a private item's body never shapes its public signals). The rollup is the
 	last commit's, read at audit time like ``merged_checks_failing``
-	(AUD-003), not at merge time. A missing or unparsable line (public
-	repositories), any other rollup, or a missing detail keeps the flag.
+	``merged_checks_failing`` (AUD-003), not at merge time. A rollup red only
+	because of a completed ``copilot-pull-request-reviewer`` check run, with every
+	other context green, counts as ``SUCCESS`` (``effective_rollup``, #12896). A missing or unparsable line, any other rollup, or a missing
+	detail keeps the flag.
 	"""
 	if not is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or ""):
 		return False
-	if (detail or {}).get("rollup") != "SUCCESS":
+	if _rollup_for_signals(detail) != "SUCCESS":
 		return False
 	# AUD-004 (#12898): decided before any body-derived value is read (D7).
 	if settings.get("redacted_repo"):
@@ -1552,6 +1687,8 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		item_heal = _heal_identity(item, settings)
 		item_head = detail.get("head_ref") or item.get("head_ref") or ""
 		item_forward_merge = bool(item["is_pr"]) and bool(FORWARD_MERGE_REF_RE.match(item_head))
+		# AUD-003 (#12897): same-kind pipeline auto/ PRs need overlapping lifetimes too.
+		item_auto_kind = _auto_head_kind(item_head) if item["is_pr"] else ""
 		peer_head_refs = settings.get("peer_head_refs") or {}
 		item_reissue_sources = _reissue_source_numbers(item, settings)
 		# AUD-005 (#12468): trusted plan-decision issues compare their plan= marker.
@@ -1578,6 +1715,11 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				# fixed session title in the state is not a duplicate.
 				if same and item_fixed_session and peer.get("title_hash") in FIXED_SESSION_TITLE_HASHES:
 					same = False
+				# #12897: a kept auto/ PR of the same kind is a duplicate only while
+				# both were open; no ended_at means still open, and a row without
+				# auto_hash (saved before) keeps the title-hash comparison.
+				if same and item_auto_kind and peer.get("auto_hash") == _auto_kind_hash(item_auto_kind):
+					same = _forward_merge_overlap(item, {"created_at": peer["created_at"], "closed_at": peer.get("ended_at", "")})
 			elif item_heal is not None and peer_heal is not None:
 				same = item_heal[0] == peer_heal[0] or (bool(item_heal[1]) and item_heal[1] == peer_heal[1])
 			elif item_plan_decision is not None and (peer_plan_decision := _plan_decision_identity(peer, settings)) is not None:
@@ -1591,7 +1733,10 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				# limit). A spoofed forked head can at most drop one advisory flag;
 				# concurrent PRs are still flagged.
 				peer_head = peer.get("head_ref") or peer_head_refs.get(peer.get("number"), "")
-				if same and item_forward_merge and peer.get("is_pr") and FORWARD_MERGE_REF_RE.match(peer_head or ""):
+				if same and peer.get("is_pr") and (
+					(item_forward_merge and FORWARD_MERGE_REF_RE.match(peer_head or ""))
+					or (item_auto_kind and item_auto_kind == _auto_head_kind(peer_head or ""))
+				):
 					same = _forward_merge_overlap(item, peer)
 				if same and item_fixed_session and peer.get("is_pr") and normalize_title(peer.get("title", "")) in FIXED_SESSION_TITLE_KEYS \
 					and peer_head and peer_head != item_head:
@@ -1653,7 +1798,9 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	# failure left on that commit while `ci/final` passed is a false positive the deep review clears. Trusted
 	# orchestrator integration PRs are exempt, reusing the AUD-004 (#12102) rule above. SUCCESS, PENDING, EXPECTED
 	# and an empty (unknown) rollup are never flagged. No new API call: the field is already in the detail.
-	if item["is_pr"] and merged_at is not None and detail.get("rollup") in ("FAILURE", "ERROR") and not trusted_integration_pr:
+	# #12896 (AUD-002): a rollup red only because of a completed `copilot-pull-request-reviewer` check run, with
+	# every other context green and the context list complete, is not flagged (`effective_rollup`).
+	if item["is_pr"] and merged_at is not None and _rollup_for_signals(detail) in ("FAILURE", "ERROR") and not trusted_integration_pr:
 		signals.append("merged_checks_failing")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
@@ -1808,6 +1955,24 @@ def is_queued_latch(latch: str) -> bool:
 	return bool(latch) and latch.startswith(QUEUED_LATCH_PREFIX)
 
 
+def _plan_decision_no_owner_wait(item: dict[str, Any], settings: dict[str, Any]) -> bool:
+	"""A trusted ``ai:plan-decision`` issue whose body says nothing waits for the owner (#12895).
+
+	Fails closed: pull requests, a missing or true ``redacted_repo`` flag (D7:
+	body-derived facts about a private item stay out of the public report),
+	unlabelled issues and untrusted authors (the ``_plan_decision_identity``
+	trust rule) return False.
+	"""
+	if item.get("is_pr") or settings.get("redacted_repo") is not False:
+		return False
+	if PLAN_DECISION_LABEL not in (item.get("labels") or []):
+		return False
+	if not is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return False
+	body = str(item.get("body") or "").replace("\r\n", "\n")
+	return any(line.strip() == PLAN_DECISION_NO_WAIT_LINE for line in body.split("\n"))
+
+
 def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.datetime, settings: dict[str, Any]) -> str:
 	"""Why an open item is blocked with no path to completion; ``""`` when it is not.
 
@@ -1838,7 +2003,7 @@ def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.d
 	detail = detail or {}
 	if item["is_pr"] and detail.get("mergeable") == "CONFLICTING":
 		return "stalled_pr:conflict"
-	if item["is_pr"] and detail.get("rollup") in ("FAILURE", "ERROR"):
+	if item["is_pr"] and _rollup_for_signals(detail) in ("FAILURE", "ERROR"):
 		return "stalled_pr:checks_failing"
 	pipeline = sorted(label for label in labels if label.startswith("ai:"))
 	if not pipeline:
@@ -1851,6 +2016,9 @@ def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.d
 			if (now - hold_at) < dt.timedelta(hours=queued_max_hours):
 				return WIP_CAP_QUEUED_LATCH
 			return WIP_CAP_STALLED_LATCH
+	if _plan_decision_no_owner_wait(item, settings):
+		# #12895: every question was auto-decided; the pipeline owes the apply.
+		return PLAN_DECISION_UNAPPLIED_LATCH
 	return "stalled_pipeline:" + ",".join(pipeline)
 
 
@@ -2129,7 +2297,7 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 			if log_budget <= 0:
 				break
 			key = item_key(item["repo"], item["number"])
-			latch = blocked_latch(item, details.get(key), now, {**settings, "pipeline_login": pipeline_login})
+			latch = blocked_latch(item, details.get(key), now, {**settings, "pipeline_login": pipeline_login, "redacted_repo": bool(record.get("redacted"))})
 			state_key = item_key(record["display"], item["number"])
 			# A silent autopilot (#12684) has no run log to read.
 			if not latch or is_queued_latch(latch) or latch == AUTOPILOT_SILENT_LATCH or (isinstance(known.get(state_key), dict) and known[state_key].get("fingerprint") == blocked_fingerprint(item, latch)):
@@ -2464,7 +2632,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		for item in record.get("open") or []:
 			key = item_key(item["repo"], item["number"])
 			detail = details.get(key)
-			latch = blocked_latch(item, detail, now, signal_settings)
+			latch = blocked_latch(item, detail, now, {**signal_settings, "redacted_repo": redacted})
 			if not latch:
 				if item.get("state") == "open" and NEVER_BLOCKED_LABEL not in (item.get("labels") or []) and is_tracker_item(item, settings):
 					trackers += 1
@@ -2629,7 +2797,7 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		"merged_at": item.get("merged_at"),
 		"labels": item.get("labels") or [],
 		"head_ref": detail.get("head_ref") or item.get("head_ref") or "",
-		"stats": {key: detail.get(key) for key in ("changed_files", "additions", "deletions", "commits", "reviews", "mergeable", "rollup") if key in detail},
+		"stats": {key: detail.get(key) for key in ("changed_files", "additions", "deletions", "commits", "reviews", "mergeable", "rollup", "rollup_effective") if key in detail},
 		"trusted_author": trusted,
 		"body": (item.get("body") or "")[:BODY_MAX] if trusted else "",
 		"comments": comments,

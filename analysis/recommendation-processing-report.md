@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (156)
+## Processed source docs (157)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -163,6 +163,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-31.md`
 - `analysis/workflow-optimization-2026-12-31-2.md`
 - `analysis/workflow-optimization-2026-12-22-2.md`
+- `analysis/workflow-optimization-2027-01-01.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2782,3 +2783,23 @@ Source commit: `a008b3a5d9c87e7e2395f06dbff3e9a32cc58e17`
 | Doc-dropped "already fixed on this ref" (tg stable-tag peel #11620; validate 150-minute step deadline #11536) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (Semble index cache restore; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, as the doc itself records. |
 | Observations (CI runner saturation; run-volume noise from skipped runs) | rejected | The doc proposes no concrete in-repo change and states that no code was checked. |
+
+### `analysis/workflow-optimization-2027-01-01.md`
+Source doc: `analysis/workflow-optimization-2027-01-01.md`
+Processed: 2027-01-01
+Source commit: `2cb89f3446baf70969204889c82c720c78a96d85`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Speed 1 step 1 (`reason=budget_exhausted_state` / `reason=budget_exhausted` on the `scripts/pr_checks_lib.sh` auto-merge wait timeout lines) | applied | Timeout lines in `scripts/pr_checks_lib.sh` print `reason=budget_exhausted_state` (named-CI arm) or `reason=budget_exhausted`. Changelog `changelog.d/wfopt-2027-01-01-absent-ci-handoff.md`, fragment `agents.d/wfopt-2027-01-01-absent-ci-handoff.md`. Merged as PR 12815 (issue 12792). |
+| Speed 1 step 2 and Reliability 1 (`AUTO_MERGE_CHECKS_ABSENT_HANDOFF_MINUTES`, `reason=ci_absent_handoff`) | applied | `AUTO_MERGE_CHECKS_ABSENT_HANDOFF_MINUTES` (default 15; 0 turns it off) in `scripts/pr_checks_lib.sh` ends the wait with `outcome=timeout reason=ci_absent_handoff`. This reopens the 2026-12-30 S1 step 2 rejection, because step-1 data now exists (run 53033397604). Changelog `changelog.d/wfopt-2027-01-01-absent-ci-handoff.md`, fragment `agents.d/wfopt-2027-01-01-absent-ci-handoff.md`. Merged as PR 12815 (issue 12792). |
+| Speed 2 (remediation no-code precheck before the implement pre-push gate, conservative form) | applied | `scripts/implement_step_prepush_test_gate.sh` skips the gate with `reason=remediation_no_code_pending` only when the trusted guard is sure to refuse the commit (exit 40); any precheck error runs the gate. Switch `REMEDIATION_NO_CODE_GUARD_ENABLED`. Changelog `changelog.d/wfopt-2027-01-01-remediation-precheck.md`, fragment `agents.d/wfopt-2027-01-01-remediation-precheck.md`. Merged as PR 12878 (issue 12875). |
+| Reliability 3 and AI Memory Health (force-tick clone classifier: auth patterns, `ref`, `local_fs`) | applied | The force-tick clone failure classifier in `scripts/memory_helpers.sh` adds the auth patterns and the `ref` and `local_fs` categories. Changelog `changelog.d/wfopt-2027-01-01-force-tick-clone-detail.md`; no agents fragment. Merged as PR 12859 (issue 12853). |
+| GH API 1 and Reliability 4 (collector PAT reserve `COLLECTOR_GH_RESERVE_CALLS`, no retry on primary-limit 403) | applied | `COLLECTOR_GH_RESERVE_CALLS` (default 1000; 0 turns the floor off) in `scripts/collect_workflow_logs.py` stops optional fetches below the reserve, and primary-limit 403s are not retried. Changelog `changelog.d/wfopt-2027-01-01-collector-pat-reserve.md`, fragment `agents.d/wfopt-2027-01-01-collector-pat-reserve.md`. Merged as PR 12845 (issue 12842). |
+| Cost 1 (merge-detect base-fetch preflight) | rejected | The doc makes it depend on next-window `merge_detect_result` data (emitter from PR 12629), and that data does not exist yet. |
+| Cost 2 (Semble adds runner time) | rejected | The doc proposes no change beyond Reliability 2. |
+| Reliability 2 (Semble lazy-bootstrap 4/4 failures, stage follow-up) | rejected | The fix is next-window data analysis with a conditional follow-up, and the `stage=` and `semble_bootstrap_failed_stages` diagnostics are already applied (PR 12720). |
+| Speed observation (implement gate duration and repair loop in tele-funtoken) | rejected | The doc proposes no change. |
+| No-change sections (Executive Summary restatements, other cost signals, Prompt Cache & Memory System, Orchestrator Health indicators and the unexplained validate harness_error, Pipeline Flow restatements, Per-Repo restatements, GH API observations, Metrics Appendix, Reviewer Findings, data gaps) | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed on this ref" (Semble contract-test/runtime split; pre-push gate timing fields, PRs 12723/12732; collector `merge_detect_result`, PR 12629; parallel `orchestrate-poll` CI job) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (CI runner queue and re-sharding; skipped-run fan-out; fun-token dependency audit gate; consumer lint repo-tests; hosted-runner queue at release fan-out; Copilot code-review failures; clarify prompt-cache layout; promote/stable lag; memory push contention; reviewer prompt-growth trimming) | rejected | Decided earlier, as the doc itself records. |

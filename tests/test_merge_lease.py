@@ -409,7 +409,7 @@ class FinalCiPendingMark(unittest.TestCase):
 		marking = [follow for line, follow in timeouts if not any(r in line for r in no_run)]
 		unmarked = [follow for line, follow in timeouts if any(r in line for r in no_run)]
 		self.assertEqual(len(unmarked), 2)
-		self.assertEqual(len(marking), 3)
+		self.assertEqual(len(marking), 4)
 		for follow in unmarked:
 			self.assertNotIn("_pr_final_ci_merge_pending_mark", follow)
 		for follow in marking:
@@ -2310,7 +2310,8 @@ class Wiring(unittest.TestCase):
 		"""The judge posts head-gate success only after its wait, so its marker could never resume."""
 		text = (REPO_ROOT / "scripts" / "review_rb_judge.sh").read_text()
 		calls = re.findall(r"^.*\b_pr_wait_for_required_checks \"\$\{PR_NUMBER\}\".*$", text, re.M)
-		self.assertEqual(len(calls), 2)
+		# Two `merge` waits plus the merge_with_followup wait (issue #12886).
+		self.assertEqual(len(calls), 3)
 		for call in calls:
 			self.assertIn("FINAL_CI_MERGE_RESUME_ENABLED=false _pr_wait_for_required_checks", call)
 
