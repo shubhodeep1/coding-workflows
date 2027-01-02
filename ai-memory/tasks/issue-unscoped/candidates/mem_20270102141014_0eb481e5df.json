@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_prepush_test_gate.sh:embedded helper `rerun_list` mode (unverified loop) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The `rerun_list` mode now takes every unverified item, so non-file items such as `assertion_diff` with `hard_end_reached` or any item with `tool_unavailable` make the list fail and run2 falls back to the full selection.\n  WHY: A run1 that overran its budget, or any run on an image missing a static tool, repeats the full timed-out selection, so the ~2,000 s fix from issue #12947 does not apply there. The result stays safe because the full run2 is today's behaviour. Severity is NIT in the source.\n- scripts/review_autofix_step_prepush_test_gate.sh:232-234, 573-574 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The rerun-list builder silently drops malformed `unverified` data, because `entries()` returns an empty list for a non-list field and filters out non-dict entries.\n  WHY: If `result.json` holds a valid failing test file plus a malformed `unverified` value, run2 is scoped without the unfinished tests and the gate can pass without rerunning them. Severity is MAJOR in the source. The other reviewer judged this not a defect and listed it as hardening only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_autofix_step_prepush_test_gate.sh:embedded helper `rerun_list` mode (unverified loop) | severity=NIT | confidence=3\n  PROBLEM: Every unverified item is now taken, so `assertion_diff` (`hard_end_reached`) or `tool_unavailable` items make the list fail and run2 falls back to the full selection.\n  WHY: The fix does not apply where it is most needed, and the full run2 repeats the timed-out work. Suggested fix: skip `assertion_diff` and `tool_unavailable` entries, keep fail-closed for timed-out static or registry units, and change the `non_file_check` test case to expect a scoped run2.\n- HARDENING: scripts/review_autofix_step_prepush_test_gate.sh, `rerun_list` unverified loop. `failures` is validated strictly but `unverified` goes through `entries()`, which silently ignores non-list or non-dict values. Fix: read `result.get(\"unverified\")` directly and `return 1` unless it is None or a list of dicts (about 4 lines).\n- HARDENING: scripts/review_autofix_step_prepush_test_gate.sh, hand-copied `is_test_file` rule (caller at line 1776). It duplicates `is_test_file` at workflow-templates/.claude/hooks/prepush_affected_tests.py lines 365-378 with no sync test. Fix: pass \"${rpg_module}\" as a fourth argument and call `gate.is_test_file(value)` (about 6 lines).\n- HARDENING_RISK_SCORE: 1\n- Other sections (security, correctness, concurrency, performance, index/DB, naming, trust-boundary, task completeness): NONE.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_prepush_test_gate.sh:232-234, 573-574 | severity=MAJOR | confidence=4\n  PROBLEM: The rerun-list builder silently drops malformed `unverified` data, because `entries()` returns an empty list for a non-list field and filters out non-dict entries.\n  WHY: `result.json` is container-produced and tests can rewrite it (line 309). A valid failing test file plus a malformed `unverified` value scopes run2 without the omitted unfinished tests, so the gate can pass without rerunning them.\n- HARDENING: scripts/review_autofix_step_prepush_test_gate.sh:582-588. The embedded helper duplicates the `is_test_file` predicate from workflow-templates/.claude/hooks/prepush_affected_tests.py. Fix: pass the existing module path to `rerun_list` and use its predicate (about 6 lines).\n- HARDENING_RISK_SCORE: 1\n- Other sections: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "791933ed9ad1f23a04f97d039982d36b617154e6958c5caf65dfbb34521fde9b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12951,
+    "run_id": "53306566995",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53306566995",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102141014_0eb481e5df",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12951,
+    "run_id": "53306566995"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-02T14:10:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
