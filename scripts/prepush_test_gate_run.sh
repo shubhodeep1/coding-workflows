@@ -651,7 +651,8 @@ gate_container_call()
 	wait "${call_pid}" || call_rc=$?
 	call_pid=""
 	# The daemon's view, never the tests' output: a strict pattern or unknown.
-	call_state="$(env -i PATH="${PATH}" timeout 30 docker inspect --type container \
+	# 10 s: the retry wall does not reserve time for this read (issue #12882).
+	call_state="$(env -i PATH="${PATH}" timeout 10 docker inspect --type container \
 		--format '{{.State.OOMKilled}} {{.State.ExitCode}}' "${container}" 2>/dev/null)" || call_state=""
 	if [[ "${call_state}" =~ ^(true|false)\ (-?[0-9]{1,5})$ ]]; then
 		call_oom="${BASH_REMATCH[1]}" call_exit_code="${BASH_REMATCH[2]}"

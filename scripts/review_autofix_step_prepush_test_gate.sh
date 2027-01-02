@@ -164,7 +164,9 @@
 # `outcome=warning reason=final_ci_tests_unavailable detail=no_context|head_mismatch|no_log_tail|no_tests|helper_failed`,
 # `outcome=final_ci_named named= failed= not_run= promoted=`,
 # `outcome=final_ci_named_first failed=<n> wider=skipped` and
-# `FINAL_CI_REPAIR pr= head= outcome=fallback reason=infrastructure marker=posted|failed`.
+# `FINAL_CI_REPAIR pr= head= outcome=fallback reason=infrastructure marker=posted|failed`
+# (after marker=failed the fallback also posts repair=none with
+# reason=unverified, so an unrecorded exemption still counts).
 # Before either outcome (except head_moved) one GET commits/<head>/statuses
 # re-checks ci/final (issue #10023): when the newest github-actions[bot]
 # ci/final is success and newer than the hand-back marker (read from
@@ -1809,7 +1811,9 @@ review_prepush_test_gate_final_ci_score()
 
 # Issue #12882: prints the reason the test container of named1 or run1 (under
 # GATE_DIR) was killed (container_oom, container_rc_137 or
-# container_survived) and returns 0; returns 1 when neither was killed.
+# container_survived) and returns 0; returns 1 when neither was killed. When
+# named1 has a result and was not killed, run1 is not checked: named1 is the
+# run that had to run the named tests.
 review_prepush_test_gate_final_ci_infra_reason()
 {
 	local infra_dir="$1" infra_run infra_found
@@ -1822,6 +1826,9 @@ review_prepush_test_gate_final_ci_infra_reason()
 				return 0
 				;;
 		esac
+		# named1 ran the named tests without being killed: a later kill of
+		# run1 is not why a named test did not run.
+		[ "${infra_run}" != named1 ] || return 1
 	done
 	return 1
 }
@@ -1860,6 +1867,8 @@ review_prepush_test_gate_integration_main()
 	# Named tests first (issue #12882): named1's state, the resolver input and
 	# whether the wider selection runs.
 	local named_first_state=none resolver_input="" wider_run=true rerun_wider=true infra_reason=""
+	# named2's own named state (issue #12882): a killed run2 cannot undo it.
+	local named2_settled_state=none
 	# The step has timeout-minutes 120; keep 300 s for the push and summary.
 	local step_started="${SECONDS}" step_budget=6900 left
 	rpg_phase=integration
@@ -2026,6 +2035,7 @@ review_prepush_test_gate_integration_main()
 						read -r status pr_caused inherited <<< "${status_line:-unverified 0 0}"
 						named_score="$(review_prepush_test_gate_final_ci_score "${gate_dir}/named2/result.json" "${named_tests}" "${gate_dir}/final_ci_logs.txt")"
 						read -r named_state2 named_promoted <<< "${named_score:-incomplete 0}"
+						named2_settled_state="${named_state2}"
 						if [ "${named_promoted:-0}" != 0 ]; then
 							status_line="$(review_prepush_test_gate_py status "${gate_dir}/named2/result.json")" || status_line="unverified 0 0"
 							read -r status pr_caused inherited <<< "${status_line}"
@@ -2060,6 +2070,13 @@ review_prepush_test_gate_integration_main()
 						if [ "${named_promoted:-0}" != 0 ]; then
 							status_line="$(review_prepush_test_gate_py status "${gate_dir}/run2/result.json")" || status_line="unverified 0 0"
 							read -r status pr_caused inherited <<< "${status_line}"
+						fi
+						# Issue #12882: named2 already ran and passed every named test
+						# on this head; a run2 that did not run them (for example a
+						# killed container) keeps that verdict. A run2 failure still
+						# withholds the repair.
+						if [ "${named_state2}" = incomplete ] && [ "${named2_settled_state}" = all_passed ]; then
+							named_state2=all_passed
 						fi
 					fi
 					if [ "${status}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
@@ -2236,17 +2253,23 @@ review_prepush_test_gate_final_ci_finish()
 	if [ "${reason}" = infrastructure ]; then
 		# Issue #12882: a killed test container does not use up the head's
 		# attempt, once per head; a second kill counts as before.
+		local infra_note="The test container was killed again before the named tests ran on this head"
 		if [ "$(review_prepush_test_gate_final_ci_infra_marker "${log_head}")" = absent ]; then
 			# shellcheck disable=SC2016
 			marker="$(review_prepush_test_gate_final_ci_marker "${log_head}" infrastructure "${attempt}" "$(printf '**Final CI repair not applied** (`infrastructure`) on head `%s`. The test container was killed (`%s`) before the named tests ran, so this does not use up the head'"'"'s repair attempt (once per head). This run continues with the full review round.' \
 				"${log_head:0:12}" "${rpg_final_ci_infra:-container_killed}")")"
-			echo "FINAL_CI_REPAIR pr=${PR_NUMBER:-?} head=${log_head} outcome=fallback reason=infrastructure marker=${marker}"
-			return 0
+			if [ "${marker}" = posted ]; then
+				echo "FINAL_CI_REPAIR pr=${PR_NUMBER:-?} head=${log_head} outcome=fallback reason=infrastructure marker=${marker}"
+				return 0
+			fi
+			# Unrecorded, the exemption could repeat on this head: count it.
+			echo "FINAL_CI_REPAIR pr=${PR_NUMBER:-?} head=${log_head} outcome=fallback reason=infrastructure marker=failed"
+			infra_note="The test container was killed before the named tests ran, but the infrastructure marker could not be posted"
 		fi
 		reason=unverified
 		# shellcheck disable=SC2016
-		marker="$(review_prepush_test_gate_final_ci_marker "${log_head}" none "${attempt}" "$(printf '**Final CI repair not applied** (`%s`) on head `%s`. The test container was killed again before the named tests ran on this head, so this counts as the head'"'"'s repair attempt. This run continues with the full review round.' \
-			"${reason}" "${log_head:0:12}")")"
+		marker="$(review_prepush_test_gate_final_ci_marker "${log_head}" none "${attempt}" "$(printf '**Final CI repair not applied** (`%s`) on head `%s`. %s, so this counts as the head'"'"'s repair attempt. This run continues with the full review round.' \
+			"${reason}" "${log_head:0:12}" "${infra_note}")")"
 		echo "FINAL_CI_REPAIR pr=${PR_NUMBER:-?} head=${log_head} outcome=fallback reason=${reason} marker=${marker}"
 		return 0
 	fi

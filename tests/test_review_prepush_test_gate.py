@@ -1434,10 +1434,11 @@ KILLED = dict(_result("unverified", unverified=[{"item": "gate", "reason": "cont
 
 
 def test_final_ci_repair_runs_named_tests_first_when_the_wider_run_is_killed(tmp_path):
-	# PR #12793 replay: the wider selection's container is killed (code 137),
-	# but the named test alone fails on the head, so the repair runs at once.
+	# PR #12793 replay: the named test alone fails on the head, so the repair
+	# runs at once; after it named2 passes and the wider run2's container is
+	# killed (code 137): the repair named2 verified is still pushed.
 	killed_137 = dict(_result("unverified", unverified=[{"item": "gate", "reason": "container_rc_137"}]), reason="container_rc_137")
-	queue = [_named_result("pass", "fail"), _named_result("pass", "pass"), _named_result("pass", "pass"), killed_137]
+	queue = [_named_result("pass", "fail"), _named_result("pass", "pass"), killed_137]
 	repo, env, github_env, head = _setup_named(tmp_path, queue)
 	proc = _run_step(tmp_path, repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
@@ -1451,8 +1452,19 @@ def test_final_ci_repair_runs_named_tests_first_when_the_wider_run_is_killed(tmp
 	assert len(runs) == 3
 	assert all("--tests-only /gate/tests.txt" in line and "--shards 1" in line for line in runs[:2])
 	assert "--tests-only" not in runs[2] and "--tests-file /inputs/tests.txt" in runs[2]
+	assert json.loads((gate_dir / "run2" / "result.json").read_text(encoding="utf-8"))["reason"] == "container_rc_137"
 	repair = _git(repo, "rev-parse", "HEAD").strip()
 	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=committed repair={repair} attempt=2 marker=posted" in proc.stdout
+
+
+def test_final_ci_repair_run2_named_failure_still_withholds_after_named2_passed(tmp_path):
+	# Issue #12882: named2's pass does not cover a named failure run2 reports.
+	queue = [_named_result("pass", "fail"), _named_result("pass", "pass"), _named_result("pass", "fail")]
+	repo, env, _github_env, head = _setup_named(tmp_path, queue)
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _docker_runs(tmp_path) == 3
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=withheld marker=posted" in proc.stdout
 
 
 def test_final_ci_repair_infrastructure_fallback_counts_the_second_time(tmp_path):
@@ -1500,6 +1512,17 @@ def test_final_ci_repair_named_tests_that_ran_are_not_infrastructure(tmp_path):
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=unverified marker=posted" in proc.stdout
 	assert "reason=infrastructure" not in proc.stdout
+
+
+def test_final_ci_repair_a_clean_named1_that_left_a_test_unrun_is_not_infrastructure(tmp_path):
+	# named1 was not killed but did not run the named test; a kill of the
+	# later wider run1 did not stop it, so the attempt counts (unverified).
+	repo, env, _github_env, head = _setup_named(tmp_path, [_named_result("pass", None), KILLED])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _docker_runs(tmp_path) == 2
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=unverified marker=posted" in proc.stdout
+	assert "repair=infrastructure" not in (_work(tmp_path) / "gh.log").read_text(encoding="utf-8")
 
 
 def test_gate_subcommand_passes_tests_only_and_shards(tmp_path):
