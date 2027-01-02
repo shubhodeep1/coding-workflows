@@ -892,3 +892,169 @@ def test_implement_final_line_carries_timing_with_the_repair_loop_on(tmp_path):
 	assert _editor_calls(tmp_path) == 2 and _docker_runs(tmp_path) == 3
 	timing = _implement_timing(_final_gate_line(proc))
 	assert timing["elapsed_secs"] >= timing["run1_secs"] + timing["repair_secs"] + timing["run2_secs"]
+
+
+# --- issue #12875: remediation no-code precheck -------------------------------
+
+REMEDIATION_BODY = "<!-- auto-heal-remediation:v1 -->\nFix the alert.\n"
+REMEDIATION_SKIP = "outcome=skipped reason=remediation_no_code_pending"
+
+
+def _remediation_env(tmp_path: Path, env: dict[str, str], body: str | None = REMEDIATION_BODY, **extra: str) -> dict[str, str]:
+	env = dict(env)
+	env.update({"REMEDIATION_NO_CODE_GUARD_ENABLED": "true", "PRIOR_PR_BASELINE_BRANCH": "", "HEAL_ROUTE": "false"})
+	issue_body = tmp_path / "remediation_body.txt"
+	if body is not None:
+		issue_body.write_text(body, encoding="utf-8")
+	env["ISSUE_BODY_FILE"] = str(issue_body)
+	env.update(extra)
+	return env
+
+
+def _docs_only_change(repo: Path) -> None:
+	"""Revert the fixture's lib/a.py edit and leave a docs-only change."""
+	_git(repo, "checkout", "--", "lib/a.py")
+	(repo / "docs").mkdir(exist_ok=True)
+	(repo / "docs" / "notes.md").write_text("notes\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("loop", ["false", "true"])
+def test_remediation_no_code_pending_skips_the_gate(tmp_path, loop):
+	repo, env = _setup(tmp_path, [FAIL])
+	_docs_only_change(repo)
+	proc = _run_step(repo, _remediation_env(tmp_path, env, PERSIST_REPAIR_LOOP_ENABLED=loop))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "PREPUSH_TEST_GATE phase=implement " + REMEDIATION_SKIP in proc.stderr, proc.stderr
+	assert _docker_runs(tmp_path) == 0 and _editor_calls(tmp_path) == 0
+	assert not _summary(tmp_path).exists()
+	assert "remediation_precheck_fail_open" not in proc.stderr
+
+
+@pytest.mark.parametrize("body", [REMEDIATION_BODY, "Fix a thing.\n"])
+def test_remediation_precheck_runs_the_gate_when_the_guard_allows(tmp_path, body):
+	# The fixture's lib/a.py change is code (or the body is no remediation): exit 0.
+	repo, env = _setup(tmp_path, [PASS])
+	proc = _run_step(repo, _remediation_env(tmp_path, env, body))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert REMEDIATION_SKIP not in proc.stderr and "remediation_precheck_fail_open" not in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+
+
+@pytest.mark.parametrize("case", ["helper_exit", "helper_missing", "body_missing"])
+def test_remediation_precheck_fails_open(tmp_path, case):
+	repo, env = _setup(tmp_path, [PASS])
+	_docs_only_change(repo)
+	guard = Path(env["IMPLEMENT_STAGED_SUPPORT_RUN_DIR"]) / "files_touched_scope_guard.py"
+	if case == "helper_exit":
+		guard.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+	elif case == "helper_missing":
+		guard.unlink()
+	proc = _run_step(repo, _remediation_env(tmp_path, env, None if case == "body_missing" else REMEDIATION_BODY))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert REMEDIATION_SKIP not in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+	if case == "helper_exit":
+		assert "outcome=info reason=remediation_precheck_fail_open detail=helper_exit_3" in proc.stderr
+	elif case == "helper_missing":
+		assert "outcome=info reason=remediation_precheck_fail_open detail=helper_missing" in proc.stderr
+	else:
+		assert "remediation_precheck_fail_open" not in proc.stderr
+
+
+def test_remediation_precheck_uses_the_verified_support_checkout_guard(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	_docs_only_change(repo)
+	(Path(env["IMPLEMENT_STAGED_SUPPORT_RUN_DIR"]) / "files_touched_scope_guard.py").unlink()
+	support = repo / ".codex-workflow-src" / "scripts"
+	support.mkdir(parents=True)
+	shutil.copy2(REPO_ROOT / "scripts" / "files_touched_scope_guard.py", support / "files_touched_scope_guard.py")
+	(repo / ".git" / "info" / "exclude").write_text(".codex-workflow-src/\n", encoding="utf-8")
+	proc = _run_step(repo, _remediation_env(tmp_path, env))
+	assert REMEDIATION_SKIP in proc.stderr, proc.stderr
+	assert (tmp_path / "runtime" / "prepush_gate_support" / "files_touched_scope_guard.py").is_file()
+	assert _docker_runs(tmp_path) == 0
+
+
+def test_remediation_precheck_never_uses_the_pr_checkout_guard(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	_docs_only_change(repo)
+	(Path(env["IMPLEMENT_STAGED_SUPPORT_RUN_DIR"]) / "files_touched_scope_guard.py").unlink()
+	(repo / "scripts").mkdir()
+	(repo / "scripts" / "files_touched_scope_guard.py").write_text("import sys\nsys.exit(40)\n", encoding="utf-8")
+	proc = _run_step(repo, _remediation_env(tmp_path, env))
+	assert REMEDIATION_SKIP not in proc.stderr
+	assert "detail=helper_missing" in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+
+
+def test_remediation_precheck_runs_the_gate_when_tests_are_selected(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	_git(repo, "checkout", "--", "lib/a.py")
+	(repo / "tests" / "test_a.py").write_text("# covers lib/a.py\nfrom lib import a\n# more\n", encoding="utf-8")
+	proc = _run_step(repo, _remediation_env(tmp_path, env))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert REMEDIATION_SKIP not in proc.stderr and "remediation_precheck_fail_open" not in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+
+
+def test_remediation_precheck_runs_the_gate_when_a_rename_moves_code(tmp_path):
+	# `git diff HEAD` lists only docs/a.md for the rename; the commit guard's
+	# --no-renames listing sees lib/a.py (code) and allows the commit.
+	repo, env = _setup(tmp_path, [PASS])
+	_git(repo, "checkout", "--", "lib/a.py")
+	(repo / "docs").mkdir()
+	_git(repo, "mv", "lib/a.py", "docs/a.md")
+	proc = _run_step(repo, _remediation_env(tmp_path, env))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert REMEDIATION_SKIP not in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+
+
+@pytest.mark.parametrize("extra", [{"PRIOR_PR_BASELINE_BRANCH": "ai/issue-1"}, {"REMEDIATION_NO_CODE_GUARD_ENABLED": "false"},
+	{"HEAL_ROUTE": "true"}])
+def test_remediation_precheck_respects_baseline_and_switch(tmp_path, extra):
+	repo, env = _setup(tmp_path, [PASS])
+	_docs_only_change(repo)
+	proc = _run_step(repo, _remediation_env(tmp_path, env, **extra))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert REMEDIATION_SKIP not in proc.stderr and "remediation_precheck_fail_open" not in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+
+
+def test_remediation_precheck_runs_the_gate_when_the_done_check_adds_tests(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	_docs_only_change(repo)
+	env = _remediation_env(tmp_path, env, PERSIST_REPAIR_LOOP_ENABLED="true")
+	_stage_acceptance(env, tmp_path)
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert REMEDIATION_SKIP not in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+
+
+def test_gate_step_forwards_the_remediation_guard_env():
+	steps = dict(_steps(IMPLEMENT_YML.read_text(encoding="utf-8")))
+	gate, commit = steps["Pre-push affected-test gate"], steps["Commit changes"]
+	for key in ("REMEDIATION_NO_CODE_GUARD_ENABLED", "PRIOR_PR_BASELINE_BRANCH"):
+		commit_line = next(line for line in commit.splitlines() if line.startswith(f"          {key}: "))
+		assert commit_line + "\n" in gate, key
+	for line in ("        id: prepush_test_gate\n", "        continue-on-error: true\n", "        timeout-minutes: 60\n",
+			"        if: env.SKIP_IMPLEMENT != 'true' && env.HEAL_ROUTE != 'true'\n"):
+		assert line in gate
+	script = STEP_SCRIPT.read_text(encoding="utf-8")
+	assert '"${REMEDIATION_NO_CODE_GUARD_ENABLED:-true}"' in script and '"${PRIOR_PR_BASELINE_BRANCH:-}"' in script
+
+
+def test_remediation_precheck_counts_a_new_file_as_added(tmp_path):
+	# A new docs file is "A" in the gate run, so rule 4 selects generate-check;
+	# the precheck's selection must see the same status and run the gate.
+	repo, env = _setup(tmp_path, [PASS])
+	_git(repo, "checkout", "--", "lib/a.py")
+	(repo / "Makefile").write_text("generate-check:\n\ttrue\n", encoding="utf-8")
+	_git(repo, "add", "Makefile")
+	_git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "make")
+	_docs_only_change(repo)
+	proc = _run_step(repo, _remediation_env(tmp_path, env))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert REMEDIATION_SKIP not in proc.stderr and "remediation_precheck_fail_open" not in proc.stderr
+	assert _docker_runs(tmp_path) == 1
