@@ -30,6 +30,7 @@ try:
 		sanitize_semble_fallback_reasons,
 		sanitize_semble_fallback_targets,
 		sanitize_semble_bootstrap_failed_stages,
+		sanitize_semble_bootstrap_install_details,
 	)
 except ModuleNotFoundError:
 	from scripts.cost_audit import (
@@ -37,6 +38,7 @@ except ModuleNotFoundError:
 		sanitize_semble_fallback_reasons,
 		sanitize_semble_fallback_targets,
 		sanitize_semble_bootstrap_failed_stages,
+		sanitize_semble_bootstrap_install_details,
 	)
 
 DEFAULT_OUTPUT_DIR = "analysis"
@@ -374,6 +376,17 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 				cost_telemetry_view["semble_bootstrap_failed_stages"] = sanitized_semble_failed_stages
 			else:
 				cost_telemetry_view.pop("semble_bootstrap_failed_stages", None)
+		# semble_bootstrap_install_details ({install_detail token: count}) comes
+		# from the same untrusted cached rows; keep only allowlisted tokens and
+		# drop it when nothing valid is left.
+		if "semble_bootstrap_install_details" in cost_telemetry_view:
+			sanitized_semble_install_details = sanitize_semble_bootstrap_install_details(
+				cost_telemetry_view["semble_bootstrap_install_details"]
+			)
+			if sanitized_semble_install_details:
+				cost_telemetry_view["semble_bootstrap_install_details"] = sanitized_semble_install_details
+			else:
+				cost_telemetry_view.pop("semble_bootstrap_install_details", None)
 		view["cost_telemetry"] = cost_telemetry_view
 	reviewer_findings = run.get("reviewer_findings")
 	if isinstance(reviewer_findings, list) and reviewer_findings:

@@ -261,7 +261,11 @@ semble_ensure_ready()
 	# fail_stage: closed token set appended as stage= on lazy-bootstrap failure lines:
 	# lock_timeout|install_missing|deadline|install_timeout|install_failed|install_unavailable|
 	# build_missing|build_failed|index_empty|wrapper_missing|state_write_failed|unknown
-	local fail_stage="unknown" install_rc=0
+	# stage=install_unavailable also carries install_detail=<token> on the
+	# SEMBLE_BOOTSTRAP line: neutral_cwd|python_missing|mktemp_failed|pip_failed|
+	# pin_mismatch|other (second line of the installer result file, #12946).
+	local fail_stage="unknown" install_rc=0 install_detail_token="other" install_detail_line_one=""
+	local -a install_detail_fields=()
 	if [ "${SEMBLE_AVAILABLE:-false}" = "true" ] && [ "${SEMBLE_INDEX_AVAILABLE:-false}" = "true" ]; then return 0; fi
 	_semble_bootstrap_mode
 	[ "${_SEMBLE_RESOLVED_BOOTSTRAP_MODE}" = "lazy" ] && [ "${SEMBLE_ENABLED:-false}" = "true" ] || return 1
@@ -357,8 +361,16 @@ semble_ensure_ready()
 			fail_stage="install_failed"
 		else
 			fail_stage="install_unavailable"
+			# Read before the shared rm below; an unreadable or absent second
+			# line stays `other`. Only allowlisted tokens reach the log line.
+			{ IFS= read -r install_detail_line_one && IFS= read -r install_detail_token; } < "${install_result}" 2>/dev/null || true
+			case "${install_detail_token}" in
+				neutral_cwd|python_missing|mktemp_failed|pip_failed|pin_mismatch|other) ;;
+				*) install_detail_token="other" ;;
+			esac
+			install_detail_fields=("install_detail=${install_detail_token}")
 		fi
-		_semble_log_event "SEMBLE_BOOTSTRAP" "mode=lazy" "state=failed" "install_ms=${install_ms}" "index_ms=0" "reason=lazy-bootstrap-failed" "stage=${fail_stage}"
+		_semble_log_event "SEMBLE_BOOTSTRAP" "mode=lazy" "state=failed" "install_ms=${install_ms}" "index_ms=0" "reason=lazy-bootstrap-failed" "stage=${fail_stage}" ${install_detail_fields[@]+"${install_detail_fields[@]}"}
 	fi
 	rm -f -- "${install_result}" "${build_log}"
 	_semble_state_write failed '' "${index_path}" || true

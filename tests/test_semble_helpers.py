@@ -701,6 +701,9 @@ def test_lazy_stage_install_unavailable() -> None:
 			install="#!/bin/bash\nprintf 'unavailable\\n' > \"${SEMBLE_INSTALL_RESULT_FILE}\"\n",
 		)
 		_assert_lazy_failure_stage(root, result, boot, fall, "install_unavailable")
+		# A result file with no second line reports install_detail=other (#12946).
+		assert " stage=install_unavailable install_detail=other" in boot[0], boot
+		assert "install_detail=" not in fall[0], fall
 
 
 def test_lazy_stage_build_missing() -> None:
@@ -809,6 +812,196 @@ chmod +x "${RUNTIME_DIR}/semble/bin/semble"
 		)
 		# The failed-state write uses the same mktemp, so no state file is left (as before).
 		_assert_lazy_failure_stage(root, result, boot, fall, "state_write_failed", expect_state_failed=False)
+
+
+# ---------- install_detail= on stage=install_unavailable (#12946) ----------
+
+_INSTALL_DETAIL_TOKENS = ("neutral_cwd", "python_missing", "mktemp_failed", "pip_failed", "pin_mismatch", "other")
+
+
+def _run_lazy_with_result_bytes(root: Path, content: bytes, **kwargs):
+	fixture = root / "result-fixture"
+	fixture.write_bytes(content)
+	return _run_lazy_bootstrap_stage(
+		root,
+		install=f"#!/bin/bash\ncat '{fixture}' > \"${{SEMBLE_INSTALL_RESULT_FILE}}\"\n",
+		**kwargs,
+	)
+
+
+def test_lazy_stage_install_unavailable_reports_each_install_detail() -> None:
+	for token in _INSTALL_DETAIL_TOKENS:
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			result, boot, fall = _run_lazy_with_result_bytes(root, f"unavailable\n{token}\n".encode())
+			_assert_lazy_failure_stage(root, result, boot, fall, "install_unavailable")
+			assert f" stage=install_unavailable install_detail={token}" in boot[0], (token, boot)
+			assert boot[0].count("install_detail=") == 1, boot
+			assert "install_detail=" not in fall[0], fall
+
+
+def test_lazy_stage_install_unavailable_invalid_detail_becomes_other() -> None:
+	for second_line in (b"Pip_Failed", b"$(rm", b"pip_failed\r", b"pip_failed extra", b"", b"x" * 5000):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			result, boot, fall = _run_lazy_with_result_bytes(root, b"unavailable\n" + second_line + b"\n")
+			_assert_lazy_failure_stage(root, result, boot, fall, "install_unavailable")
+			assert " stage=install_unavailable install_detail=other" in boot[0], (second_line, boot)
+			assert "$(rm" not in result.stderr
+			assert "Pip_Failed" not in result.stderr
+
+
+def test_lazy_stage_other_install_stages_have_no_install_detail() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install="#!/bin/bash\nprintf 'unavailable\\npip_failed\\n' > \"${SEMBLE_INSTALL_RESULT_FILE}\"\nexit 3\n",
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "install_failed")
+		assert "install_detail=" not in result.stderr
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install="#!/bin/bash\nprintf 'unavailable\\npip_failed\\n' > \"${SEMBLE_INSTALL_RESULT_FILE}\"\nsleep 6\n",
+			extra_env={"SEMBLE_LAZY_BOOTSTRAP_TIMEOUT_SECS": "3"},
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "install_timeout")
+		assert "install_detail=" not in result.stderr
+
+
+def test_lazy_install_success_detection_unchanged() -> None:
+	# `available` alone still reaches the builder.
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_with_result_bytes(
+			root,
+			b"available\n",
+			builder="#!/bin/bash\nprintf 'build\\n' >> \"${RUNTIME_DIR}/builds\"\nexit 1\n",
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "build_failed")
+		assert (root / "builds").exists()
+		assert "install_detail=" not in result.stderr
+	# Anything after `available` is not success.
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_with_result_bytes(
+			root,
+			b"available\npip_failed\n",
+			builder="#!/bin/bash\nprintf 'build\\n' >> \"${RUNTIME_DIR}/builds\"\n",
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "install_unavailable")
+		assert not (root / "builds").exists()
+
+
+def _run_real_installer(root: Path, env: dict[str, str]) -> tuple[subprocess.CompletedProcess, str]:
+	result_file = root / "install-result"
+	result = subprocess.run(
+		["bash", str(INSTALLER)],
+		cwd=root,
+		env={
+			**_base_env(),
+			"HOME": str(root),
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"PATH": "/usr/bin:/bin",
+			"SEMBLE_INSTALL_RESULT_FILE": str(result_file),
+			**env,
+		},
+		capture_output=True,
+		text=True,
+	)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == ""
+	return result, result_file.read_text(encoding="utf-8")
+
+
+def _fake_python(path: Path, pip_rc: int) -> None:
+	_write_executable(
+		path,
+		"#!/usr/bin/env bash\n"
+		"if [ \"${1:-}\" = \"-\" ]; then\n"
+		"\tcat >/dev/null\n"
+		"\tprintf '%s/bin\\n' \"${FAKE_USER_BASE:?}\"\n"
+		"\texit 0\n"
+		"fi\n"
+		"if [ \"${1:-}\" = \"-m\" ] && [ \"${2:-}\" = \"pip\" ] && [ \"${3:-}\" = \"install\" ]; then\n"
+		"\tprintf 'simulated pip result\\n' >&2\n"
+		f"\texit {pip_rc}\n"
+		"fi\n"
+		"exit 2\n",
+	)
+
+
+def test_install_semble_result_file_names_pip_failed() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		_fake_python(root / "fakepython", 9)
+		_, content = _run_real_installer(
+			root,
+			{"SEMBLE_PYTHON_BIN": str(root / "fakepython"), "FAKE_USER_BASE": str(root / "ub")},
+		)
+		assert content == "unavailable\npip_failed\n"
+
+
+def test_install_semble_result_file_names_pin_mismatch() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		_fake_python(root / "fakepython", 0)
+		_, content = _run_real_installer(
+			root,
+			{"SEMBLE_PYTHON_BIN": str(root / "fakepython"), "FAKE_USER_BASE": str(root / "ub")},
+		)
+		assert content == "unavailable\npin_mismatch\n"
+
+
+def test_install_semble_result_file_names_python_missing() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		_, content = _run_real_installer(root, {"SEMBLE_PYTHON_BIN": str(root / "missing-python")})
+		assert content == "unavailable\npython_missing\n"
+
+
+def test_install_semble_result_file_names_mktemp_failures() -> None:
+	real_mktemp = shutil.which("mktemp") or "/usr/bin/mktemp"
+	for shim, expected in (
+		# Fails only for plain files (the pip log), not for `-d` (neutral cwd).
+		(f"#!/bin/bash\nif [ \"${{1:-}}\" = \"-d\" ]; then exec '{real_mktemp}' \"$@\"; fi\nexit 1\n", "mktemp_failed"),
+		("#!/bin/bash\nexit 1\n", "neutral_cwd"),
+	):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			shim_dir = root / "shims"
+			shim_dir.mkdir()
+			_write_executable(shim_dir / "mktemp", shim)
+			_fake_python(root / "fakepython", 0)
+			_, content = _run_real_installer(
+				root,
+				{
+					"PATH": f"{shim_dir}:/usr/bin:/bin",
+					"SEMBLE_PYTHON_BIN": str(root / "fakepython"),
+					"FAKE_USER_BASE": str(root / "ub"),
+				},
+			)
+			assert content == f"unavailable\n{expected}\n", (expected, content)
+
+
+def test_install_semble_result_file_is_exactly_available_for_pinned_binary() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		bin_dir = root / "bin"
+		bin_dir.mkdir()
+		_write_executable(
+			bin_dir / "semble",
+			"#!/usr/bin/env bash\n"
+			"if [ \"${1:-}\" = \"--version\" ]; then printf 'semble 0.1.3\\n'; exit 0; fi\n"
+			"exit 2\n",
+		)
+		_, content = _run_real_installer(
+			root,
+			{"PATH": f"{bin_dir}:/usr/bin:/bin", "SEMBLE_PYTHON_BIN": str(root / "missing-python")},
+		)
+		assert content == "available\n"
 
 
 def main() -> int:
