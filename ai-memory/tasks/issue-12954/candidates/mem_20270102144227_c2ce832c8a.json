@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which files may this issue change, beyond `tests/**`, `changelog.d/*` and `agents.d/*`?\nChoices:\nA) The three prompt files (`prompts/conflict-resolver.txt`, `prompts/integration-sync-conflict-resolver.txt`, `prompts/conflict-resolver-retry-provenance-prelude.txt`) and `scripts/review_conflict_resolve.sh`. This is the full held plan: the script change adds one sentence to the inline provenance header at line 3789, used when the template file is missing, and fixes the out-of-date comment at lines 3736-3740. There is no logic change. (RECOMMENDED)\nB) The three prompt files only. Drop plan item D3, so the inline fallback header in `scripts/review_conflict_resolve.sh` keeps its \"stacked together\" wording when the template file is missing.\nC) The three prompt files and `scripts/review_conflict_resolve.sh`, plus `tests/prompt_size_budget.py`. This lets the plan raise the 200-line cap on the integration-sync prompt instead of rewording lines in place. **Note:** this reverses plan decision D2. `test_resolver_prompt_superseded_section_rendered_only_when_present` also asserts at most 200 lines, so that test would have to change as well.",
+  "fingerprint": "8b35d854b9b341db7960d2e0aa614616773523e74abf51e5b38e340e83611ea2",
+  "lineage": {
+    "issue_number": 12954,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53311818361",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53311818361",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20270102144227_c2ce832c8a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12954,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53311818361"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12954 needs clarification",
+  "timestamps": {
+    "created_at": "2027-01-02T14:42:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
