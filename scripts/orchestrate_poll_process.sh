@@ -4436,7 +4436,10 @@ _stall_merge_required_checks_enabled()
 # (final_ci_wiring_behind) or `deferred:release_gate_active`
 # (final_ci_release_gate); `exists` (a run in flight or finished: no second
 # dispatch on the next tick), `dispatch_failed` (retried next tick) and the
-# rest leave no mark.
+# rest leave no mark. A mark POST that fails after a successful dispatch is
+# not retried: the next tick sees `exists` and leaves no mark, so stall
+# recovery may re-run the judge, as before #12886; marking on every `exists`
+# tick would repost the status each tick while final CI runs.
 # API audit (§14): _rb_mwf_json and _pr_checks_completed carry no Actions runs
 # listing, so _pr_ensure_final_ci makes its own runs read, plus one dispatch
 # and one status POST for the mark, and only on this rare deferred branch.
