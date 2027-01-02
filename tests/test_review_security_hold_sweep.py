@@ -652,3 +652,239 @@ def test_must_fix_marker_post_failure_warns(monkeypatch, capsys) -> None:
 	assert _dispatched(calls)
 	out = capsys.readouterr().out
 	assert "outcome=dispatched marker=failed" in out and "::warning::Dispatched ai-review.yml for the must-fix hold on PR #42" in out
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: resume a security hold once its follow-up closed as completed
+# ---------------------------------------------------------------------------
+
+SH_ENTRY = "iss_" + "1" * 16
+SH_ENTRY_2 = "iss_" + "2" * 16
+SH_PATH = "3" * 16
+
+
+def _sh_record(entry: str = SH_ENTRY, *, followup: int = 900, tracker: int = 0, login: str = "bot", fenced: bool = False, pr: int = 42) -> dict:
+	marker = f"<!-- ai:security-hold:v1 pr={pr} entry={entry} path={SH_PATH} followup={followup} tracker={tracker} -->"
+	body = f"held\n\n```text\n{marker}\n```\n" if fenced else f"held\n\n- `x`\n\n{marker}"
+	return {"author": {"login": login}, "body": body, "createdAt": (NOW - dt.timedelta(minutes=60)).isoformat()}
+
+
+def _sh_release(entry: str = SH_ENTRY, *, head: str = HEAD, login: str = "bot") -> dict:
+	return {
+		"author": {"login": login},
+		"body": f"released\n\n<!-- ai:security-hold-release:v1 pr=42 entry={entry} head={head} run=7 -->",
+		"createdAt": (NOW - dt.timedelta(minutes=5)).isoformat(),
+	}
+
+
+def _sh_dispatch(followup: int, tracker: int, attempt: int, *, head: str = HEAD) -> dict:
+	return {
+		"author": {"login": "bot"},
+		"body": f"sent\n\n<!-- ai:security-hold-dispatch:v1 head={head} followup={followup} tracker={tracker} attempt={attempt} -->",
+		"createdAt": (NOW - dt.timedelta(minutes=10)).isoformat(),
+	}
+
+
+def test_security_hold_candidates_trust_release_and_dedupe(capsys) -> None:
+	logins = {"bot"}
+	candidates = SWEEP.security_hold_release_candidates
+	assert candidates(_pr(_sh_record()), logins, NOW) == [(42, HEAD, 900, 0, 1)]
+	# Untrusted author, fenced marker, other PR, pending follow-up: nothing.
+	assert candidates(_pr(_sh_record(login="mallory")), logins, NOW) == []
+	assert candidates(_pr(_sh_record(fenced=True)), logins, NOW) == []
+	assert candidates(_pr(_sh_record(pr=43)), logins, NOW) == []
+	assert candidates(_pr(_sh_record(followup=0)), logins, NOW) == []
+	# Released for the current head: nothing; released for an older head: resume.
+	assert candidates(_pr(_sh_record(), _sh_release()), logins, NOW) == []
+	assert candidates(_pr(_sh_record(), _sh_release(head=OLD_HEAD)), logins, NOW) == [(42, HEAD, 900, 0, 1)]
+	assert candidates(_pr(_sh_record(), _sh_release(login="mallory")), logins, NOW) == [(42, HEAD, 900, 0, 1)]
+	# A record re-posted after a release (raised again) revokes it.
+	reposted = {**_sh_record(), "createdAt": (NOW - dt.timedelta(minutes=1)).isoformat()}
+	assert candidates(_pr(_sh_record(), _sh_release(), reposted), logins, NOW) == [(42, HEAD, 900, 0, 1)]
+	# Read oldest first: the same comments in another order give the same answer.
+	assert candidates(_pr(reposted, _sh_release(), _sh_record()), logins, NOW) == [(42, HEAD, 900, 0, 1)]
+	# One dispatch per head and key; another head starts over.
+	assert candidates(_pr(_sh_record(), _sh_dispatch(900, 0, 1)), logins, NOW) == []
+	assert candidates(_pr(_sh_record(), _sh_dispatch(900, 0, 1, head=OLD_HEAD)), logins, NOW) == [(42, HEAD, 900, 0, 1)]
+	# Tracker keys are candidates too.
+	assert candidates(_pr(_sh_record(followup=0, tracker=555)), logins, NOW) == [(42, HEAD, 0, 555, 1)]
+	# Cap 3 per head, with the operator signal.
+	capsys.readouterr()
+	capped = _pr(_sh_record(SH_ENTRY_2, followup=904), _sh_dispatch(901, 0, 1), _sh_dispatch(902, 0, 2), _sh_dispatch(903, 0, 3))
+	assert candidates(capped, logins, NOW) == []
+	out = capsys.readouterr().out
+	assert "kind=security_hold outcome=skip reason=retry_cap" in out and "::error::PR #42 is still held by an unreachable security finding" in out
+
+
+def _run_security_main(monkeypatch, comments, *, issue_state_stdout: str, tracker_pages=None):
+	payload = _graphql(*comments)
+	calls: list[list[str]] = []
+
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		calls.append(arguments)
+		if arguments[:2] == ["api", "user"]:
+			return subprocess.CompletedProcess(arguments, 0, "bot\n", "")
+		if arguments[:2] == ["api", "graphql"]:
+			return subprocess.CompletedProcess(arguments, 0, issue_state_stdout, "")
+		return subprocess.CompletedProcess(arguments, 0, "{}", "")
+
+	def fake_json(arguments: list[str]):
+		calls.append(["json", *arguments])
+		if "--paginate" in arguments:
+			return tracker_pages
+		return payload
+
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	monkeypatch.setattr(SWEEP, "_gh_json", fake_json)
+	monkeypatch.setattr(SWEEP.dt, "datetime", type("FixedDateTime", (dt.datetime,), {
+		"now": classmethod(lambda cls, tz=None: NOW),
+	}))
+	monkeypatch.setenv("SINGLE_ISSUE_SECURITY_PASS_ENABLED", "false")
+	monkeypatch.delenv("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", raising=False)
+	monkeypatch.setenv("REPOSITORY", "o/r")
+	monkeypatch.setenv("SECURITY_HOLD_REVIEW_WORKFLOW", "ai-review.yml")
+	monkeypatch.delenv("SECURITY_HOLD_SWEEP_TOKEN_MODE", raising=False)
+	monkeypatch.delenv("AI_COMMENT_SIGNING_SECRET", raising=False)
+	assert SWEEP.main() == 0
+	return calls
+
+
+def test_security_hold_completed_followup_dispatches_once_with_shared_state_read(monkeypatch, capsys) -> None:
+	states = '{"data":{"repository":{"i900":{"state":"CLOSED","stateReason":"COMPLETED"},"i800":{"state":"OPEN","stateReason":null}}}}'
+	calls = _run_security_main(monkeypatch, [_sh_record(), _mf_hold(800, 5)], issue_state_stdout=states)
+	dispatches = [call for call in calls if call[:3] == ["workflow", "run", "ai-review.yml"]]
+	# A normal review run (reviewers + editor), never the judge-only mode:
+	# only a review that runs the editor stage can write the release.
+	assert len(dispatches) == 1 and not any("force_rb_judge" in arg for arg in dispatches[0])
+	# One state read for both parts, with stateReason.
+	graphql_calls = [call for call in calls if call[:2] == ["api", "graphql"]]
+	assert len(graphql_calls) == 1
+	assert "i900: issue(number:900){state stateReason}" in graphql_calls[0][3] and "i800: issue(number:800)" in graphql_calls[0][3]
+	markers = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert len(markers) == 1 and markers[0][-1].endswith(f"<!-- ai:security-hold-dispatch:v1 head={HEAD} followup=900 tracker=0 attempt=1 -->")
+	out = capsys.readouterr().out
+	assert "kind=security_hold followup=900 tracker=0 outcome=dispatched marker=posted" in out
+	# The must-fix part keeps its outcome (issue 800 open).
+	assert "kind=must_fix_hold issue=800 outcome=skip reason=issue_open" in out
+
+
+@pytest.mark.parametrize("state,reason,expected", (
+	("OPEN", "null", "reason=followup_open"),
+	("CLOSED", '"NOT_PLANNED"', "reason=followup_not_completed"),
+	("CLOSED", '"DUPLICATE"', "reason=followup_not_completed"),
+))
+def test_security_hold_not_completed_does_not_dispatch(monkeypatch, capsys, state: str, reason: str, expected: str) -> None:
+	states = '{"data":{"repository":{"i900":{"state":"%s","stateReason":%s}}}}' % (state, reason)
+	calls = _run_security_main(monkeypatch, [_sh_record()], issue_state_stdout=states)
+	assert not _dispatched(calls)
+	assert expected in capsys.readouterr().out
+
+
+def test_security_hold_already_released_or_state_failure_does_not_dispatch(monkeypatch, capsys) -> None:
+	completed = '{"data":{"repository":{"i900":{"state":"CLOSED","stateReason":"COMPLETED"}}}}'
+	calls = _run_security_main(monkeypatch, [_sh_record(), _sh_release()], issue_state_stdout=completed)
+	assert not _dispatched(calls) and not any(call[:2] == ["api", "graphql"] for call in calls)
+	calls = _run_security_main(monkeypatch, [_sh_record()], issue_state_stdout='{"errors":[{"type":"RATE_LIMITED"}]}')
+	assert not _dispatched(calls)
+	assert "reason=issue_state_unavailable" in capsys.readouterr().out
+
+
+def _tracker_comment(body: str, cid: int = 5) -> dict:
+	return {"id": cid, "user": {"login": "bot"}, "body": body, "updated_at": "2026-10-06T11:00:00Z"}
+
+
+def test_security_hold_tracker_entry_done_dispatches(monkeypatch, capsys) -> None:
+	first = "<!-- ai:operator-step:entry key=review-live-copy-42 -->"
+	open_pages = [[_tracker_comment(first + "\n- [ ] **Copy the hook**\n")]]
+	calls = _run_security_main(monkeypatch, [_sh_record(followup=0, tracker=555)], issue_state_stdout="{}", tracker_pages=open_pages)
+	assert not _dispatched(calls)
+	assert "reason=tracker_open" in capsys.readouterr().out
+	done_pages = [[_tracker_comment(first + "\n- [ ] **Copy the hook**\n", 5), _tracker_comment(first + "\n- [x] **Copy the hook**\n", 9)]]
+	calls = _run_security_main(monkeypatch, [_sh_record(followup=0, tracker=555)], issue_state_stdout="{}", tracker_pages=done_pages)
+	assert _dispatched(calls)
+	assert "kind=security_hold followup=0 tracker=555 outcome=dispatched" in capsys.readouterr().out
+	# An untrusted ticked entry does not count.
+	forged = [[_tracker_comment(first + "\n- [ ] **Copy the hook**\n", 5), {**_tracker_comment(first + "\n- [x] x\n", 9), "user": {"login": "mallory"}}]]
+	assert not _dispatched(_run_security_main(monkeypatch, [_sh_record(followup=0, tracker=555)], issue_state_stdout="{}", tracker_pages=forged))
+
+
+def test_issue_states_with_reason(monkeypatch) -> None:
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		return subprocess.CompletedProcess(arguments, 0, '{"data":{"repository":{"i5":{"state":"CLOSED","stateReason":"NOT_PLANNED"},"i7":null}},"errors":[{"type":"NOT_FOUND","path":["repository","i7"]}]}', "")
+
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	assert SWEEP._issue_states("o", "r", [5, 7], with_reason=True) == {5: ("CLOSED", "NOT_PLANNED"), 7: ("NOT_FOUND", None)}
+
+
+def test_security_hold_record_beyond_comment_window_uses_full_history(monkeypatch, capsys) -> None:
+	# Issue #12765: the record is posted once and can fall out of the newest
+	# 100 comments; a truncated window gets one full-history read.
+	filler = [{"author": {"login": "bot"}, "body": "noise", "createdAt": NOW.isoformat()}]
+	pr_payload = {**_pr(*filler), "comments": {"nodes": filler, "pageInfo": {"hasPreviousPage": True}}}
+	graphql_payload = {"data": {"repository": {
+		"defaultBranchRef": {"name": "main"},
+		"pullRequests": {"nodes": [pr_payload], "pageInfo": {"hasNextPage": False}},
+	}}}
+	record = _sh_record()
+	rest_pages = [[{"user": {"login": "bot", "type": "Bot"}, "body": record["body"], "created_at": record["createdAt"]}, _rest_comment(filler[0])]]
+	calls: list[list[str]] = []
+	states = '{"data":{"repository":{"i900":{"state":"CLOSED","stateReason":"COMPLETED"}}}}'
+
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		calls.append(arguments)
+		if arguments[:2] == ["api", "user"]:
+			return subprocess.CompletedProcess(arguments, 0, "bot\n", "")
+		if arguments[:2] == ["api", "graphql"]:
+			return subprocess.CompletedProcess(arguments, 0, states, "")
+		return subprocess.CompletedProcess(arguments, 0, "{}", "")
+
+	def fake_json(arguments: list[str]):
+		calls.append(["json", *arguments])
+		return rest_pages if "--paginate" in arguments else graphql_payload
+
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	monkeypatch.setattr(SWEEP, "_gh_json", fake_json)
+	monkeypatch.setattr(SWEEP.dt, "datetime", type("FixedDateTime", (dt.datetime,), {
+		"now": classmethod(lambda cls, tz=None: NOW),
+	}))
+	monkeypatch.setenv("SINGLE_ISSUE_SECURITY_PASS_ENABLED", "true")
+	monkeypatch.delenv("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", raising=False)
+	monkeypatch.setenv("REPOSITORY", "o/r")
+	monkeypatch.setenv("SECURITY_HOLD_REVIEW_WORKFLOW", "ai-review.yml")
+	monkeypatch.delenv("SECURITY_HOLD_SWEEP_TOKEN_MODE", raising=False)
+	monkeypatch.delenv("AI_COMMENT_SIGNING_SECRET", raising=False)
+	assert SWEEP.main() == 0
+	assert "kind=security_hold followup=900 tracker=0 outcome=dispatched" in capsys.readouterr().out
+	# One history read, shared with the stale security-pass check.
+	assert sum(1 for call in calls if call[:1] == ["json"] and "--paginate" in call) == 1
+
+
+@pytest.mark.parametrize("order", ("done_first", "open_first"))
+def test_security_hold_tracker_result_is_per_pr_on_a_shared_tracker(monkeypatch, capsys, order: str) -> None:
+	# Issue #12765: every PR's live-copy entry sits on the one operator-step
+	# tracker, so one PR's entry state must never decide another PR's.
+	entry_done = {42: True, 43: False}
+	reads: list[tuple[int, int]] = []
+
+	def fake_tracker(repository: str, tracker: int, pr_number: int, logins) -> bool:
+		reads.append((tracker, pr_number))
+		return entry_done[pr_number]
+
+	dispatched_prs: list[str] = []
+
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		if arguments[:2] == ["workflow", "run"]:
+			dispatched_prs.append(next(arg for arg in arguments if arg.startswith("pr_number=")))
+		return subprocess.CompletedProcess(arguments, 0, "{}", "")
+
+	monkeypatch.setattr(SWEEP, "_tracker_entry_done", fake_tracker)
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	monkeypatch.setattr(SWEEP, "_post_dispatch_marker", lambda repository, pr_number, body: True)
+	candidates = [(42, HEAD, 0, 555, 1), (43, OLD_HEAD, 0, 555, 1)]
+	if order == "open_first":
+		candidates.reverse()
+	count = SWEEP._resume_security_holds("o/r", "ai-review.yml", "main", candidates, {}, {"bot"})
+	assert count == 1 and dispatched_prs == ["pr_number=42"]
+	assert sorted(reads) == [(555, 42), (555, 43)]
+	out = capsys.readouterr().out
+	assert "pr=43 " in out and "reason=tracker_open" in out
