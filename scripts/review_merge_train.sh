@@ -2581,6 +2581,8 @@ _mt_lease_idle_probe()
 #
 # Input: $1 the _mt_list_open_prs output (one JSON object per line), $2 the
 # base filter ("" = every base).
+# A base with a labelled waiter and no lease ref yet is visited too, as a free
+# lease (_mt_merge_lease_recordless_bases).
 # API calls: 1 matching-refs read (none when the idle probe seeded the
 # listing, _MT_LEASE_REFS_SEED); per lease ref 1 commit read, because the
 # listing's `object.sha` seeds _merge_lease_read (_MERGE_LEASE_READ_SEED_SHA);
@@ -2882,6 +2884,13 @@ _mt_merge_lease_tick()
 		_merge_lease_read "${tick_base}" || tick_rc=$?
 		# A staged library older than the seed does not consume it; clear it.
 		_MERGE_LEASE_READ_SEED_SHA=""
+		# No record yet (a base from _mt_merge_lease_recordless_bases): a free
+		# lease, and the first grant creates the ref. Counted as updated now,
+		# so ready_fallback never takes a missing record for a long-idle one.
+		if [ "${tick_rc}" -eq 2 ]; then
+			tick_rc=0
+			MERGE_LEASE_UPDATED="$(date -u +%s)"
+		fi
 		if [ "${tick_rc}" -ne 0 ]; then
 			_mt_warn "MERGE_LEASE base=${tick_base} mode=tick outcome=unavailable reason=read_failed"
 			[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric unavailable "${tick_base}" "" tick read_failed "" "" "" || true
@@ -3574,8 +3583,26 @@ _mt_merge_lease_tick()
 			[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric granted "${tick_base}" "${tick_first}" tick dispatch_failed_sweep_retries 0 "${tick_waiters}" "${tick_first}" "${tick_grant_ts}" || true
 		fi
 		_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" "${tick_first}" "${tick_grant_ts:-0}" "${tick_excluded:+${tick_excluded},}${tick_first}" "${tick_not_ready_n}" || true
-	done < <(jq -r --arg p "refs/${tick_prefix}" '.[] | select(type == "object" and ((.ref // "") | startswith($p))) | .ref' <<< "${tick_refs_json}" 2>/dev/null)
+	done < <(jq -r --arg p "refs/${tick_prefix}" '.[] | select(type == "object" and ((.ref // "") | startswith($p))) | .ref' <<< "${tick_refs_json}" 2>/dev/null
+		_mt_merge_lease_recordless_bases "${tick_prs_json}" "${tick_refs_json}" "refs/${tick_prefix}")
 	return 0
+}
+
+# Bases the tick must visit although they have no lease ref yet. Only a grant
+# creates the ref, so a waiter labelled before its base's first grant (update
+# mode waits with final_ci_pending on a new orchestrator/project-<N> branch)
+# was never visited and stayed unmerged with every check green (#12937).
+# Input: $1 the open-PR JSON lines, $2 the matching-refs listing (an array),
+# $3 the ref prefix (refs/merge-lease/). Output: one ref name per base with an
+# open, non-draft waiter and no ref in $2. No API call. Fail-open: bad input
+# prints nothing, which is the listing-only tick.
+_mt_merge_lease_recordless_bases()
+{
+	printf '%s\n' "$1" | jq -rs --argjson refs "$2" --arg p "$3" --arg l "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" \
+		'([ $refs[] | select(type == "object") | .ref ]) as $have
+		| [ .[] | select(type == "object" and (.draft // false) == false and ((.base // "") | type == "string" and length > 0))
+			| select([ (.labels // [])[] | if type == "object" then .name else . end ] | index($l) != null) | $p + .base ]
+		| unique[] | select(. as $r | $have | index($r) == null)' 2>/dev/null || true
 }
 
 # Kept-holder re-dispatch switch (issue #10571). On only when
