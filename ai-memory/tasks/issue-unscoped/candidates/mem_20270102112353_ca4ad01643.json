@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:3737 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The stacked-line retry prelude tells the resolver to follow the original task's `BLOCKED:` instructions, but the conflict-resolver prompts contain no such instructions. It also does not say to make no edits and leave conflict markers in place.\n  WHY: `_resolver_summary_blocked` (lines 3882-3921) accepts BLOCKED only when every allowlisted file still has its markers and is byte-identical to its retry-base snapshot, and it always returns 1 for integration-sync. A resolver that edits and then answers BLOCKED therefore fails generically instead of ending as `semantic_conflict`. Severity is MAJOR in both sources, mapped to high.\n- scripts/review_conflict_resolve.sh:4271-4275 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: `_verify_no_stacked_lines` counts every `RESOLVER_STACKED_LINE` line as a stacked-pair verdict, including `reason=stacked_line_check_error`.\n  WHY: A scanner internal error makes the checker exit 1, so the attempt is retried with false stacked-line feedback. The retry prompt's filter drops the error line and reports \"(no stacked-line list was captured)\". The fix is to count only `'^RESOLVER_STACKED_LINE reason=stacked_line '`. Severity is NIT in both sources, mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Run the retryable stacked-line check \"on the attempt's touched doc and prompt files.\"\n  expected_change_site: scripts/review_conflict_resolve.sh, `_verify_no_stacked_lines`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `_verify_no_stacked_lines` copies `RESOLVER_ALLOWLIST_FILE` and passes it as `--touched-set` (lines 4257-4265). `RESOLVER_TOUCHED_FILE` is computed only after the retry loop (line 7674) and passed to the final checker (lines 7829-7832). The in-loop scan therefore uses the conflicted allowlist, not the files the attempt touched. The other reviewer examined this and did not raise it, because it found no path where the two sets give different verdicts.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_conflict_resolve.sh:3737 | severity=MAJOR | confidence=4\n  PROBLEM: `_build_retry_prompt`'s stacked_line prelude points the model to the original task's `BLOCKED:` instructions, which do not exist in prompts/conflict-resolver.txt or prompts/integration-sync-conflict-resolver.txt. It also omits what the host needs before it treats an answer as BLOCKED.\n  WHY: `_resolver_summary_blocked` (lines 3896-3921) needs a `BLOCKED:` line outside code fences, all markers intact, and files byte-identical to the retry-base snapshot. It always returns 1 for integration-sync (line 3900). A model that edits and then writes BLOCKED: ends as `conflict_resolver_failed` instead of `RESOLVER_OUTCOME=blocked reason=semantic_conflict`. The suggested fix is to say \"make no edits, leave every conflict marker, put `BLOCKED: <reason>` in the summary\" and to update the test_build_retry_prompt_renders_stacked_line_prelude assertion.\n- scripts/review_conflict_resolve.sh:_verify_no_stacked_lines (grep -c in the `_vsl_rc -eq 1` branch) | severity=NIT | confidence=4\n  PROBLEM: A `stacked_line_check_error` line is counted as a stacked-pair hit.\n  WHY: The attempt is retried with false feedback (\"no stacked-line list was captured\"), which contradicts the agents.d fragment on failing open for exit codes other than 0 or 1. The fix is to count only `'^RESOLVER_STACKED_LINE reason=stacked_line '`.\n- TASK COMPLETENESS / INTENT GAPS: (No task gaps reported.) Issue item 2 (prompt rewording) and item 4 are deferred by the PR body's `ai:partial-delivery:v1` section. The reviewer also checked openai_gpt-6-luna's RESOLVER_ALLOWLIST_FILE versus RESOLVER_TOUCHED_FILE point and did not raise it.\n- HARDENING: scripts/review_conflict_resolve.sh `_verify_no_stacked_lines` grep -c pattern change, about 1 line. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_resolve.sh:3737, 3882-3887 | severity=MAJOR | confidence=4\n  PROBLEM: The retry prelude tells the resolver to follow the original task's `BLOCKED:` instructions, but the original resolver prompts contain none. It also does not tell the resolver to leave markers in place or make no edits.\n  WHY: A `BLOCKED:` response is classified as `semantic_conflict` only if every allowlisted file still has markers and matches its retry-base snapshot. If the resolver edits first, the run follows the generic failure path.\n- scripts/review_conflict_resolve.sh:4271-4275; scripts/check_resolver_diff.sh:316-317 | severity=NIT | confidence=4\n  PROBLEM: The helper counts every `RESOLVER_STACKED_LINE` line as a stacked-pair verdict, including `reason=stacked_line_check_error`.\n  WHY: On a scanner internal error the checker exits 1 and emits `stacked_line_check_error`. The helper retries with stacked-line feedback although the retry prompt's filter excludes that line.\n- TASK_GAP:\n  Requirement: Run the retryable stacked-line check \"on the attempt's touched doc and prompt files.\"\n  Expected change site: `scripts/review_conflict_resolve.sh`, `_verify_no_stacked_lines`\n  Evidence of absence: The helper copies `RESOLVER_ALLOWLIST_FILE` and passes it as `--touched-set` (lines 4257-4265). `RESOLVER_TOUCHED_FILE` is computed after the retry loop (line 7674) and passed to the final checker (lines 7829-7832). The in-loop scan therefore uses the conflicted allowlist, not the files the attempt touched.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "9907d7bce4f98e9bd058aba38692de0085a679282253b9ed4f5156e856b9daec",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12926,
+    "run_id": "53286937416",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53286937416",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102112353_ca4ad01643",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12926,
+    "run_id": "53286937416"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T11:23:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
