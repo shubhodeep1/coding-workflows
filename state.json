@@ -4,16 +4,22 @@
     {
       "github_issue": 12924,
       "head_branch": "ai/issue-12924",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53286875422",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53286875419",
       "issue_status": "done",
       "local_id": "collector-failure-reasons",
       "phase": "ai:done",
-      "run_id": 53286875422,
+      "run_id": 53286875419,
       "run_status": "in_progress",
       "started_at": "2027-01-02T10:49:28Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1487,
+        "total": 1491
+      },
       "tracking_issue": 12923,
       "wave": 1,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12928,
@@ -36,18 +42,53 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12930,
-      "head_branch": "ai/issue-12930",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53287316124",
+      "github_issue": 12928,
+      "head_branch": "ai/issue-12928",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53289105249",
       "issue_status": "done",
-      "local_id": "plan-autopilot-apply-unexpected-reason",
+      "local_id": "force-tick-poll-workflow-fallback",
       "phase": "ai:done",
-      "run_id": 53287316124,
+      "run_id": 53289105249,
       "run_status": "in_progress",
-      "started_at": "2027-01-02T10:53:43Z",
+      "started_at": "2027-01-02T11:10:45Z",
       "tracking_issue": 12927,
       "wave": 1,
-      "workflow": "CI [pr:12937] [delta]"
+      "workflow": "CI [pr:12939] [delta]"
+    },
+    {
+      "github_issue": 12931,
+      "head_branch": "ai/issue-12931",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53287435396",
+      "issue_status": "done",
+      "local_id": "codex-version-default-parity",
+      "phase": "ai:done",
+      "run_id": 53287435396,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T10:54:55Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1053,
+        "total": 1057
+      },
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12933,
+      "head_branch": "ai/issue-12933",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53287685590",
+      "issue_status": "done",
+      "local_id": "tg-helpers-comments-read-hardening",
+      "phase": "ai:done",
+      "run_id": 53287685590,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T10:57:29Z",
+      "substate": "LaunchingAgentProcess",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12934,
@@ -68,17 +109,31 @@
       "tracking_issue": 12927,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12934,
+      "head_branch": "ai/issue-12934",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53288878767",
+      "issue_status": "done",
+      "local_id": "sync-ai-labels-dry-run-env",
+      "phase": "ai:done",
+      "run_id": 53288878767,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T11:08:40Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "CI [pr:12938] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-02T11:10:38Z",
+  "tick_at": "2027-01-02T11:21:37Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 7,
     "tokens": {
-      "input": 8,
-      "output": 3168,
-      "total": 3176
+      "input": 16,
+      "output": 5708,
+      "total": 5724
     },
     "tracking_issues": 2
   },
@@ -109,9 +164,9 @@
       "integration_ahead_by": "1",
       "issue_counts": {
         "closed": 0,
-        "done": 3,
+        "done": 5,
         "implementation_failed": 0,
-        "in_progress": 4,
+        "in_progress": 2,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
