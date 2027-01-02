@@ -5296,8 +5296,8 @@ def _plan_autopilot_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
     Tokens outside the allowlists become "other"; a missing reason or stage
     (or stage=none) gives "none". A line with a duplicate key or a token with
     no "=" is skipped. The last error-outcome line decides, else the last
-    line. When the deciding line has no stage, the stage of the last error
-    line with a real stage and the same reason is used (the report step
+    line. When the deciding line has no stage, the stage of the last line
+    with a real stage and the same reason is used (the report step
     repeats the apply/audit error without stage=). Returns None when no line
     matched. Fails open: any error yields None.
     """
@@ -5329,7 +5329,10 @@ def _plan_autopilot_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
         error_entries = [entry for entry in entries if entry["outcome"] in PLAN_AUTOPILOT_ERROR_OUTCOMES]
         deciding = dict(error_entries[-1] if error_entries else entries[-1])
         if deciding["stage"] == "none":
-            for entry in reversed(error_entries):
+            # Scan every line, not only error lines: cmd_collect logs
+            # "outcome=skip reason=read_failed stage=collect" and the report
+            # step repeats it as "outcome=error reason=read_failed" (no stage).
+            for entry in reversed(entries):
                 if entry["stage"] in PLAN_AUTOPILOT_STAGES and entry["reason"] == deciding["reason"]:
                     deciding["stage"] = entry["stage"]
                     break
@@ -5341,8 +5344,9 @@ def _plan_autopilot_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
 def _integration_ref_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
     """Parse INTEGRATION_REF_RESOLVE outcome= lines into {outcome, reason}
     (Refs #12924). Tokens outside the allowlists become "other"; a line with no
-    reason= gives "none". The last error-outcome line decides, else the last
-    line. Returns None when no line matched. Fails open: any error yields None."""
+    reason= gives "none". The last error-outcome line decides (unless a later
+    deferred line supersedes it), else the last line. Returns None when no line
+    matched. Fails open: any error yields None."""
     try:
         entries: list[dict[str, str]] = []
         for match in _failure_reason_marker_lines(full_logs, INTEGRATION_REF_RESOLVE_PREFIX, INTEGRATION_REF_RESOLVE_LINE):
@@ -5356,8 +5360,18 @@ def _integration_ref_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
             entries.append({"outcome": outcome, "reason": reason})
         if not entries:
             return None
-        error_entries = [entry for entry in entries if entry["outcome"] in INTEGRATION_REF_ERROR_OUTCOMES]
-        return _sanitized_integration_ref(error_entries[-1] if error_entries else entries[-1])
+        error_positions = [index for index, entry in enumerate(entries) if entry["outcome"] in INTEGRATION_REF_ERROR_OUTCOMES]
+        deciding = entries[-1]
+        if error_positions:
+            deciding = entries[error_positions[-1]]
+            # plan.yml's exit-75 deferral replays the resolver's
+            # "outcome=rate_limited what=..." line (no reason=) and then prints
+            # "outcome=deferred reason=rate_limited" and exits 0: a deferred
+            # line after the last error line supersedes it.
+            deferred_positions = [index for index, entry in enumerate(entries) if entry["outcome"] == "deferred"]
+            if deferred_positions and deferred_positions[-1] > error_positions[-1]:
+                deciding = entries[deferred_positions[-1]]
+        return _sanitized_integration_ref(deciding)
     except Exception:  # noqa: BLE001
         return None
 

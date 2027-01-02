@@ -7099,6 +7099,13 @@ def test_plan_autopilot_error_line_wins_and_stage_inherited():
 	assert collector._plan_autopilot_from_full_logs(_amw_logs(_PA_APPLY_ERROR, other_reason)) == {
 		"outcome": "error", "reason": "audit_incomplete", "stage": "none",
 	}
+	# cmd_collect logs the read failure as a skip with stage=collect; the report
+	# step repeats it as an error without stage=: the stage is still inherited.
+	collect_skip = "PLAN_AUTOPILOT outcome=skip reason=read_failed stage=collect"
+	collect_report = "PLAN_AUTOPILOT outcome=error reason=read_failed pr=none dispatched=none decisions_open=0"
+	assert collector._plan_autopilot_from_full_logs(_amw_logs(collect_skip, collect_report)) == {
+		"outcome": "error", "reason": "read_failed", "stage": "collect",
+	}
 	# Malformed lines (duplicate key, token without "=") are skipped.
 	duplicate = "PLAN_AUTOPILOT outcome=error reason=git_failed reason=timeout stage=apply"
 	assert collector._plan_autopilot_from_full_logs(_amw_logs(_PA_APPLY_ERROR, duplicate)) == expected
@@ -7122,6 +7129,15 @@ def test_integration_ref_field_parsed_with_and_without_annotation():
 	}
 	# The last error-outcome line wins over a later non-error line.
 	assert collector._integration_ref_from_full_logs(_amw_logs(f"::error::{_IR_PIN_FAILED}", f"::warning::{_IR_HELD}")) == expected
+	# plan.yml exit-75 deferral: the replayed rate_limited warning (no reason=)
+	# is superseded by the later deferred line.
+	replayed = "::warning::INTEGRATION_REF_RESOLVE outcome=rate_limited what=issue-1"
+	deferred = "::warning::INTEGRATION_REF_RESOLVE outcome=deferred reason=rate_limited rc=75 ci_triage_routing=on issue=1; refusing to fall back to the default branch."
+	assert collector._integration_ref_from_full_logs(_amw_logs(replayed, deferred)) == {
+		"outcome": "deferred", "reason": "rate_limited",
+	}
+	# A deferred line before a later error line does not win.
+	assert collector._integration_ref_from_full_logs(_amw_logs(deferred, f"::error::{_IR_PIN_FAILED}")) == expected
 	retry = "INTEGRATION_REF_RESOLVE_RETRY op=resolve attempt=1 outcome=rate_limited"
 	assert collector._integration_ref_from_full_logs(_amw_logs(retry)) is None
 	assert collector._integration_ref_from_full_logs(_amw_logs(retry, f"::warning::{_IR_HELD}")) == {
