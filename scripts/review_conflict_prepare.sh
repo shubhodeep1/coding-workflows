@@ -1634,7 +1634,7 @@ fi
 # unmerged from its saved index stages so the model sees both.
 # A file qualifies only with index stages exactly "1 2 3" (an add/add "2 3"
 # file would be one whole-file hunk and repeat shared lines), every stage
-# a regular 100644 blob, each blob at most 1 MiB, NUL-free UTF-8 text, and no
+# a regular 100644 blob, each blob at most 8 MiB, NUL-free UTF-8 text, and no
 # input line starting with a 41-character conflict marker. Blobs are read from
 # the index (git show :<n>:), never the worktree. The staged blob must carry no
 # marker line and every hunk's O and T text, and the path must no longer be
@@ -1672,7 +1672,7 @@ _ap_merge_py='
 import difflib, json, os, re, sys
 from collections import Counter
 MARKS = ("<" * 41, "|" * 41, "=" * 41, ">" * 41)
-LIMIT = 1048576
+LIMIT = 8388608
 mode, d = sys.argv[1], sys.argv[2]
 kind = sys.argv[3] if len(sys.argv) > 3 else "doc"
 def read(name):
