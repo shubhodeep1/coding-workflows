@@ -1614,8 +1614,23 @@ fi
 #     line: T's lines, then O's lines (the default branch first, as in
 #     the .gitleaksignore union); a prefix shape refused only by the
 #     blank-line rule is not additive;
+#   - changed-line shape (issue #12884; documents after the two shapes above
+#     refuse, prompt files only this shape): B, O and T hold the same number
+#     of lines (at least one, none blank-only); each side is split into words,
+#     white space and line ends (joining the pieces gives the input back, at
+#     most 20000 pieces per side); the edits of O and of T against B are
+#     merged when no edit of one side overlaps an edit of the other and at
+#     least three unchanged words lie between them (identical edits on both
+#     sides count once); the result must hold every added piece as often as
+#     its side added it, lose every removed piece, and keep B's line ends and
+#     line count. The staged hunk must equal the computed result exactly;
 #   - any other hunk leaves the whole file unmerged (all or nothing per file),
 #     so the model gets it unchanged.
+# Prompt files (issue #12884): prompts/*.txt|md and prompts/_templates/*.txt|md
+# (top level only, no dotfiles) get only the changed-line shape. The twins
+# prompts/<name> and prompts/_templates/<name> carry the same text: when one is
+# merged here and the other is still unmerged, the merged one is restored to
+# unmerged from its saved index stages so the model sees both.
 # A file qualifies only with index stages exactly "1 2 3" (an add/add "2 3"
 # file would be one whole-file hunk and repeat shared lines), every stage
 # a regular 100644 blob, each blob at most 1 MiB, NUL-free UTF-8 text, and no
@@ -1635,7 +1650,8 @@ fi
 # in any case is on, false off, anything else off with a warning).
 # Log key: CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=<n>
 #   outcome=merged|partial|reverted|skip reason=<token> files=<paths|none>
-#   remaining=<n> tests=pass|fail|unverified|none
+#   remaining=<n> tests=pass|fail|unverified|none word_hunks=<n>
+#   (word_hunks: changed-line hunks in the files still resolved at the end)
 _ap_resolved=false
 _ap_defer_commit=false
 _ap_resolved_paths=""
@@ -1652,10 +1668,12 @@ case "${_ap_switch}" in
     ;;
 esac
 _ap_merge_py='
-import json, os, sys
+import difflib, json, os, re, sys
+from collections import Counter
 MARKS = ("<" * 41, "|" * 41, "=" * 41, ">" * 41)
 LIMIT = 1048576
 mode, d = sys.argv[1], sys.argv[2]
+kind = sys.argv[3] if len(sys.argv) > 3 else "doc"
 def read(name):
 	with open(os.path.join(d, name), "rb") as fh:
 		return fh.read()
@@ -1690,11 +1708,91 @@ if mode == "verify":
 	try:
 		staged = text_of(read("0"))
 		need = json.loads(read("need.json").decode("utf-8"))
+		exact = json.loads(read("exact.json").decode("utf-8"))
 	except (OSError, ValueError):
 		done("result=fail")
 	norm = "\n".join(bare(l) for l in staged.splitlines(True))
-	ok = isinstance(need, list) and not collides(staged) and all(isinstance(t, str) and t in norm for t in need)
+	staged_lines = staged.splitlines(True)
+	def exact_ok(entry):
+		# A changed-line hunk (issue #12884): the staged lines at the recorded
+		# offset must equal the computed result exactly.
+		if not (isinstance(entry, list) and len(entry) == 2 and type(entry[0]) is int and entry[0] >= 0 and isinstance(entry[1], str)):
+			return False
+		count = len(entry[1].splitlines(True))
+		return count > 0 and "".join(staged_lines[entry[0]:entry[0] + count]) == entry[1]
+	ok = (isinstance(need, list) and isinstance(exact, list) and not collides(staged)
+		and all(isinstance(t, str) and t in norm for t in need) and all(exact_ok(e) for e in exact))
 	done("result=ok" if ok else "result=fail")
+WORD_RE = re.compile(r"\r\n|\n|[^\S\r\n]+|\S+")
+WORD_GAP = 3
+WORD_TOKENS = 20000
+NEWLINES = ("\r\n", "\n")
+def word_tokens(side):
+	text = "".join(side)
+	toks = WORD_RE.findall(text)
+	if "".join(toks) != text or len(toks) > WORD_TOKENS:
+		return None
+	return toks
+def word_edits(base, side):
+	sm = difflib.SequenceMatcher(None, base, side, autojunk=False)
+	return [(i1, i2, tuple(side[j1:j2])) for tag, i1, i2, j1, j2 in sm.get_opcodes() if tag != "equal"]
+def word_delta(base, edits):
+	delta = Counter()
+	for i1, i2, rep in edits:
+		delta.update(rep)
+		delta.subtract(base[i1:i2])
+	return delta
+def word_end(toks):
+	return toks[-1] if toks and toks[-1] in NEWLINES else ""
+def word_merge(o_side, b_side, t_side):
+	# Changed-line shape (issue #12884): both sides edited the same lines in
+	# places at least WORD_GAP unchanged words apart. Returns the merged lines
+	# or None (the file then goes to the model unchanged).
+	if not (len(o_side) == len(b_side) == len(t_side) >= 1):
+		return None
+	if any(all(blank(l) for l in s) for s in (o_side, b_side, t_side)):
+		return None
+	base, ours, theirs = word_tokens(b_side), word_tokens(o_side), word_tokens(t_side)
+	if base is None or ours is None or theirs is None:
+		return None
+	eo, et = word_edits(base, ours), word_edits(base, theirs)
+	shared = [e for e in eo if e in et]
+	only_o = [e for e in eo if e not in shared]
+	only_t = [e for e in et if e not in shared]
+	for a1, a2, _ in only_o:
+		for c1, c2, _ in only_t:
+			if a2 <= c1:
+				gap = base[a2:c1]
+			elif c2 <= a1:
+				gap = base[c2:a1]
+			else:
+				return None
+			if sum(1 for tok in gap if not tok.isspace()) < WORD_GAP:
+				return None
+	edits = sorted(shared + only_o + only_t)
+	res, pos = [], 0
+	for i1, i2, rep in edits:
+		if i1 < pos:
+			return None
+		res.extend(base[pos:i1])
+		res.extend(rep)
+		pos = i2
+	res.extend(base[pos:])
+	expect = Counter(base)
+	expect.update(word_delta(base, eo))
+	expect.update(word_delta(base, et))
+	expect.subtract(word_delta(base, shared))
+	if any(v < 0 for v in expect.values()) or +expect != Counter(res):
+		return None
+	text = "".join(res)
+	if any(rep and "".join(rep) not in text for _, _, rep in edits):
+		return None
+	if [t for t in res if t in NEWLINES] != [t for t in base if t in NEWLINES] or word_end(res) != word_end(base):
+		return None
+	lines = text.splitlines(True)
+	if len(lines) != len(b_side):
+		return None
+	return lines
 def resolve(o_side, b_side, t_side):
 	o, b, t = joined(o_side), joined(b_side), joined(t_side)
 	if o == t:
@@ -1730,10 +1828,11 @@ try:
 	merged_in = text_of(read("m"))
 except (OSError, ValueError):
 	done("result=skip reason=not_text")
-out, need = [], []
+out, need, exact = [], [], []
 state = "plain"
 o_side, b_side, t_side = [], [], []
 hunks = 0
+word_hunks = 0
 def opens(line, mark):
 	return line == mark or line.startswith(mark + " ")
 for raw in merged_in.splitlines(True):
@@ -1761,11 +1860,19 @@ for raw in merged_in.splitlines(True):
 			b_side.append(raw)
 	else:
 		if opens(line, MARKS[3]):
-			kept = resolve(o_side, b_side, t_side)
+			kept = None
+			if kind != "prompt":
+				kept = resolve(o_side, b_side, t_side)
+				if kept is not None:
+					need.extend([joined(o_side), joined(t_side)])
+			if kept is None and kind in ("doc", "prompt"):
+				kept = word_merge(o_side, b_side, t_side)
+				if kept is not None:
+					exact.append([len(out), "".join(kept)])
+					word_hunks += 1
 			if kept is None:
 				done("result=skip reason=not_additive")
 			out.extend(kept)
-			need.extend([joined(o_side), joined(t_side)])
 			hunks += 1
 			state = "plain"
 		elif line.startswith(MARKS):
@@ -1776,16 +1883,33 @@ if state != "plain":
 	done("result=skip reason=malformed")
 if hunks == 0:
 	done("result=skip reason=no_hunks")
+merged_text = "".join(out)
+merged_lines = merged_text.splitlines(True)
+for start, expected in exact:
+	# Line ends next to a hunk could join into one line when written out; the
+	# staged-blob verify would then fail, so refuse the file here instead.
+	if "".join(merged_lines[start:start + len(expected.splitlines(True))]) != expected:
+		done("result=skip reason=not_additive")
 with open(os.path.join(d, "merged"), "wb") as fh:
-	fh.write("".join(out).encode("utf-8"))
+	fh.write(merged_text.encode("utf-8"))
 with open(os.path.join(d, "need.json"), "w", encoding="utf-8") as fh:
 	json.dump([t for t in need if t], fh)
-done("result=merged hunks=%d" % hunks)
+with open(os.path.join(d, "exact.json"), "w", encoding="utf-8") as fh:
+	json.dump(exact, fh)
+done("result=merged hunks=%d word_hunks=%d" % (hunks, word_hunks))
 '
-# The pre-pass kind of a path: `doc`, `test`, or nothing when not eligible.
+# The pre-pass kind of a path: `doc`, `test`, `prompt` (issue #12884: top-level
+# prompts/*.txt|md and prompts/_templates/*.txt|md, no dotfiles), or nothing
+# when not eligible.
 _conflict_prepare_additive_kind()
 {
   local ap_kind_path="$1" ap_kind_base="${1##*/}"
+  case "${ap_kind_path}" in
+    prompts/.*|prompts/_templates/.*|prompts/_templates/*/*) ;;
+    prompts/_templates/*.txt|prompts/_templates/*.md) echo prompt; return 0 ;;
+    prompts/*/*) ;;
+    prompts/*.txt|prompts/*.md) echo prompt; return 0 ;;
+  esac
   case "${ap_kind_path}" in
     .github/*|.ai/*|.claude/*|prompts/*|agents.d/*|changelog.d/*|agents.md|AGENTS.md|*/../*|../*) return 0 ;;
   esac
@@ -1950,7 +2074,7 @@ if [ "${_resolver_allowlist_count}" -gt 0 ]; then
       fi
       _ap_result=""
       if [ -z "${_ap_file_reason}" ]; then
-        _ap_result="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c "${_ap_merge_py}" merge "${_ap_d}" 2>/dev/null || true)"
+        _ap_result="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c "${_ap_merge_py}" merge "${_ap_d}" "${_ap_kind}" 2>/dev/null || true)"
         case "${_ap_result}" in
           'result=merged hunks='*) ;;
           'result=skip reason='*) _ap_file_reason="${_ap_result##*reason=}" ;;
@@ -1983,11 +2107,40 @@ if [ "${_resolver_allowlist_count}" -gt 0 ]; then
         exit 1
       fi
       printf '%s\n' "${_ap_path}" >> "${_ap_work}/resolved.txt"
+      _ap_wh="${_ap_result##*word_hunks=}"
+      [[ "${_ap_wh}" =~ ^[0-9]+$ ]] || _ap_wh=0
+      printf '%s\t%s\n' "${_ap_path}" "${_ap_wh}" >> "${_ap_work}/words.txt"
       if [ "${_ap_kind}" = "test" ]; then
         printf '%s\t%s\n' "${_ap_d}" "${_ap_path}" >> "${_ap_work}/tests.txt"
+      elif [ "${_ap_kind}" = "prompt" ]; then
+        printf '%s\t%s\n' "${_ap_d}" "${_ap_path}" >> "${_ap_work}/prompts.txt"
       fi
     done 3< "${RESOLVER_ALLOWLIST_FILE}"
     [ "${_ap_eligible}" -gt 0 ] || _ap_reason="no_eligible"
+  fi
+  # Twin rule (issue #12884): prompts/<name> and prompts/_templates/<name> carry
+  # the same text. A merged prompt whose twin is still unmerged goes back to
+  # unmerged (saved index stages, as after a refused test gate), so the model
+  # resolves both together.
+  if [ -n "${_ap_work}" ] && [ -s "${_ap_work}/prompts.txt" ]; then
+    while IFS=$'\t' read -r -u 4 _ap_pd _ap_ppath; do
+      [ -n "${_ap_ppath}" ] || continue
+      case "${_ap_ppath}" in
+        prompts/_templates/*) _ap_twin="prompts/${_ap_ppath#prompts/_templates/}" ;;
+        *) _ap_twin="prompts/_templates/${_ap_ppath#prompts/}" ;;
+      esac
+      [ -n "$(git ls-files -u -- "${_ap_twin}" 2>/dev/null)" ] || continue
+      if ! git update-index --force-remove -- "${_ap_ppath}" \
+         || ! git update-index --index-info < "${_ap_pd}/stages" \
+         || ! git checkout -m -- "${_ap_ppath}" 2>/dev/null; then
+        echo "::error::Additive pre-pass: restoring ${_ap_ppath} to unmerged failed; refusing to dispatch resolver."
+        rm -rf -- "${_ap_work}"
+        exit 1
+      fi
+      grep -Fxv -- "${_ap_ppath}" "${_ap_work}/resolved.txt" > "${_ap_work}/resolved.next" || true
+      mv -f -- "${_ap_work}/resolved.next" "${_ap_work}/resolved.txt"
+      echo "Additive pre-pass: ${_ap_ppath} restored to unmerged; its twin ${_ap_twin} is left to the model."
+    done 4< "${_ap_work}/prompts.txt"
   fi
   if [ -n "${_ap_work}" ] && [ -s "${_ap_work}/resolved.txt" ]; then
     _ap_resolved=true
@@ -2026,7 +2179,14 @@ if [ "${_resolver_allowlist_count}" -gt 0 ]; then
     fi
     _ap_resolved_paths="$(paste -sd ' ' "${_ap_work}/resolved.txt" 2>/dev/null || true)"
   fi
-  echo "CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=${_ap_pr} outcome=${_ap_outcome} reason=${_ap_reason:-not_additive} files=$(printf '%s' "${_ap_resolved_paths:-none}" | tr ' ' ',') remaining=${_resolver_allowlist_count} tests=${_ap_tests_state}"
+  # Changed-line hunks in the files still resolved after the twin and test-gate restores.
+  _ap_word_hunks=0
+  if [ -n "${_ap_work}" ] && [ -s "${_ap_work}/resolved.txt" ] && [ -s "${_ap_work}/words.txt" ]; then
+    _ap_word_hunks="$(awk -F '\t' 'NR == FNR { keep[$0] = 1; next } ($1 in keep) && $2 ~ /^[0-9]+$/ { n += $2 } END { print n + 0 }' \
+      "${_ap_work}/resolved.txt" "${_ap_work}/words.txt" 2>/dev/null || echo 0)"
+  fi
+  [[ "${_ap_word_hunks}" =~ ^[0-9]+$ ]] || _ap_word_hunks=0
+  echo "CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=${_ap_pr} outcome=${_ap_outcome} reason=${_ap_reason:-not_additive} files=$(printf '%s' "${_ap_resolved_paths:-none}" | tr ' ' ',') remaining=${_resolver_allowlist_count} tests=${_ap_tests_state} word_hunks=${_ap_word_hunks}"
   [ -z "${_ap_work}" ] || rm -rf -- "${_ap_work}"
   if [ "${_ap_outcome}" = "merged" ]; then
     case "${TARGET_BRANCH:-${HEAD_REF:-}}" in

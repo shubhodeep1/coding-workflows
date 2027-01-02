@@ -430,3 +430,99 @@ def test_review_autofix_resolver_step_wires_switch() -> None:
 def test_script_default_lives_in_script() -> None:
 	text = CHECK_DIFF.read_text(encoding="utf-8")
 	assert '"${RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED:-true}"' in text
+
+
+# --- Stacked near-copy long lines (#12884) ----------------------------------
+
+_LONG_WORDS = [f"word{i}" for i in range(60)]
+LONG_BASE = " ".join(_LONG_WORDS)
+LONG_OURS = LONG_BASE.replace("word10 ", "word10 and the PR clause ")
+LONG_THEIRS = LONG_BASE.replace("word50 ", "word50 plus the main clause ")
+LONG_BOTH = LONG_OURS.replace("word50 ", "word50 plus the main clause ")
+
+
+def _doc(*lines: str) -> str:
+	return "# Title\n\n" + "\n".join(lines) + "\n\nTail.\n"
+
+
+def test_stacked_near_copy_lines_are_rejected(tmp_path: Path) -> None:
+	assert len(LONG_BASE) >= 200
+	repo, work = _setup(tmp_path)
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	result = _check(repo, work, "docs/x.md", _doc(LONG_OURS, LONG_THEIRS))
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "RESOLVER_STACKED_LINE reason=stacked_line file=docs/x.md line=3" in result.stderr
+	assert "::error::Conflict resolver stacked two near-identical long lines in docs/x.md (line 3)" in result.stderr
+	assert "check_resolver_diff: OK" not in result.stdout
+
+
+def test_stacked_lines_with_blank_lines_between_and_prompt_files_are_rejected(tmp_path: Path) -> None:
+	for rel in ("prompts/mode-x.txt", "prompts/_templates/mode-x.txt", "README.md"):
+		repo, work = _setup(tmp_path / rel.replace("/", "_"))
+		_merge(repo, rel, base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+		result = _check(repo, work, rel, _doc(LONG_THEIRS, "", "  ", LONG_OURS))
+		assert result.returncode == 1, rel + result.stdout + result.stderr
+		assert f"RESOLVER_STACKED_LINE reason=stacked_line file={rel} line=3" in result.stderr
+
+
+def test_one_merged_line_passes(tmp_path: Path) -> None:
+	repo, work = _setup(tmp_path)
+	_merge(repo, "prompts/mode-x.txt", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	result = _check(repo, work, "prompts/mode-x.txt", _doc(LONG_BOTH))
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert result.stdout == "check_resolver_diff: touched=1 conflicted=1\ncheck_resolver_diff: OK\n"
+	assert result.stderr == ""
+
+
+def test_stacked_pair_already_in_a_parent_passes(tmp_path: Path) -> None:
+	repo, work = _setup(tmp_path)
+	pair = _doc(LONG_OURS, LONG_THEIRS)
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=pair, theirs=_doc(LONG_BASE) + "More.\n")
+	result = _check(repo, work, "docs/x.md", pair + "More.\n")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "RESOLVER_STACKED_LINE" not in result.stderr
+
+
+def test_long_different_lines_and_short_near_copies_pass(tmp_path: Path) -> None:
+	other = " ".join(f"other{i}" for i in range(60))
+	repo, work = _setup(tmp_path / "different")
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	result = _check(repo, work, "docs/x.md", _doc(LONG_BOTH, other))
+	assert result.returncode == 0, result.stdout + result.stderr
+	short_a, short_b = "alpha beta gamma delta clause one", "alpha beta gamma delta clause two"
+	repo, work = _setup(tmp_path / "short")
+	_merge(repo, "docs/x.md", base=_doc("alpha beta gamma delta"), ours=_doc(short_a), theirs=_doc(short_b))
+	result = _check(repo, work, "docs/x.md", _doc(short_a, short_b))
+	assert result.returncode == 0, result.stdout + result.stderr
+	# Separated by a non-blank line: not stacked.
+	repo, work = _setup(tmp_path / "separated")
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	result = _check(repo, work, "docs/x.md", _doc(LONG_OURS, "Between.", LONG_THEIRS))
+	assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_stacked_lines_outside_docs_and_prompts_are_not_scanned(tmp_path: Path) -> None:
+	for rel in ("pkg/notes.py", ".github/notes.md", "prompts/sub/x.txt", "agents.md"):
+		repo, work = _setup(tmp_path / rel.replace("/", "_"))
+		body = lambda *lines: "X = 1\n" + "".join(f"# {line}\n" for line in lines)
+		_merge(repo, rel, base=body(LONG_BASE), ours=body(LONG_OURS), theirs=body(LONG_THEIRS))
+		result = _check(repo, work, rel, body(LONG_OURS, LONG_THEIRS))
+		assert result.returncode == 0, rel + result.stdout + result.stderr
+		assert "RESOLVER_STACKED_LINE" not in result.stderr
+
+
+def test_stacked_check_fails_closed_on_non_utf8(tmp_path: Path) -> None:
+	repo, work = _setup(tmp_path)
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	(repo / "docs/x.md").write_bytes(b"# T\n\xff\xfe broken\n")
+	_git(repo, "add", "--", "docs/x.md")
+	conflicted = work / "conflicted.txt"
+	touched = work / "touched.txt"
+	conflicted.write_text("docs/x.md\n", encoding="utf-8")
+	touched.write_text("docs/x.md\n", encoding="utf-8")
+	result = subprocess.run(
+		["bash", str(CHECK_DIFF), "--conflicted-set", str(conflicted), "--touched-set", str(touched), "--repo-root", str(repo)],
+		env=_env(), text=True, capture_output=True,
+	)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "RESOLVER_STACKED_LINE reason=stacked_line_check_error file=docs/x.md line=0" in result.stderr

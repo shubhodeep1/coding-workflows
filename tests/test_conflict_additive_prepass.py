@@ -222,7 +222,7 @@ def test_both_sides_append_to_a_test_file_keeps_both_base_branch_first(scratch) 
 	result, _ = _run(repo, tmp)
 	out = result.stdout + result.stderr
 	assert result.returncode == 0, out
-	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=merged reason=additive files=tests/test_feature.py remaining=0 tests=pass"]
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=merged reason=additive files=tests/test_feature.py remaining=0 tests=pass word_hunks=0"]
 	assert "REGION_FELL_THROUGH" not in out
 	merged = _git(repo, "show", "HEAD:tests/test_feature.py").stdout
 	assert merged == TEST_BASE + "\n\ndef test_theirs():\n\tassert 2\n" + "\n\ndef test_ours():\n\tassert 1\n"
@@ -240,7 +240,7 @@ def test_readme_strict_prefix_keeps_the_longer_side(scratch) -> None:
 	result, _ = _run(repo, tmp)
 	out = result.stdout + result.stderr
 	assert result.returncode == 0, out
-	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=merged reason=additive files=README.md remaining=0 tests=none"]
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=merged reason=additive files=README.md remaining=0 tests=none word_hunks=0"]
 	assert _git(repo, "show", "HEAD:README.md").stdout == README_THEIRS
 	assert not (tmp / "gate.log").exists(), "a document-only merge runs no test gate"
 
@@ -260,7 +260,7 @@ def test_prefix_shape_that_deletes_base_text_is_not_additive(scratch) -> None:
 	_make_conflict(repo, {"README.md": (base, "# T\n\nIntro\n", "# T\n\nIntro line words and more.\n")})
 	result, runtime_dir = _run(repo, tmp)
 	out = result.stdout + result.stderr
-	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none"]
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
 	assert _unmerged(repo, "README.md")
 	assert "README.md" in (runtime_dir / "resolver_unmerged_allowlist.txt").read_text(encoding="utf-8").splitlines()
 
@@ -280,7 +280,7 @@ def test_word_extension_without_boundary_over_a_non_empty_base_is_not_additive(s
 	_make_conflict(repo, {"README.md": ("# T\nValue\n", "# T\nValue 1\n", "# T\nValue 10\n")})
 	result, _ = _run(repo, tmp)
 	out = result.stdout + result.stderr
-	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none"]
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
 	assert _unmerged(repo, "README.md")
 
 
@@ -297,7 +297,7 @@ def test_append_hunks_that_would_repeat_a_shared_line_go_to_the_model(scratch, o
 	_make_conflict(repo, {"README.md": ("# T\n", ours, theirs)})
 	result, _ = _run(repo, tmp)
 	out = result.stdout + result.stderr
-	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none"]
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
 	assert _unmerged(repo, "README.md")
 
 
@@ -308,7 +308,7 @@ def test_add_add_file_is_left_to_the_model(scratch) -> None:
 	assert stages == ["2", "3"]
 	result, _ = _run(repo, tmp)
 	out = result.stdout + result.stderr
-	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=stage_shape files=none remaining=1 tests=none"]
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=stage_shape files=none remaining=1 tests=none word_hunks=0"]
 	assert _unmerged(repo, "tests/test_new.py")
 
 
@@ -318,7 +318,7 @@ def test_non_additive_same_line_edit_goes_to_the_model_unchanged(scratch) -> Non
 	result, runtime_dir = _run(repo, tmp)
 	out = result.stdout + result.stderr
 	assert result.returncode == 0, out
-	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none"]
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
 	assert "REGION_FELL_THROUGH" in out and "AP_RESOLVED=false" in out
 	assert _unmerged(repo, "README.md")
 	assert (runtime_dir / "resolver_unmerged_allowlist.txt").read_text(encoding="utf-8").splitlines() == ["README.md"]
@@ -335,7 +335,7 @@ def test_mixed_set_is_partial_with_only_the_readme_staged(scratch) -> None:
 	result, runtime_dir = _run(repo, tmp)
 	out = result.stdout + result.stderr
 	assert result.returncode == 0, out
-	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=partial reason=additive files=README.md remaining=1 tests=none"]
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=partial reason=additive files=README.md remaining=1 tests=none word_hunks=0"]
 	assert not _unmerged(repo, "README.md") and _unmerged(repo, "scripts/run.sh")
 	assert _git(repo, "show", ":0:README.md").stdout == README_THEIRS
 	assert (runtime_dir / "resolver_unmerged_allowlist.txt").read_text(encoding="utf-8").splitlines() == ["scripts/run.sh"]
@@ -352,7 +352,7 @@ def test_gate_refusal_restores_the_test_file_to_unmerged(scratch, status: str, m
 	result, runtime_dir = _run(repo, tmp, gate_status=status, gate_mode=mode)
 	out = result.stdout + result.stderr
 	assert result.returncode == 0, out
-	assert _lines(out) == [f"CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=reverted reason=tests_{state} files=README.md remaining=1 tests={state}"]
+	assert _lines(out) == [f"CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=reverted reason=tests_{state} files=README.md remaining=1 tests={state} word_hunks=0"]
 	assert _unmerged(repo, "tests/test_feature.py") and not _unmerged(repo, "README.md")
 	assert (runtime_dir / "resolver_unmerged_allowlist.txt").read_text(encoding="utf-8").splitlines() == ["tests/test_feature.py"]
 	assert "<<<<<<<" in (repo / "tests/test_feature.py").read_text(encoding="utf-8")
@@ -374,7 +374,7 @@ def test_switch_off_skips_the_pre_pass(scratch, switch: str, reason: str) -> Non
 	_make_conflict(repo, {"README.md": (README_BASE, README_OURS, README_THEIRS)})
 	result, _ = _run(repo, tmp, switch=switch)
 	out = result.stdout + result.stderr
-	assert _lines(out) == [f"CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason={reason} files=none remaining=1 tests=none"]
+	assert _lines(out) == [f"CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason={reason} files=none remaining=1 tests=none word_hunks=0"]
 	assert _unmerged(repo, "README.md")
 	assert ("::warning::Additive pre-pass" in out) is (reason == "switch_invalid")
 
@@ -397,12 +397,12 @@ def test_non_regular_mode_is_skipped(scratch) -> None:
 	assert _unmerged(repo, "README.md")
 
 
-@pytest.mark.parametrize("rel", [".github/workflows/notes.md", "agents.d/1-x.md", "changelog.d/1-x.md", "prompts/notes.txt", "agents.md", ".notes.md", "src/feature.py"])
+@pytest.mark.parametrize("rel", [".github/workflows/notes.md", "agents.d/1-x.md", "changelog.d/1-x.md", "prompts/sub/notes.txt", "prompts/notes.json", "agents.md", ".notes.md", "src/feature.py"])
 def test_ineligible_paths_are_left_to_the_model(scratch, rel: str) -> None:
 	repo, tmp = scratch
 	_make_conflict(repo, {rel: ("base\n", "base\nours\n", "base\ntheirs\n")})
 	result, _ = _run(repo, tmp)
-	assert _lines(result.stdout + result.stderr) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=no_eligible files=none remaining=1 tests=none"]
+	assert _lines(result.stdout + result.stderr) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=no_eligible files=none remaining=1 tests=none word_hunks=0"]
 	assert _unmerged(repo, rel)
 
 
@@ -426,3 +426,192 @@ def test_prepare_wires_the_switch_and_the_deferral() -> None:
 	assert '"${_det_commit_scope:-}" = "additive-prepass-only"' in _fingerprint_and_deferred_block(text)
 	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
 	assert "CONFLICT_ADDITIVE_PREPASS_ENABLED: ${{ vars.CONFLICT_ADDITIVE_PREPASS_ENABLED || 'true' }}" in workflow
+
+
+# --- Changed-line word merge (issue #12884) ---------------------------------
+
+def _words(count: int = 400) -> list[str]:
+	return [f"word{i}" for i in range(count)]
+
+
+def _doc(words: list[str], nl: str = "\n") -> str:
+	return f"# Title{nl}{nl}" + " ".join(words) + f"{nl}{nl}Tail paragraph.{nl}"
+
+
+def _with(words: list[str], edits: dict[int, str]) -> list[str]:
+	"""Replace word i by edits[i] (an empty string deletes it)."""
+	return [edits.get(i, w) for i, w in enumerate(words) if edits.get(i, w) != ""]
+
+
+def test_issue_12770_long_line_in_a_document_is_word_merged(scratch) -> None:
+	repo, tmp = scratch
+	base = _words()
+	ours = _with(base, {50: "word50 and the PR clause"})
+	theirs = _with(base, {350: "word350 plus the main clause"})
+	assert len(" ".join(base)) > 3000
+	_make_conflict(repo, {"docs/x.md": (_doc(base), _doc(ours), _doc(theirs))})
+	result, runtime_dir = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=merged reason=additive files=docs/x.md remaining=0 tests=none word_hunks=1"]
+	merged = _git(repo, "show", "HEAD:docs/x.md").stdout
+	assert merged == _doc(_with(base, {50: "word50 and the PR clause", 350: "word350 plus the main clause"}))
+	assert merged.count("the PR clause") == 1 and merged.count("the main clause") == 1
+	assert len(_git(repo, "log", "-1", "--format=%P").stdout.split()) == 2
+
+
+def test_issue_12770_long_line_in_prompt_and_template_is_word_merged(scratch) -> None:
+	repo, tmp = scratch
+	base = _words()
+	ours = _with(base, {50: "word50 and the PR clause"})
+	theirs = _with(base, {350: "word350 plus the main clause"})
+	triple = (_doc(base), _doc(ours), _doc(theirs))
+	_make_conflict(repo, {"prompts/mode-x.txt": triple, "prompts/_templates/mode-x.txt": triple})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert _lines(out) == [
+		"CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=merged reason=additive files=prompts/_templates/mode-x.txt,prompts/mode-x.txt remaining=0 tests=none word_hunks=2"
+	]
+	expected = _doc(_with(base, {50: "word50 and the PR clause", 350: "word350 plus the main clause"}))
+	assert _git(repo, "show", "HEAD:prompts/mode-x.txt").stdout == expected
+	assert _git(repo, "show", "HEAD:prompts/_templates/mode-x.txt").stdout == expected
+
+
+@pytest.mark.parametrize(("ours_edit", "theirs_edit"), [
+	({10: "X"}, {10: "Y"}),  # overlap
+	({10: "X"}, {11: "Y"}),  # touching
+	({10: "X"}, {12: "Y"}),  # one word apart
+	({10: "X"}, {13: "Y"}),  # two words apart
+	({10: "word10 inserted"}, {10: "word10 other"}),  # both insert at the same point
+])
+def test_close_or_overlapping_edits_go_to_the_model(scratch, ours_edit: dict[int, str], theirs_edit: dict[int, str]) -> None:
+	repo, tmp = scratch
+	base = _words(60)
+	_make_conflict(repo, {"README.md": (_doc(base), _doc(_with(base, ours_edit)), _doc(_with(base, theirs_edit)))})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
+	assert _unmerged(repo, "README.md")
+	assert "<<<<<<<" in (repo / "README.md").read_text(encoding="utf-8")
+
+
+def test_three_words_apart_is_merged(scratch) -> None:
+	repo, tmp = scratch
+	base = _words(60)
+	_make_conflict(repo, {"README.md": (_doc(base), _doc(_with(base, {10: "X"})), _doc(_with(base, {14: "Y"})))})
+	result, _ = _run(repo, tmp)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _git(repo, "show", "HEAD:README.md").stdout == _doc(_with(base, {10: "X", 14: "Y"}))
+
+
+def test_deleted_words_stay_deleted(scratch) -> None:
+	repo, tmp = scratch
+	base = _words(60)
+	_make_conflict(repo, {"README.md": (_doc(base), _doc(_with(base, {5: "", 6: ""})), _doc(_with(base, {30: "THEIRS"})))})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	merged = _git(repo, "show", "HEAD:README.md").stdout
+	assert merged == _doc(_with(base, {5: "", 6: "", 30: "THEIRS"}))
+	assert "word5 " not in merged and "word6 " not in merged
+
+
+def test_same_insert_on_both_sides_is_kept_once(scratch) -> None:
+	repo, tmp = scratch
+	base = _words(60)
+	ours = _with(base, {5: "word5 shared", 30: "OURS"})
+	theirs = _with(base, {5: "word5 shared", 45: "THEIRS"})
+	_make_conflict(repo, {"README.md": (_doc(base), _doc(ours), _doc(theirs))})
+	result, _ = _run(repo, tmp)
+	assert result.returncode == 0, result.stdout + result.stderr
+	merged = _git(repo, "show", "HEAD:README.md").stdout
+	assert merged == _doc(_with(base, {5: "word5 shared", 30: "OURS", 45: "THEIRS"}))
+	assert merged.count("shared") == 1
+
+
+def test_changed_line_count_goes_to_the_model(scratch) -> None:
+	repo, tmp = scratch
+	base = "# T\n\nalpha beta gamma delta epsilon zeta\neta theta iota kappa lambda mu\n"
+	ours = "# T\n\nalpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\n"
+	theirs = "# T\n\nalpha beta gamma delta epsilon zeta\neta theta iota kappa lambda MU\n"
+	_make_conflict(repo, {"README.md": (base, ours, theirs)})
+	result, _ = _run(repo, tmp)
+	assert _lines(result.stdout + result.stderr) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
+	assert _unmerged(repo, "README.md")
+
+
+def test_windows_line_ends_and_white_space_edits_are_kept(scratch) -> None:
+	repo, tmp = scratch
+	base = _words(60)
+	base_text = _doc(base, "\r\n")
+	ours_text = base_text.replace("word10 word11", "word10  word11")
+	theirs_text = _doc(_with(base, {40: "THEIRS"}), "\r\n")
+	_make_conflict(repo, {"README.md": (base_text, ours_text, theirs_text)})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "word_hunks=1" in _lines(out)[0]
+	merged = subprocess.run(["git", "show", "HEAD:README.md"], cwd=repo, env=_env(), check=True, capture_output=True).stdout
+	assert merged == theirs_text.replace("word10 word11", "word10  word11").encode("utf-8")
+	assert merged.count(b"\r\n") == base_text.count("\r\n")
+
+
+def test_one_mergeable_and_one_overlapping_hunk_leaves_the_file_unmerged(scratch) -> None:
+	repo, tmp = scratch
+	first, second = _words(60), [f"other{i}" for i in range(60)]
+	doc = lambda a, b: "# T\n\n" + " ".join(a) + "\n\nMiddle.\n\nMore.\n\nText.\n\n" + " ".join(b) + "\n"
+	_make_conflict(repo, {"README.md": (
+		doc(first, second),
+		doc(_with(first, {5: "OURS"}), _with(second, {20: "OURS"})),
+		doc(_with(first, {40: "THEIRS"}), _with(second, {20: "THEIRS"})),
+	)})
+	result, _ = _run(repo, tmp)
+	assert _lines(result.stdout + result.stderr) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
+	assert _unmerged(repo, "README.md")
+
+
+def test_prompt_append_only_conflict_goes_to_the_model(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"prompts/notes.txt": ("base\n", "base\nours\n", "base\ntheirs\n")})
+	result, _ = _run(repo, tmp)
+	assert _lines(result.stdout + result.stderr) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
+	assert _unmerged(repo, "prompts/notes.txt")
+
+
+def test_prompt_twin_left_over_restores_both_to_unmerged(scratch) -> None:
+	repo, tmp = scratch
+	base = _words(60)
+	mergeable = (_doc(base), _doc(_with(base, {5: "OURS"})), _doc(_with(base, {40: "THEIRS"})))
+	overlapping = (_doc(base), _doc(_with(base, {5: "OURS"})), _doc(_with(base, {5: "THEIRS"})))
+	_make_conflict(repo, {"prompts/mode-x.txt": mergeable, "prompts/_templates/mode-x.txt": overlapping})
+	result, runtime_dir = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "Additive pre-pass: prompts/mode-x.txt restored to unmerged; its twin prompts/_templates/mode-x.txt is left to the model." in out
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=2 tests=none word_hunks=0"]
+	assert _unmerged(repo, "prompts/mode-x.txt") and _unmerged(repo, "prompts/_templates/mode-x.txt")
+	assert (runtime_dir / "resolver_unmerged_allowlist.txt").read_text(encoding="utf-8").splitlines() == [
+		"prompts/_templates/mode-x.txt", "prompts/mode-x.txt",
+	]
+	assert "<<<<<<<" in (repo / "prompts/mode-x.txt").read_text(encoding="utf-8")
+	assert "REGION_FELL_THROUGH" in out
+
+
+def test_switch_off_skips_the_word_merge(scratch) -> None:
+	repo, tmp = scratch
+	base = _words()
+	_make_conflict(repo, {"docs/x.md": (_doc(base), _doc(_with(base, {50: "OURS"})), _doc(_with(base, {350: "THEIRS"})))})
+	result, _ = _run(repo, tmp, switch="false")
+	assert _lines(result.stdout + result.stderr) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=disabled files=none remaining=1 tests=none word_hunks=0"]
+	assert _unmerged(repo, "docs/x.md")
+
+
+def test_test_files_never_get_the_word_merge(scratch) -> None:
+	repo, tmp = scratch
+	base = "def test_a():\n\tassert " + " and ".join(f"v{i}" for i in range(30)) + "\n"
+	_make_conflict(repo, {"tests/test_feature.py": (base, base.replace("v2 ", "w2 "), base.replace("v25 ", "w25 "))})
+	result, _ = _run(repo, tmp)
+	assert _lines(result.stdout + result.stderr) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
+	assert _unmerged(repo, "tests/test_feature.py")
