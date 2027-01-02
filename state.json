@@ -92,20 +92,6 @@
     {
       "github_issue": 12932,
       "head_branch": "ai/issue-12932",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53291536614",
-      "issue_status": "done",
-      "local_id": "gh-helpers-permanent-failure-parity",
-      "phase": "ai:done",
-      "run_id": 53291536614,
-      "run_status": "in_progress",
-      "started_at": "2027-01-02T11:33:42Z",
-      "tracking_issue": 12927,
-      "wave": 1,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12932,
-      "head_branch": "ai/issue-12932",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53291536690",
       "issue_status": "done",
       "local_id": "gh-helpers-permanent-failure-parity",
@@ -113,7 +99,12 @@
       "run_id": 53291536690,
       "run_status": "in_progress",
       "started_at": "2027-01-02T11:33:42Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1062,
+        "total": 1066
+      },
       "tracking_issue": 12927,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -137,6 +128,20 @@
       "tracking_issue": 12927,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12933,
+      "head_branch": "ai/issue-12933",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53290606053",
+      "issue_status": "done",
+      "local_id": "tg-helpers-comments-read-hardening",
+      "phase": "ai:done",
+      "run_id": 53290606053,
+      "run_status": "in_progress",
+      "started_at": "2027-01-02T11:24:51Z",
+      "tracking_issue": 12927,
+      "wave": 1,
+      "workflow": "CI [pr:12941] [delta]"
     },
     {
       "github_issue": 12934,
@@ -174,14 +179,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-02T11:46:01Z",
+  "tick_at": "2027-01-02T11:53:55Z",
   "totals": {
     "deferred": 0,
     "running": 10,
     "tokens": {
-      "input": 34,
-      "output": 9475,
-      "total": 9509
+      "input": 38,
+      "output": 10537,
+      "total": 10575
     },
     "tracking_issues": 2
   },
