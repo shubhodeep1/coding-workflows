@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_prepush_test_gate.sh:567-579 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: rerun_list accepts any unverified item with reason=timeout as a path, including non-file units (ruff, shellcheck, prepush_test_command, generate-check), and the scoped run2 via --tests-only rejects them, so the timed-out check never reruns and no fallback to the full run2 happens.\n  WHY: The failures loop checks file == test but the unverified loop does not. The run2 result replaces run1's, so the gate ends unverified, contrary to the documented \"keep the full run2\" fallback. (Severity is MAJOR in both reviewers.)\n- scripts/review_autofix_step_prepush_test_gate.sh:567-569,1781 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The rerun list omits unverified head failures whose verdict never finished (baseline_timeout, baseline_error, baseline_names_unreadable, baseline_tmp_unavailable, head_rerun_pass), and the scoped run2 result replaces run1's as the final result.\n  WHY: If the scoped run2 passes, the gate reports pass even though an omitted unit failed on head and was never re-evaluated. Before this change the full run2 re-ran it. (Severity is MAJOR in both reviewers.)\n- scripts/review_autofix_step_prepush_test_gate.sh:563-569 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: rerun_list writes only the bare file path per failure, dropping function-level subset selection, so parse_tests_file gives functions: [] and run2 runs the whole file.\n  WHY: For large files that run1 ran as a subset, the scoped rerun can cost far more and hit the timeout again, which is what the change is meant to prevent. Severity disagreement: anthropic_claude-opus-5_5 rated it NIT (confidence 3), openai_gpt-6-luna rated it MAJOR (confidence 4). The highest is used.\n- scripts/review_autofix_step_prepush_test_gate.sh:1772-1781,1790-1805 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: After a scoped run2, the PR summary and the selected=/ran= final-line values cover only the scoped list, so run1's inherited[] and non-timeout unverified entries disappear, and the summary does not say the run was scoped.\n  WHY: A reader sees a small pass and cannot tell it covered only run1's failed and unfinished tests. This is a reporting gap only and does not change the push decision.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_autofix_step_prepush_test_gate.sh:567-579 | severity=MAJOR | confidence=5\n  PROBLEM: Timeout items of non-file units (ruff, shellcheck, prepush_test_command, registry check ids) pass rerun_path_re and enter run2_tests.txt. --tests-only then rejects them, and the check never reruns. The failures loop has a file == test check but the unverified loop does not.\n  WHY: run2 ends unverified with a tests_file:lineN entry instead of rerunning the check or falling back to the full run2 that the header comment (lines 105-110) and the agents.d fragment promise.\n- scripts/review_autofix_step_prepush_test_gate.sh:567-569,1781 (final=\"${run2}/result.json\", read at 1791-1806) | severity=MAJOR | confidence=4\n  PROBLEM: Unverified units with reason baseline_timeout, baseline_error, baseline_names_unreadable, baseline_tmp_unavailable or head_rerun_pass are left out of the scoped list, and the scoped run2 result replaces run1's.\n  WHY: A unit that failed on head but never had its verdict finished can be reported as pass. Before this change the full run2 re-ran it.\n- scripts/review_autofix_step_prepush_test_gate.sh:1772-1781,1790-1805 | severity=NIT | confidence=3\n  PROBLEM: After a scoped run2, the summary and the selected=/ran= values cover only the scoped list. run1's inherited[] and non-timeout unverified entries are lost, and the summary has no scoped marker.\n  WHY: A reader cannot tell the run was scoped. The rerun_scope line goes only to the step log. This is a reporting gap only.\n- scripts/review_autofix_step_prepush_test_gate.sh:563-566 | severity=NIT | confidence=3\n  PROBLEM: rerun_list writes a bare file path per failure, so subset (function-level) narrowing from run1 is lost and run2 runs the whole file.\n  WHY: It can cost more than run1 did for that file and hit the timeout again.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_prepush_test_gate.sh:567-569,1772-1781 | severity=MAJOR | confidence=5\n  PROBLEM: The rerun list accepts any unverified timeout item as a path, including non-test units such as ruff, generate-check and prepush_test_command. The script passes the list to --tests-only without falling back when the wrapper rejects the entries.\n  WHY: The rejected entries are recorded as unverified and run2's result replaces run1's, so the timed-out checks are not rerun and the gate reports unverified instead of running the full selection.\n- scripts/review_autofix_step_prepush_test_gate.sh:567-569,1772-1781 | severity=MAJOR | confidence=4\n  PROBLEM: Only reason=timeout unverified items are included. Head failures that became unverified during baseline comparison (baseline_timeout, baseline_error, baseline_names_unreadable) are omitted.\n  WHY: A passing scoped run2 becomes the final result even though an omitted test failed on head with an unresolved baseline, so the gate can report pass.\n- scripts/review_autofix_step_prepush_test_gate.sh:563-569 | severity=MAJOR | confidence=4\n  PROBLEM: The rerun list writes only each failing or timed-out test's file path, discarding function-level selection.\n  WHY: --tests-only with a bare file path runs the whole file, so a scoped rerun can run far more tests than run1 selected and time out again.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "3f7a0a25d3ccafb01e23af6660e1154d1e5d60e0857db340b4d550ada7a2fe20",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12951,
+    "run_id": "53301826522",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53301826522",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102132709_2688f04cbe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12951,
+    "run_id": "53301826522"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T13:27:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
