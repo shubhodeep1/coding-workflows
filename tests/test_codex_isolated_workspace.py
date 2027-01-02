@@ -399,7 +399,8 @@ def _numbered_export(repo, tmp_path, name, data, *extra):
 	scope = tmp_path / "scope.txt"
 	scope.write_text(f"{name}\n")
 	dest = tmp_path / "export"
-	proc = run("export-oversized", repo, scope, dest, len(data), len(data), "explicit", "numbered", *extra)
+	# MAX_TOTAL leaves room for the prefixes; numbered output is bounded by it.
+	proc = run("export-oversized", repo, scope, dest, len(data), 67108864, "explicit", "numbered", *extra)
 	return proc, dest, json.loads((dest / "manifest.json").read_text())
 
 
@@ -498,6 +499,24 @@ def test_export_oversized_numbered_falls_back_to_raw_over_include_budget(repo, t
 	assert by_path["b.txt"]["sha256"] == hashlib.sha256(narrow).hexdigest()
 	listed = [c["file"] for item in manifest["scoped"] for c in item["chunks"]]
 	assert tree(dest) == sorted(listed + ["manifest.json"])
+
+
+def test_export_oversized_numbered_respects_export_total_cap(repo, tmp_path):
+	# The prefixes must not push the export past MAX_TOTAL: a file whose
+	# numbered chunks would exceed it is exported raw, never dropped.
+	data = b"z\n" * 1200000
+	(repo / "tight.txt").write_bytes(data)
+	git(repo, "add", "tight.txt")
+	scope = tmp_path / "scope.txt"
+	scope.write_text("tight.txt\n")
+	dest = tmp_path / "export"
+	proc = run("export-oversized", repo, scope, dest, len(data), len(data), "explicit", "numbered")
+	assert "numbered_fallback=1" in proc.stderr
+	manifest = json.loads((dest / "manifest.json").read_text())
+	item = manifest["scoped"][0]
+	assert item["line_numbered"] is False
+	assert sum(chunk["bytes"] for chunk in item["chunks"]) == len(data)
+	assert b"".join((dest / chunk["file"]).read_bytes() for chunk in item["chunks"]) == data
 
 
 def test_export_oversized_rejects_invalid_chunk_format(repo, tmp_path):

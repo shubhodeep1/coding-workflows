@@ -1254,7 +1254,7 @@ def test_oversized_note_describes_line_number_prefix() -> None:
 	assert "repeats that line's number" in text
 	assert "the number printed at the start of the line" in text and "never the chunk path" in text
 	assert "Ignore the line numbers that `grep -n` or a file viewer adds" in text
-	assert "never quote them as code" in text and "`^[0-9]+<TAB>`" in text
+	assert "never quote them as code" in text and "`^[0-9]+\\t` before the pattern with `rg` or `grep -P`" in text
 	assert "/x/manifest.json has the full mapping" in text
 	assert "(chunk start_line + offset - 1)" not in text
 	assert cs_verdict.OVERSIZED_PLAIN_SUFFIX not in text

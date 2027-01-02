@@ -578,7 +578,7 @@ def oversized_note_lines(manifest: Any, export_dir: str) -> list[str]:
 				"In `root_path`, `root_function` and `evidence`, name the original repository path and the number printed at the start of the line, "
 				"never the chunk path. Ignore the line numbers that `grep -n` or a file viewer adds. "
 				"The number and TAB are not part of the code: never quote them as code. "
-				"Searches anchored with `^` must allow for the prefix (for example `^[0-9]+<TAB>` before the pattern). "
+				"Searches anchored with `^` must allow for the prefix (for example `^[0-9]+\\t` before the pattern with `rg` or `grep -P`, where `\\t` is a TAB character). "
 				"Read every chunk of a file before concluding that code is absent from it. "
 				f"{export_dir}/manifest.json has the full mapping."
 			)

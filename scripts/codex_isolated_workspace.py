@@ -1034,8 +1034,9 @@ def export_oversized(host, scope_file, dest, max_file, max_total, scope_mode="ex
 	exported = []
 	chunk_count = 0
 	# Numbered mode: chunk bytes written so far and raw bytes still to come,
-	# so a file whose numbered chunks would not fit the include budget falls
-	# back to raw chunks instead of being dropped (issue #12910).
+	# so a file whose numbered chunks would not fit the export cap or the
+	# include budget falls back to raw chunks instead of being dropped
+	# (issue #12910).
 	output_written = 0
 	raw_remaining = sum(info.st_size for _name, _node, info in scoped)
 	numbered_fallback = 0
@@ -1051,7 +1052,11 @@ def export_oversized(host, scope_file, dest, max_file, max_total, scope_mode="ex
 				raise Rejected("oversized file changed during export")
 			result = None
 			if numbered:
-				allowance = MAX_INCLUDE_TOTAL - NUMBERED_MANIFEST_RESERVE - output_written - raw_remaining
+				# Bound by the caller's export cap as well as the include budget;
+				# selection keeps the raw total within total_cap, so a raw
+				# fallback always fits and no file is dropped.
+				budget = min(total_cap, MAX_INCLUDE_TOTAL - NUMBERED_MANIFEST_RESERVE)
+				allowance = budget - output_written - raw_remaining
 				result = _write_numbered_oversized_chunks(handle, dest, folder, allowance)
 				if result is None:
 					numbered_fallback += 1
