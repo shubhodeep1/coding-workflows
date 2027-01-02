@@ -2503,7 +2503,9 @@ def test_run1_in_time_keeps_the_full_run2(tmp_path):
 	dict(RERUN_TIMED_OUT, unverified=[{"item": "../etc/x", "reason": "timeout"}]),
 	{k: v for k, v in RERUN_TIMED_OUT.items() if k != "not_run"},
 	dict(RERUN_TIMED_OUT, not_run="7"),
-], ids=["lint_unit", "parent_traversal", "not_run_missing", "not_run_forged"])
+	dict(RERUN_TIMED_OUT, unverified=[{"item": "ruff", "reason": "timeout"}]),
+	dict(RERUN_TIMED_OUT, unverified=[{"item": "assertion_diff", "reason": "hard_end_reached"}]),
+], ids=["lint_unit", "parent_traversal", "not_run_missing", "not_run_forged", "timed_out_static_unit", "non_file_check"])
 def test_unbuildable_rerun_list_falls_back_to_full(tmp_path, run1):
 	proc = _run_rerun_case(tmp_path, run1)
 	assert all("/gate/tests.txt" not in line for line in _docker_run_lines(tmp_path))
@@ -2536,3 +2538,22 @@ def test_scoped_run2_final_line_stays_collector_compatible(tmp_path):
 	assert timing["timeout_secs"] == 15 * 60
 	assert "rerun_scope" not in line and "listed=" not in line
 	assert _load_collector().PREPUSH_GATE_TIMING_LINE.fullmatch(line) is not None, line
+
+
+def test_scoped_run2_keeps_head_failures_whose_verdict_never_finished(tmp_path):
+	# A head failure moved to unverified (baseline_timeout, head_rerun_pass)
+	# stays in the scoped run2: its result replaces run1's.
+	run1 = dict(RERUN_TIMED_OUT, unverified=[*RERUN_TIMED_OUT["unverified"],
+		{"item": "tests/test_c.py", "reason": "baseline_timeout", "names": ["test_y"]},
+		{"item": "tests/test_d.py", "reason": "head_rerun_pass"}])
+	proc = _run_rerun_case(tmp_path, run1)
+	listing = tmp_path / "runtime" / "prepush_gate" / "run2_tests.txt"
+	assert listing.read_text(encoding="utf-8") == "tests/test_a.py\ntests/test_b.py\ntests/test_c.py\ntests/test_d.py\n"
+	assert "PREPUSH_TEST_GATE phase=review outcome=rerun_scope rerun_scope=failed_and_not_run listed=4" in proc.stderr.splitlines()
+
+
+def test_scoped_run2_is_noted_in_the_summary_only(tmp_path):
+	proc = _run_rerun_case(tmp_path, RERUN_TIMED_OUT)
+	text = _summary(tmp_path).read_text(encoding="utf-8")
+	assert "Repair turn: ran; re-run scoped to the first run's failed and unfinished tests (2 listed)" in text
+	assert " repair=ran selected=" in _final_review_gate_line(proc)

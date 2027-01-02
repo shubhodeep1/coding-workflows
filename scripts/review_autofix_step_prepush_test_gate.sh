@@ -105,10 +105,11 @@
 # Scoped run2 (issue #12947): without the repair loop, when run1 hit its
 # timeout (a numeric not_run above 0, or run1_secs >= the timeout), the run
 # after a kept repair runs only run1's PR-caused failing files and its
-# reason=timeout unverified items (wrapper --tests-only; list in
+# unverified items (timed out, never started, or a head failure whose
+# verdict never finished; wrapper --tests-only; list in
 # ${RUNTIME_DIR}/prepush_gate/run2_tests.txt). Unknown counts, a non-file
 # unit, an empty or oversized list, or a run1 that finished in time keep the
-# full run2. Logs `outcome=rerun_scope rerun_scope=full|failed_and_not_run listed=<n>`
+# full run2. The summary's "Repair turn:" line notes a scoped re-run. Logs `outcome=rerun_scope rerun_scope=full|failed_and_not_run listed=<n>`
 # before the final line, whose fields are unchanged.
 #
 # Never blocks the push: the sourced step ends with status 0 on every path.
@@ -549,11 +550,16 @@ def main(argv):
 		print(reason if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,64}", reason) else "none")
 	elif mode == "rerun_list":
 		# Issue #12947: the run2 list after a timed-out run1 (RESULT OUT): the
-		# PR-caused failing files plus the reason=timeout unverified items, one
-		# path per line, deduplicated in order; prints the count. result.json
-		# comes from the container, so any entry that is not a whole test file
-		# (lint, registry or command unit, bad path) fails the whole list and
-		# writes nothing: the caller then runs the full selection.
+		# PR-caused failing files plus every unverified item (timed out or
+		# never started, and also the head failures whose verdict never
+		# finished: baseline_* and head_rerun_pass), one path per line,
+		# deduplicated in order; prints the count. The scoped run2 result
+		# replaces the run1 result, so nothing run1 left unresolved may drop out.
+		# result.json comes from the container, so any entry that is not a
+		# whole test file (lint, registry or command unit such as ruff or
+		# prepush_test_command, a check such as assertion_diff, bad path)
+		# fails the whole list and writes nothing: the caller then runs the
+		# full selection.
 		result = load(argv[2])
 		rerun_path_re = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,1023}$")
 		raw_failures = result.get("failures")
@@ -565,13 +571,20 @@ def main(argv):
 				return 1
 			rerun_items.append(entry.get("file"))
 		for entry in entries(result, "unverified"):
-			if entry.get("reason") == "timeout":
-				rerun_items.append(entry.get("item"))
+			rerun_items.append(entry.get("item"))
 		rerun_out = []
 		for value in rerun_items:
 			if not isinstance(value, str) or not rerun_path_re.fullmatch(value) or "::" in value:
 				return 1
-			if any(part in ("", ".", "..") or part.startswith("-") for part in value.split("/")):
+			rerun_parts = value.split("/")
+			if any(part in ("", ".", "..") or part.startswith("-") for part in rerun_parts):
+				return 1
+			# The is_test_file rule of the hook: --tests-only rejects any other line.
+			rerun_name = rerun_parts[-1]
+			if "node_modules" in rerun_parts or not ("__tests__" in rerun_parts[:-1]
+				or (rerun_name.startswith("test_") and rerun_name.endswith(".py")) or rerun_name.endswith("_test.py")
+				or (rerun_parts[0] == "tests" and rerun_name.startswith("test_") and rerun_name.endswith(".sh"))
+				or re.fullmatch(r".+\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs)", rerun_name)):
 				return 1
 			if value.startswith((".claude/", ".github/ai/", ".git/")):
 				return 1
@@ -1638,7 +1651,7 @@ review_prepush_test_gate_main()
 	local rpg_gate_counts rpg_count_selected rpg_count_ran rpg_count_not_run
 	local rpg_started="${SECONDS}" rpg_step_budget=3300 rpg_editor_reserve=900 rpg_run_wall
 	local rpg_run1_secs=0 rpg_repair_secs=0 rpg_run2_secs=0 rpg_timing_mark=0
-	local rpg_rerun_scope=full rpg_rerun_listed=0 rpg_rerun_list="" rpg_run1_counts rpg_run1_not_run
+	local rpg_rerun_scope=full rpg_rerun_listed=0 rpg_rerun_list="" rpg_run1_counts rpg_run1_not_run rpg_summary_repair
 	rpg_phase=review
 	rpg_repair="not needed"
 	review_prepush_test_gate_mode
@@ -1788,7 +1801,11 @@ review_prepush_test_gate_main()
 		rpg_repair="${rpg_repair}; rollback incomplete"
 	fi
 	summary="${RUNTIME_DIR}/prepush_test_gate_summary.md"
-	if ! review_prepush_test_gate_py summary "${final}" "${rpg_module}" "${summary}" "${rpg_mode}" "${rpg_repair}" "${initial}"; then
+	# Issue #12947: a scoped run2 says so in the summary only ("Repair turn:"
+	# line); the final line's repair= field keeps rpg_repair unchanged.
+	rpg_summary_repair="${rpg_repair}"
+	[ "${rpg_rerun_scope}" != failed_and_not_run ] || rpg_summary_repair="${rpg_repair}; re-run scoped to the first run's failed and unfinished tests (${rpg_rerun_listed} listed)"
+	if ! review_prepush_test_gate_py summary "${final}" "${rpg_module}" "${summary}" "${rpg_mode}" "${rpg_summary_repair}" "${initial}"; then
 		rm -f "${summary}"
 		review_prepush_test_gate_log "outcome=warning reason=summary_failed"
 	else
