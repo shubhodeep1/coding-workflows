@@ -27,8 +27,9 @@ Subcommands:
       `numbered` (issue #12910, CS investigations only) writes every chunk
       line as `<original line number><TAB><text>` and records
       `chunk_format: line_numbered.v1` plus per-file `line_numbered` in the
-      manifest. A file whose numbered chunks would not fit the include budget
-      is exported raw (`line_numbered: false`), never dropped.
+      manifest. A file whose numbered chunks would not fit MAX_TOTAL_BYTES or
+      the include budget (less a 1 MiB manifest reserve) is exported raw
+      (`line_numbered: false`), never dropped.
 
   snapshot-workspace HOST DEST MANIFEST
       Copy HOST except credential-looking paths and `.git` into DEST, keeping
@@ -203,7 +204,8 @@ BINARY_SNIFF_BYTES = 8192
 # Issue #12910: numbered oversized chunks. A piece read for one numbered line
 # is at most CHUNK - 32 bytes, so its prefix (at most 10 bytes for a 256 MiB
 # file) never pushes a chunk file past CHUNK. The manifest reserve keeps the
-# numbered export, manifest included, inside MAX_INCLUDE_TOTAL.
+# numbered chunks, manifest included, inside MAX_INCLUDE_TOTAL; a raw fallback
+# has the same bounds as the raw format (selection is unchanged).
 NUMBERED_PIECE_BYTES = CHUNK - 32
 NUMBERED_MANIFEST_RESERVE = 1024 * 1024
 OVERSIZED_CHUNK_FORMATS = ("raw", "numbered")
@@ -1054,7 +1056,8 @@ def export_oversized(host, scope_file, dest, max_file, max_total, scope_mode="ex
 			if numbered:
 				# Bound by the caller's export cap as well as the include budget;
 				# selection keeps the raw total within total_cap, so a raw
-				# fallback always fits and no file is dropped.
+				# fallback is never dropped (it is bounded exactly as the raw
+				# format is, with no extra manifest reserve).
 				budget = min(total_cap, MAX_INCLUDE_TOTAL - NUMBERED_MANIFEST_RESERVE)
 				allowance = budget - output_written - raw_remaining
 				result = _write_numbered_oversized_chunks(handle, dest, folder, allowance)
