@@ -120,6 +120,16 @@ def main() -> int:
 		exit_code = int(os.environ.get("GH_MOCK_WORKFLOW_RUN_EXIT_CODE", "0"))
 		if "--repo" in args:
 			repo = args[args.index("--repo") + 1]
+		calls_path = os.environ.get("GH_MOCK_WORKFLOW_RUN_CALLS_FILE", "")
+		if calls_path:
+			with pathlib.Path(calls_path).open("a", encoding="utf-8") as fh:
+				fh.write(json.dumps({"workflow": workflow, "repo": repo}) + "\\n")
+		missing = [item.strip() for item in os.environ.get("GH_MOCK_WORKFLOW_RUN_MISSING", "").split(",") if item.strip()]
+		if workflow in missing:
+			print(f"could not find any workflows named {workflow} GHMOCK-RAW-STDERR-7f3a", file=sys.stderr)
+			return 1
+		if exit_code != 0 and os.environ.get("GH_MOCK_WORKFLOW_RUN_STDERR"):
+			print(os.environ["GH_MOCK_WORKFLOW_RUN_STDERR"], file=sys.stderr)
 		if exit_code == 0:
 			with runs_file.open("a", encoding="utf-8") as fh:
 				fh.write(json.dumps({"workflow": workflow, "repo": repo}) + "\\n")
@@ -413,6 +423,136 @@ def test_force_tick_warns_when_tracking_issue_lookups_fail() -> None:
 	assert result.returncode == 0, result.stderr
 	assert _workflow_runs(runs_file) == []
 	assert "GitHub metadata lookup failed" in result.stdout
+
+
+_RAW_STDERR_SENTINEL = "GHMOCK-RAW-STDERR-7f3a"
+_TRACKED_ISSUE_BODIES = {
+	501: "- Tracking issue: #3042\n- Managed by: AI Orchestrator\n",
+}
+_DISPATCH_ARGS = ["--issue", "501", "--reason", "review-blocked", "--source-workflow", "review_autofix", "--run-id", "9001"]
+
+
+def _dispatch_calls(path: Path) -> list[dict[str, object]]:
+	if not path.exists():
+		return []
+	return _workflow_runs(path)
+
+
+def _dispatch_lines(output: str) -> list[str]:
+	return [line for line in output.splitlines() if line.startswith("FORCE_TICK_DISPATCH ")]
+
+
+def test_force_tick_dispatch_line_default_workflow_sent() -> None:
+	_, work_repo = _create_repo()
+	calls_file = work_repo.parent / "workflow_run_calls.jsonl"
+	result, runs_file = _run_force_tick(
+		work_repo,
+		_TRACKED_ISSUE_BODIES,
+		args=_DISPATCH_ARGS,
+		env={"GH_MOCK_WORKFLOW_RUN_CALLS_FILE": str(calls_file)},
+	)
+	assert result.returncode == 0, result.stderr
+	assert _dispatch_calls(calls_file) == [{"workflow": "internal-orchestrate-poll.yml", "repo": "owner/repo"}]
+	assert _workflow_runs(runs_file) == [{"workflow": "internal-orchestrate-poll.yml", "repo": "owner/repo"}]
+	assert "Dispatched internal-orchestrate-poll.yml for tracking issue #3042." in result.stdout
+	assert _dispatch_lines(result.stdout) == [
+		"FORCE_TICK_DISPATCH outcome=sent workflow=internal-orchestrate-poll.yml reason=none"
+	]
+
+
+def test_force_tick_falls_back_to_consumer_poll_workflow_when_default_missing() -> None:
+	_, work_repo = _create_repo()
+	calls_file = work_repo.parent / "workflow_run_calls.jsonl"
+	result, runs_file = _run_force_tick(
+		work_repo,
+		_TRACKED_ISSUE_BODIES,
+		args=_DISPATCH_ARGS,
+		env={
+			"GH_MOCK_WORKFLOW_RUN_CALLS_FILE": str(calls_file),
+			"GH_MOCK_WORKFLOW_RUN_MISSING": "internal-orchestrate-poll.yml",
+		},
+	)
+	assert result.returncode == 0, result.stderr
+	assert _dispatch_calls(calls_file) == [
+		{"workflow": "internal-orchestrate-poll.yml", "repo": "owner/repo"},
+		{"workflow": "ai-orchestrate-poll.yml", "repo": "owner/repo"},
+	]
+	assert _workflow_runs(runs_file) == [{"workflow": "ai-orchestrate-poll.yml", "repo": "owner/repo"}]
+	assert "Dispatched ai-orchestrate-poll.yml for tracking issue #3042." in result.stdout
+	assert "::warning::Failed to dispatch" not in result.stdout
+	assert _dispatch_lines(result.stdout) == [
+		"FORCE_TICK_DISPATCH outcome=sent workflow=ai-orchestrate-poll.yml reason=none"
+	]
+	assert _RAW_STDERR_SENTINEL not in result.stdout
+	assert _RAW_STDERR_SENTINEL not in result.stderr
+	record = _read_force_tick_record(work_repo, 3042)
+	assert record["dispatch_status"] == "sent"
+
+
+def test_force_tick_explicit_workflow_not_found_does_not_fall_back() -> None:
+	_, work_repo = _create_repo()
+	calls_file = work_repo.parent / "workflow_run_calls.jsonl"
+	result, runs_file = _run_force_tick(
+		work_repo,
+		_TRACKED_ISSUE_BODIES,
+		args=_DISPATCH_ARGS,
+		env={
+			"GH_MOCK_WORKFLOW_RUN_CALLS_FILE": str(calls_file),
+			"GH_MOCK_WORKFLOW_RUN_MISSING": "internal-orchestrate-poll.yml",
+			"ORCHESTRATE_POLL_WORKFLOW_FILE": "internal-orchestrate-poll.yml",
+		},
+	)
+	assert result.returncode == 0, result.stderr
+	assert _dispatch_calls(calls_file) == [{"workflow": "internal-orchestrate-poll.yml", "repo": "owner/repo"}]
+	assert _workflow_runs(runs_file) == []
+	assert (
+		"::warning::Failed to dispatch internal-orchestrate-poll.yml for tracking issue #3042; cron remains the fallback."
+		in result.stdout
+	)
+	assert _dispatch_lines(result.stdout) == [
+		"FORCE_TICK_DISPATCH outcome=failed workflow=internal-orchestrate-poll.yml reason=not_found"
+	]
+	assert _RAW_STDERR_SENTINEL not in result.stdout
+	assert _RAW_STDERR_SENTINEL not in result.stderr
+	record = _read_force_tick_record(work_repo, 3042)
+	assert record["dispatch_status"] == "failed"
+
+
+def test_force_tick_forbidden_does_not_fall_back_and_hides_stderr() -> None:
+	_, work_repo = _create_repo()
+	calls_file = work_repo.parent / "workflow_run_calls.jsonl"
+	result, runs_file = _run_force_tick(
+		work_repo,
+		_TRACKED_ISSUE_BODIES,
+		args=_DISPATCH_ARGS,
+		workflow_run_exit_code=1,
+		env={
+			"GH_MOCK_WORKFLOW_RUN_CALLS_FILE": str(calls_file),
+			"GH_MOCK_WORKFLOW_RUN_STDERR": f"HTTP 403: Resource not accessible by integration {_RAW_STDERR_SENTINEL}",
+		},
+	)
+	assert result.returncode == 0, result.stderr
+	assert _dispatch_calls(calls_file) == [{"workflow": "internal-orchestrate-poll.yml", "repo": "owner/repo"}]
+	assert _workflow_runs(runs_file) == []
+	assert _dispatch_lines(result.stdout) == [
+		"FORCE_TICK_DISPATCH outcome=failed workflow=internal-orchestrate-poll.yml reason=forbidden"
+	]
+	assert _RAW_STDERR_SENTINEL not in result.stdout
+	assert _RAW_STDERR_SENTINEL not in result.stderr
+
+
+def test_force_tick_skip_path_emits_no_dispatch_line() -> None:
+	_, work_repo = _create_repo()
+	calls_file = work_repo.parent / "workflow_run_calls.jsonl"
+	result, _ = _run_force_tick(
+		work_repo,
+		_TRACKED_ISSUE_BODIES,
+		args=_DISPATCH_ARGS,
+		env={"GH_MOCK_WORKFLOW_RUN_CALLS_FILE": str(calls_file), "GH_PAT": "", "GH_TOKEN": ""},
+	)
+	assert result.returncode == 0, result.stderr
+	assert _dispatch_calls(calls_file) == []
+	assert _dispatch_lines(result.stdout) == []
 
 
 def test_memory_force_tick_put_refuses_same_window_overwrite_for_new_attempt() -> None:

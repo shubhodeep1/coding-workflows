@@ -72,6 +72,25 @@ while i < len(args):
 with open(os.path.join(state, "config.json"), encoding="utf-8") as fh:
 	config = json.load(fh)
 
+# Record argv for GitHub calls (SEC-002). Header files are checked here and
+# only a boolean is kept, so the token never lands in a log.
+if "api.github.com" in url:
+	import stat
+	hdr_files = []
+	for j in range(len(args) - 1):
+		if args[j] == "-H" and args[j + 1].startswith("@"):
+			path = args[j + 1][1:]
+			existed = os.path.isfile(path)
+			hdr_ok = False
+			mode = None
+			if existed:
+				mode = stat.S_IMODE(os.stat(path).st_mode)
+				with open(path, encoding="utf-8") as fh:
+					hdr_ok = fh.read() == "Authorization: token " + os.environ.get("GH_TOKEN", "") + "\n"
+			hdr_files.append({"path": path, "existed": existed, "hdr_ok": hdr_ok, "mode": mode})
+	with open(os.path.join(state, "argv.jsonl"), "a", encoding="utf-8") as fh:
+		fh.write(json.dumps({"argv": args, "url": url, "method": method, "hdr_files": hdr_files}) + "\n")
+
 
 def log(line):
 	with open(os.path.join(state, "calls.log"), "a", encoding="utf-8") as fh:
@@ -152,6 +171,11 @@ if match and method == "GET":
 		respond(200, '{"message":"Not Found"}')
 	respond(200, json.dumps(config.get("pages", {}).get(page, [])))
 
+match = re.search(r"/repos/[^/]+/[^/]+/issues/(\d+)$", url)
+if match and method == "GET":
+	log(f"GET issue={match.group(1)} max_time={max_time}")
+	respond(200, json.dumps({"comments": config.get("issue_comments", 0)}))
+
 log(f"UNEXPECTED {method}")
 sys.exit(7)
 '''
@@ -171,7 +195,8 @@ def _filler(start: int, count: int) -> list[dict]:
 
 
 def _run(tmp_path: Path, script: str, pages: dict[int, list[dict]], page_modes: dict[int, str] | None = None,
-		tg_modes: dict[str, str] | None = None, user_mode: str = "ok", **env_overrides: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+		tg_modes: dict[str, str] | None = None, user_mode: str = "ok", issue_comments: int = 0,
+		**env_overrides: str) -> tuple[subprocess.CompletedProcess, list[str]]:
 	state = tmp_path / "state"
 	bindir = tmp_path / "bin"
 	state.mkdir()
@@ -184,6 +209,7 @@ def _run(tmp_path: Path, script: str, pages: dict[int, list[dict]], page_modes: 
 		"page_modes": {str(k): v for k, v in (page_modes or {}).items()},
 		"tg_modes": tg_modes or {},
 		"user_mode": user_mode,
+		"issue_comments": issue_comments,
 	}), encoding="utf-8")
 	env = {k: v for k, v in os.environ.items() if not k.startswith(("TG_", "ALERT_MSG_LEVEL", "_TG_HELPERS", "GH_"))}
 	env.update({
@@ -510,3 +536,73 @@ def test_invalid_budget_means_no_limit(tmp_path: Path) -> None:
 	assert _deleted(calls) == [1, 2]
 	assert _tg_ids(calls) == ["21", "22"]
 	assert _budget_lines(result) == []
+
+
+# --- 2027-01-02 BUG-006 / SEC-002: bounded reads, token off argv ----------
+
+
+def _argv_records(tmp_path: Path) -> list[dict]:
+	path = tmp_path / "state" / "argv.jsonl"
+	if not path.exists():
+		return []
+	return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _github_reads(records: list[dict]) -> list[dict]:
+	return [r for r in records if r["method"] == "GET"]
+
+
+def test_github_reads_keep_token_off_argv(tmp_path: Path) -> None:
+	runner_temp = tmp_path / "rt"
+	runner_temp.mkdir()
+	pages = {1: [_comment(1, "<!-- tg_cleanup:21 -->")]}
+	_, calls = _run(tmp_path, "tg_cleanup_msgs 42; _tg_newest_comments_json 42 >/dev/null", pages,
+		RUNNER_TEMP=str(runner_temp))
+	assert _deleted(calls) == [1]
+	reads = _github_reads(_argv_records(tmp_path))
+	assert [r["url"].rsplit("/", 1)[-1] for r in reads] == [
+		"user", "comments?per_page=100&page=1", "42", "comments?per_page=100&page=1"]
+	for record in reads:
+		for arg in record["argv"]:
+			assert "Authorization: token" not in arg
+			assert GH_TOKEN_VALUE not in arg
+		assert len(record["hdr_files"]) == 1
+		hdr = record["hdr_files"][0]
+		assert hdr["existed"] and hdr["hdr_ok"]
+		assert hdr["mode"] == 0o600
+		assert os.path.dirname(hdr["path"]) == str(runner_temp)
+		assert not os.path.exists(hdr["path"])
+	assert os.listdir(runner_temp) == []
+
+
+def test_newest_comments_reads_are_time_bounded(tmp_path: Path) -> None:
+	runner_temp = tmp_path / "rt"
+	runner_temp.mkdir()
+	page2 = [_comment(150, "newest comment")]
+	result, calls = _run(tmp_path, "_tg_newest_comments_json 42", {2: page2}, issue_comments=150,
+		RUNNER_TEMP=str(runner_temp))
+	assert calls == ["GET issue=42 max_time=30", "GET page=2 max_time=30"]
+	for record in _github_reads(_argv_records(tmp_path)):
+		idx = record["argv"].index("--max-time")
+		assert record["argv"][idx + 1] == "30"
+	assert json.loads(result.stdout.split("TG_CLEANUP_RETURNED_OK")[0]) == page2
+	assert os.listdir(runner_temp) == []
+
+
+@pytest.mark.parametrize("case", ["missing_dir", "newline_token"])
+def test_header_file_failure_fails_closed(tmp_path: Path, case: str) -> None:
+	runner_temp = tmp_path / "rt"
+	overrides = {"RUNNER_TEMP": str(runner_temp)}
+	if case == "newline_token":
+		runner_temp.mkdir()
+		overrides["GH_TOKEN"] = GH_TOKEN_VALUE + "\nX-Injected: 1"
+	pages = {1: [_comment(1, "<!-- tg_cleanup:21 -->", ACTIONS_BOT)]}
+	script = "rc=0; _tg_newest_comments_json 42 >/dev/null || rc=$?; echo NEWEST_RC=$rc; tg_cleanup_msgs 42"
+	result, calls = _run(tmp_path, script, pages, issue_comments=1, **overrides)
+	assert "NEWEST_RC=" in result.stdout and "NEWEST_RC=0" not in result.stdout
+	# No GitHub read reached curl, so the token was never on any argv.
+	assert _argv_records(tmp_path) == []
+	assert calls == []
+	assert "::warning::Failed to fetch issue comments for cleanup (issue #42, page 1); aborting cleanup" in result.stderr
+	if runner_temp.exists():
+		assert os.listdir(runner_temp) == []

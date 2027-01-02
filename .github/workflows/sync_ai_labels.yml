@@ -115,6 +115,7 @@ jobs:
           # label before deleting it; scripts/ai_labels.py also defaults to true.
           # Set vars.RETIRED_LABEL_DRAIN_ENABLED=false for warn-only deletes.
           RETIRED_LABEL_DRAIN_ENABLED: ${{ vars.RETIRED_LABEL_DRAIN_ENABLED || 'true' }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
 
@@ -136,7 +137,7 @@ jobs:
             --repo
             "${GITHUB_REPOSITORY}"
           )
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "${DRY_RUN:-false}" = "true" ]; then
             CMD+=(--dry-run)
           fi
 

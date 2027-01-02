@@ -1058,3 +1058,49 @@ def test_remediation_precheck_counts_a_new_file_as_added(tmp_path):
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	assert REMEDIATION_SKIP not in proc.stderr and "remediation_precheck_fail_open" not in proc.stderr
 	assert _docker_runs(tmp_path) == 1
+
+
+# Post-repair margin (workflow log analysis 2027-01-02, finding S1/R2): the
+# repair editor's bound also reserves PREPUSH_REPAIR_POST_MARGIN_SECS (default
+# 60, 0..600) for the cleanup and syntax checks after the editor, so an editor
+# that uses its whole bound no longer makes the re-run check skip the re-run.
+# Default gate timeout 15 min: run_wall = 1200, old bound = 2100 - elapsed.
+def _repair_editor_timeout(tmp_path: Path, env: dict[str, str], repo: Path) -> int:
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "value too great for base" not in proc.stderr
+	assert _editor_calls(tmp_path) == 1
+	editor_env = (_work(tmp_path) / "editor_env.txt").read_text(encoding="utf-8")
+	match = re.search(r"^CODEX_THREAD_REUSE_TIMEOUT_SECS=(\d+)$", editor_env, re.M)
+	assert match, editor_env
+	return int(match.group(1))
+
+
+def test_repair_turn_reserves_the_post_repair_margin(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	assert 1980 <= _repair_editor_timeout(tmp_path, env, repo) <= 2040
+
+
+@pytest.mark.parametrize("value", ["abc", "601", "-1", "1000", "6 0", ""])
+def test_invalid_post_repair_margin_falls_back_to_default(tmp_path, value):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	env["PREPUSH_REPAIR_POST_MARGIN_SECS"] = value
+	assert 1980 <= _repair_editor_timeout(tmp_path, env, repo) <= 2040
+
+
+def test_zero_post_repair_margin_keeps_the_old_bound(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	env["PREPUSH_REPAIR_POST_MARGIN_SECS"] = "0"
+	assert 2040 <= _repair_editor_timeout(tmp_path, env, repo) <= 2100
+
+
+def test_zero_padded_post_repair_margin_is_read_as_decimal(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	env["PREPUSH_REPAIR_POST_MARGIN_SECS"] = "080"
+	assert 1960 <= _repair_editor_timeout(tmp_path, env, repo) <= 2020
+
+
+def test_post_repair_margin_at_the_cap_is_honoured(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	env["PREPUSH_REPAIR_POST_MARGIN_SECS"] = "600"
+	assert 1440 <= _repair_editor_timeout(tmp_path, env, repo) <= 1500
