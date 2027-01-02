@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:7369 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The new in-loop stacked-line check at line 7369 has no IS_WORKFLOW_SOURCE_REPO guard, so it also runs in consumer repos, where no post-loop gate exists (the post-loop gate is at 7813-7822 inside the source-repo branch opened at 7649).\n  WHY: Consumer resolutions that used to commit on attempt 1 are now rejected and retried on non-final attempts, and the last attempt skips the check. That adds paid retries, and the prelude can push the model into provenance failures that park the head. Both reviewers rated it MAJOR, which is mapped here to high.\n- scripts/review_conflict_resolve.sh:3737-3742 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The stacked-line retry prelude (`_build_retry_prompt`, stacked_line branch) asks for one word-merged line, but the appended original prompt (prompts/conflict-resolver.txt:60) still forbids merging two replacements of one base line into one line.\n  WHY: The model gets incompatible instructions and may stack again or decline a valid merge, so the retry fails. Severity disagreement: opus-5_5 rated it NIT (confidence 2), because the override sentence precedes the general rule, and luna rated it MAJOR (confidence 4). The highest is used.\n- scripts/review_conflict_resolve.sh:4662-4689 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The `long_doc_line_ok` cluster join only tests the last edit added, so clusters of up to `LONG_DOC_CLUSTER_CAP = 4` edits can chain one side's edits around the other side's replacement, and `itertools.permutations` accepts a reordering of that side's own edits.\n  WHY: A long merged line with reordered edits passes combined provenance validation. Both reviewers rated it NIT, mapped here to low. The line range comes from luna; opus-5_5 cited the symbols only.\n- scripts/review_conflict_resolve.sh:7360-7381 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `_resolver_provenance_retry_line \"${attempt}\" recovered` (7360-7362) runs before the new stacked-line `continue` (7369-7381), and `_resolver_provenance_failures` is never reset.\n  WHY: One provenance failure can produce two \"recovered\" log lines, one of them for a rejected attempt. This skews the retry-line data for tuning RESOLVER_PROVENANCE_RETRY_MAX, and control flow is unchanged.\n- scripts/check_resolver_diff.sh:_resolver_stacked_gate | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `stacked_tmpdir=\"$(mktemp -d)\"` is now inside a function called on the left of `||`, so errexit is off and a failed mktemp is no longer fatal.\n  WHY: The scan runs without the HEAD/MERGE_HEAD exemption, which gives false rejections. This fails closed, so it is hardening only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_conflict_resolve.sh:7369 | severity=MAJOR | confidence=4\n  PROBLEM: The in-loop stacked-line check has no source-repo condition, so it runs in consumer repos, which have no post-loop gate (7813-7822, inside the source branch opened at 7649).\n  WHY: Consumer conflicts that resolved on attempt 1 are now rejected and retried. The last attempt skips the check, and the prelude can cause provenance failures that park the head.\n- scripts/review_conflict_resolve.sh:long_doc_line_ok cluster join (LONG_DOC_CLUSTER_CAP = 4, itertools.permutations) | severity=NIT | confidence=3\n  PROBLEM: The cluster join only looks at the last edit added, so clusters can chain past one ours edit and one theirs edit, and every permutation is accepted, including reorderings of one side's own edits.\n  WHY: A merged line over 4096 bytes that reorders one side's edits passes `long_doc_block_ok`. The preconditions are narrow, and the line is still listed in the commit body.\n- scripts/review_conflict_resolve.sh:7360-7362 | severity=NIT | confidence=3\n  PROBLEM: \"recovered\" is logged before the stacked-line `continue` at 7369-7381, and `_resolver_provenance_failures` is never reset.\n  WHY: Logs can show two \"recovered\" lines for one provenance failure, which skews retry tuning data. Control flow is unchanged.\n- scripts/review_conflict_resolve.sh:_build_retry_prompt stacked_line branch (original prompt prompts/conflict-resolver.txt:60) | severity=NIT | confidence=2\n  PROBLEM: The prelude overrides only the \"stack whole lines\" wording, while the appended original prompt still forbids merging two replacements into one line.\n  WHY: The model may stack again on the retry and be rejected. The reviewer notes that pass 1 rated it MAJOR, and that the override sentence partly mitigates it. The one-line fix is to extend the override sentence.\n- scripts/check_resolver_diff.sh:_resolver_stacked_gate (`stacked_tmpdir=\"$(mktemp -d)\"`) | severity=NIT | confidence=3\n  PROBLEM: A failed mktemp is no longer fatal, because errexit is off inside the `||` call.\n  WHY: The scan runs with no HEAD/MERGE_HEAD exemption, which gives false rejections. This fails closed, so it is hardening only.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_resolve.sh:7369 (post-loop checker at 7649 and 7813-7822) | severity=MAJOR | confidence=4\n  PROBLEM: The new in-loop stacked-line check runs in consumer repos without the source-repository guard.\n  WHY: Consumer resolutions with stacked long lines are retried on every non-final attempt, although the consumer path has no post-loop check. The final attempt skips the check, so the invariant is not enforced consistently, and a previously successful resolution can exhaust its attempts or fail another gate.\n- scripts/review_conflict_resolve.sh:3737-3742 (prompts/conflict-resolver.txt:60) | severity=MAJOR | confidence=4\n  PROBLEM: The stacked-line retry prelude requires one word-merged line, then appends the original prompt, which says different replacements of one base line cannot be merged into one line.\n  WHY: The model receives incompatible instructions for the long-line conflict the retry is meant to recover. It may stack the lines again or decline a valid merge.\n- scripts/review_conflict_resolve.sh:4662-4689 | severity=NIT | confidence=4\n  PROBLEM: The edit clustering accepts every permutation of a cluster of up to four edits, so it can reorder one side's insertions around the other side's replacement.\n  WHY: `long_doc_line_ok` can accept a long merged line whose edits are not in base order, and it then passes combined provenance validation.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "0410417b97e1767c9ebae073d77f64bfe6210bb42fdc780c5ae54e87a4a2536a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12926,
+    "run_id": "53282370502",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53282370502",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102102706_4628ae9f04",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12926,
+    "run_id": "53282370502"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 5 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T10:27:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
