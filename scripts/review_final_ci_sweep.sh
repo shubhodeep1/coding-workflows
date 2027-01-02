@@ -60,7 +60,11 @@
 # a review/autofix run of the PR, no full run is dispatched: it would test a
 # head the review is about to replace. The head logs `REVIEW_FINAL_CI ...
 # outcome=deferred reason=delta_failed_review_in_flight` and spends no cap. A
-# missing or incomplete snapshot keeps the full run.
+# failed delta run that has dropped off the tick's 100-run listing is found by
+# the head-SHA read made just before `_pr_ensure_final_ci` (only while a review
+# is in flight; the read is handed to the helper, so no call is added) and is
+# deferred the same way, after a slot is spent. A missing or incomplete
+# snapshot, or a failed head-SHA read, keeps the full run.
 # Fail-open: a failed listing or status read skips that PR this tick.
 # Logs: one `REVIEW_FINAL_CI_SWEEP outcome=... ` summary line, plus the
 # helper's `REVIEW_FINAL_CI` lines.
@@ -350,6 +354,31 @@ review_final_ci_sweep_delta_failed_in_review()
 		'.workflow_runs |= [.[]? | if type == "object" and ((.path // "") == "") then . + {path: $path} else . end]
 		| '"${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)"
 	[ "${dfr_decision}" = "dispatch delta_failed" ]
+}
+
+# `review_final_ci_sweep_delta_failed_head_read <pr> <head sha> <head ref>
+# <workflow file>`: the page guard above sees only the tick's 100-run listing,
+# so a failed `[delta]` run that has dropped off that page is not found there,
+# while _pr_ensure_final_ci's own head-SHA read would find it and dispatch the
+# full run. When a complete snapshot lists a review/autofix run of the PR, this
+# makes that same head-SHA read here and returns 0 when it answers
+# `dispatch delta_failed`. The read is kept in FINAL_CI_SWEEP_HEAD_RUNS and
+# handed to _pr_ensure_final_ci as PR_FINAL_CI_RUNS_JSON, so no call is added.
+# No snapshot, an incomplete one, no review in flight or a failed read returns
+# 1 with FINAL_CI_SWEEP_HEAD_RUNS empty (the helper then reads by itself and
+# the full run is kept).
+review_final_ci_sweep_delta_failed_head_read()
+{
+	local dfh_pr="$1" dfh_sha="$2" dfh_ref="$3" dfh_wf="$4" dfh_runs=""
+	local dfh_snapshot="${FINAL_CI_SWEEP_ACTIVE_REVIEW_RUNS:-}"
+	FINAL_CI_SWEEP_HEAD_RUNS=""
+	[ -n "${PR_FINAL_CI_JQ_DECISION_DEF:-}" ] && [ -n "${dfh_snapshot}" ] && [ -f "${dfh_snapshot}" ] || return 1
+	grep -qx "incomplete" "${dfh_snapshot}" && return 1
+	review_final_ci_sweep_active_review "${dfh_pr}" "${dfh_ref}" || return 1
+	dfh_runs="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/actions/workflows/${dfh_wf}/runs?head_sha=${dfh_sha}&per_page=20" 2>/dev/null || echo "")"
+	printf '%s' "${dfh_runs}" | jq -e 'type == "object" and (.workflow_runs | type) == "array"' >/dev/null 2>&1 || return 1
+	FINAL_CI_SWEEP_HEAD_RUNS="${dfh_runs}"
+	review_final_ci_sweep_delta_failed_in_review "${dfh_pr}" "${dfh_sha}" "${dfh_ref}" "${dfh_wf}" "${dfh_runs}"
 }
 
 # FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED at sweep time (issue #10093): returns
@@ -845,7 +874,14 @@ review_final_ci_sweep_main()
 			echo "REVIEW_FINAL_CI pr=${number} head=${sha} outcome=dry_run"
 			continue
 		fi
-		_pr_ensure_final_ci "${REPOSITORY}" "${number}" "${sha}" "${ref}" || true
+		# A failed delta run outside the tick's listing, with a review in
+		# flight: the head-SHA read finds it here (the slot is spent, as for
+		# any read) and the read is handed to the helper (no extra call).
+		if review_final_ci_sweep_delta_failed_head_read "${number}" "${sha}" "${ref}" "${wf}"; then
+			echo "REVIEW_FINAL_CI pr=${number} head=${sha} outcome=deferred reason=delta_failed_review_in_flight"
+			continue
+		fi
+		PR_FINAL_CI_RUNS_JSON="${FINAL_CI_SWEEP_HEAD_RUNS:-}" _pr_ensure_final_ci "${REPOSITORY}" "${number}" "${sha}" "${ref}" || true
 		ensured=$((ensured + 1))
 		# An older failed run outside the tick's listing (e.g. a retired
 		# `pull_request` run): the head-SHA read above just found it.
