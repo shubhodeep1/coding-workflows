@@ -9,8 +9,9 @@ other key set is dropped):
   item for the run: `data` has exactly `week` (the run's ISO week,
   `YYYY-Www`, from the run context) and `candidates`, a list of 1 to 20
   entries, each exactly `{"telegram_user_id": <integer>, "reasons": [...]}`
-  with unique ids and at most 5 reasons of 1 to 200 characters. A second item
-  is dropped. Skip users listed in `tg_group_settings.excluded_user_ids`
+  with unique ids and at most 5 reasons of 1 to 200 characters. Keep reasons
+  short: the whole `data` must stay under 8 KB or the item is dropped. A
+  second item is dropped. Skip users listed in `tg_group_settings.excluded_user_ids`
   (read it through the bridge with a request whose collection field names
   `tg_group_settings`, and keep the field name in your projection). The
   workflow removes every entry whose `telegram_user_id` is on that list, drops

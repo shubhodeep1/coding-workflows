@@ -478,6 +478,18 @@ def test_profile_scores_are_decimal_strings_and_floats_are_refused() -> None:
 	assert value is not None and tg.validate_item(value["proposals"][0], "daily") == "int_range"
 	_, _, detail = tg.validate_proposals_detail([value["proposals"][0], _profile(3, extra="x")], "daily", "r1")
 	assert tg.drop_log_lines(detail) == ["TG_GROUP_POOL_DROP kind=user_profile_update reason=shape_mismatch count=2 seen=2"]
+	# A "$" key, too much nesting or too many bytes in a shaped kind is a shape drop too.
+	deep: object = "x"
+	for _ in range(20):
+		deep = {"d": deep}
+	big = _ambassadors(list(range(1, 21)))
+	for entry in big["data"]["candidates"]:  # type: ignore[index]
+		entry["reasons"] = ["r" * 200] * 5
+	assert tg.shape_ok("ambassador_shortlist", big["data"]) and tg.validate_item(big, "weekly") == "too_large"
+	_, _, detail = tg.validate_proposals_detail([big], "weekly", "r1")
+	assert tg.drop_log_lines(detail) == ["TG_GROUP_POOL_DROP kind=ambassador_shortlist reason=shape_mismatch count=1 seen=1"]
+	_, _, detail = tg.validate_proposals_detail([_profile(1, **{"$x": 1}), _profile(2, extra=deep)], "daily", "r1")
+	assert tg.drop_log_lines(detail) == ["TG_GROUP_POOL_DROP kind=user_profile_update reason=shape_mismatch count=2 seen=2"]
 	# A float in a kind without a receiver shape is not counted.
 	_, _, detail = tg.validate_proposals_detail([_item(score=0.5)], "hourly", "r1")
 	assert tg.drop_log_lines(detail) == []
