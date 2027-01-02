@@ -571,3 +571,69 @@ def test_triage_keeps_the_canonical_file_inline() -> None:
 	assert "STATIC_CONTEXT_AGENTS_MODE" not in text
 	workflow = (REPO_ROOT / ".github" / "workflows" / "check_failure_triage.yml").read_text(encoding="utf-8")
 	assert "STATIC_CONTEXT_AGENTS_MODE" not in workflow
+
+
+# --- issue #12874: non-heal canonical inline over 262144 bytes -----------------------
+
+
+@pytest.mark.parametrize("mode", ["inline", "index"])
+def test_oversized_canonical_is_trimmed_off_the_heal_route(mode: str) -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		(root / "runtime" / "agents_canonical.md").write_text(_big_text("Canon", "CANON_BIG", 400, 1000), encoding="utf-8")
+		# No sandbox path: the canonical index is unavailable in index mode too.
+		result = _run(root, mode)
+		assert result.returncode == 0, result.stderr
+		text = _out(root).decode("utf-8")
+		assert "=== AGENTS.MD (canonical; trimmed to fit the prompt) ===\n" in text
+		# The sandbox mount may exist, so the marker makes no readability claim.
+		assert "=== CANONICAL AGENTS.MD: REMAINING SECTIONS (not inlined) ===\n" in text
+		assert "not readable in this sandbox" not in text
+		assert "CANON_BIG_0 " in text and "CANON_BIG_399" not in text
+		block = text.split("=== AGENTS.MD (canonical; trimmed to fit the prompt) ===\n", 1)[1]
+		assert len(("=== AGENTS.MD (canonical; trimmed to fit the prompt) ===\n" + block.split("\n=== ", 1)[0]).encode("utf-8")) <= 262144
+		assert "canonical=trimmed" in result.stderr
+		assert _agents_lines(result.stdout) == []
+
+
+def test_canonical_at_the_cap_stays_inline_off_the_heal_route() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		canonical_text = _big_text("Canon", "CANON_BIG", 40, 1000)
+		(root / "runtime" / "agents_canonical.md").write_text(canonical_text, encoding="utf-8")
+		expected = _inline_bytes(root)
+		result = _run(root, "inline")
+		assert result.returncode == 0, result.stderr
+		assert _out(root) == expected
+		assert "=== AGENTS.MD ===\n" + canonical_text in _out(root).decode("utf-8")
+		assert "canonical=inline" in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["inline", "index"])
+def test_failed_oversized_canonical_trim_leaves_the_canonical_block_out(mode: str) -> None:
+	"""Issue #12874: a failed trim off the heal route never inlines the whole file."""
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		(root / "runtime" / "agents_canonical.md").write_text(_big_text("Canon", "CANON_BIG", 400, 1000), encoding="utf-8")
+		# No temporary file can be created, so the trim (and any index) is unavailable.
+		result = _run(root, mode, TMPDIR=str(root / "no-such-tmpdir"))
+		assert result.returncode == 0, result.stderr
+		text = _out(root).decode("utf-8")
+		assert "CANON_BIG_0 " not in text and "CANON_BIG_399" not in text
+		assert "=== AGENTS.MD ===" not in text
+		assert "=== REPO-SPECIFIC AGENTS.MD ===\n" in text and "LOCAL_BODY_A" in text
+		assert "::warning::Static context canonical agents file over 262144 bytes and trim unavailable; omitted." in result.stderr
+		assert "inlining the canonical agents.md" not in result.stderr
+		assert "canonical=omitted" in result.stderr
+
+
+def test_failed_heal_route_canonical_trim_still_inlines() -> None:
+	"""The #11177 heal-route fallback is unchanged: a failed trim inlines the file."""
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		(root / "runtime" / "agents_canonical.md").write_text(_big_text("Canon", "CANON_BIG", 400, 1000), encoding="utf-8")
+		result = _run(root, "inline", STATIC_CONTEXT_HEAL_ROUTE="true", TMPDIR=str(root / "no-such-tmpdir"))
+		assert result.returncode == 0, result.stderr
+		text = _out(root).decode("utf-8")
+		assert "CANON_BIG_399" in text
+		assert "canonical=omitted" not in result.stderr

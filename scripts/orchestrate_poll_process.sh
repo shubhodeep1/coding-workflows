@@ -3380,6 +3380,7 @@ assemble_judge_static_context() {
   local judge_readme_context=""
   local judge_static_agents_requested="" judge_static_agents_effective=""
   local judge_static_agents_fallback="" judge_static_agents_absent=false
+  local judge_static_agents_trim_state=""
   local judge_static_agents_index_tmp="" judge_static_agents_indexed=false
   local judge_static_size_line="" judge_static_size_bytes=""
 
@@ -3406,7 +3407,7 @@ assemble_judge_static_context() {
     echo "=== AI PIPELINE ==="
     cat ai_pipeline.md
     echo
-    local judge_agents_file="" judge_agents_render=""
+    local judge_agents_file="" judge_agents_render="" judge_agents_bytes="" judge_agents_trim_tmp=""
     # A symlinked agents file reads as absent (issue #8269): the inline
     # fallback below must never cat through a link the checkout controls.
     if [ -f AGENTS.md ] && [ ! -L AGENTS.md ]; then
@@ -3452,8 +3453,20 @@ assemble_judge_static_context() {
     fi
     if [ -n "${judge_agents_file}" ] && [ "${judge_static_agents_indexed}" != true ] && [ "${judge_static_bounded}" != true ]; then
       echo "=== AGENTS.MD ==="
+      # Issue #12874: a file over 262144 bytes is trimmed (agents-trim), never inlined whole.
+      judge_agents_bytes="$(wc -c < "${judge_agents_file}" 2>/dev/null | tr -d '[:space:]')" || judge_agents_bytes=""
+      if [[ "${judge_agents_bytes}" =~ ^[0-9]+$ ]] && [ "${judge_agents_bytes}" -gt 262144 ]; then
+        judge_agents_trim_tmp="$(mktemp "${RUNTIME_DIR:-/tmp}/judge-agents-trim.XXXXXX" 2>/dev/null)" || judge_agents_trim_tmp=""
+        if [ -n "${judge_agents_trim_tmp}" ] && STATIC_CONTEXT_AGENTS_TRIM_LABEL=prompt_fallback bash scripts/build_static_context.sh agents-trim "${judge_agents_trim_tmp}" "${judge_agents_file}" 262144 && [ -s "${judge_agents_trim_tmp}" ]; then
+          cat "${judge_agents_trim_tmp}"
+          judge_static_agents_trim_state=trimmed
+        else
+          echo "::warning::Static context agents file over 262144 bytes and trim unavailable; omitted." >&2
+          judge_static_agents_trim_state=omitted
+        fi
+        [ -z "${judge_agents_trim_tmp}" ] || rm -f "${judge_agents_trim_tmp}"
       # CLAUDE.md §30: fold pending agents.d/ fragments in; plain file on any failure.
-      if [ -d agents.d ] && [ ! -L agents.d ] && judge_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B scripts/assemble_agents.py render --repo-root . --agents-file "${judge_agents_file}" 2>/dev/null)"; then
+      elif [ -d agents.d ] && [ ! -L agents.d ] && judge_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B scripts/assemble_agents.py render --repo-root . --agents-file "${judge_agents_file}" 2>/dev/null)"; then
         printf '%s\n' "${judge_agents_render}"
       else
         cat "${judge_agents_file}"
@@ -3486,6 +3499,9 @@ assemble_judge_static_context() {
   fi
   if [ "${judge_static_agents_absent}" = true ]; then
     judge_static_size_line="${judge_static_size_line} agents=absent"
+  fi
+  if [ -n "${judge_static_agents_trim_state}" ]; then
+    judge_static_size_line="${judge_static_size_line} agents=${judge_static_agents_trim_state}"
   fi
   echo "${judge_static_size_line}" >&2
 }
