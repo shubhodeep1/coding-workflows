@@ -876,6 +876,18 @@ def _workflow_reviewer_models() -> list[str]:
 	raise AssertionError("REVIEWER_MODELS block not found in workflow")
 
 
+# Fixed four-model panel for the review-tier resolver tests. The random lite /
+# standard picks and the pinned standard list need more seats than the
+# two-seat default roster (Opus + Luna) offers, so these tests no longer read
+# the workflow's REVIEWER_MODELS; test_review_pool_reviewer.py pins that.
+_REVIEW_TIER_FIXTURE_PANEL = [
+	"anthropic/claude-opus-5.5",
+	"z-ai/glm-5.3-flash",
+	"openai/gpt-6-luna",
+	"anthropic/claude-sonnet-5.5",
+]
+
+
 def _reviewer_failback_chains() -> dict[str, list[str]]:
 	payload = json.loads(REVIEWER_FAILBACK_CHAINS.read_text(encoding="utf-8"))
 	if not isinstance(payload, dict):
@@ -1314,7 +1326,7 @@ def _run_review_tier_harness(
 			"REVIEW_TIER_LITE_REVIEWER_SLUG": "z-ai/glm-5.3-flash",
 			"REVIEW_TIER_STANDARD_MAX_LOC": "200",
 			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "z-ai/glm-5.3-flash,openai/gpt-6-luna",
-			"REVIEWER_MODELS": "\n".join(_workflow_reviewer_models()) + "\n",
+			"REVIEWER_MODELS": "\n".join(_REVIEW_TIER_FIXTURE_PANEL) + "\n",
 			"PR_DIFF_FILE": str(files["pr_diff"]),
 			"ORIGINAL_PR_DIFF_FILE": str(files["pr_diff"]),
 			"RAW_REVIEWER_PR_DIFF_FILE": str(files["pr_diff"]),
@@ -4410,7 +4422,7 @@ def test_reviewer_risk_tier_classifier_honours_thresholds_and_always_full_regex(
 
 
 def test_review_tier_resolver_routes_lite_standard_and_full_and_handles_overrides() -> None:
-	reviewer_models = _workflow_reviewer_models()
+	reviewer_models = list(_REVIEW_TIER_FIXTURE_PANEL)
 	lite_diff = textwrap.dedent(
 		"""\
 		diff --git a/README.md b/README.md
@@ -4640,7 +4652,7 @@ def _numbered_code_diff(files: dict[str, int]) -> str:
 
 
 def test_review_tier_random_pick_is_seeded_by_pr_number_and_pinned_by_variables() -> None:
-	reviewer_models = _workflow_reviewer_models()
+	reviewer_models = list(_REVIEW_TIER_FIXTURE_PANEL)
 	lite_diff = _numbered_code_diff({"src/app.py": 5})
 	standard_diff = _numbered_code_diff({"src/app.py": 120})
 	unpinned = {"REVIEW_TIER_LITE_REVIEWER_SLUG": "", "REVIEW_TIER_STANDARD_REVIEWER_SLUGS": ""}
@@ -4733,7 +4745,7 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 	"""By default every tier draws from the whole panel; a pinned standard list
 	becomes the lite pool (PR #6438: the panel models now cost about the same,
 	so no model is reserved for the full tier)."""
-	reviewer_models = _workflow_reviewer_models()
+	reviewer_models = list(_REVIEW_TIER_FIXTURE_PANEL)
 	assert len(reviewer_models) == 4
 
 	workflow_text = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
@@ -4921,7 +4933,7 @@ def test_risk_tier_sole_mistral_retries_with_live_larger_window_reviewer() -> No
 
 def test_review_tier_disabled_keeps_risk_tier_selection_and_pick_guards_short_args() -> None:
 	"""Turning the size tiers off leaves the panel to the risk-tier resolver."""
-	reviewer_models = _workflow_reviewer_models()
+	reviewer_models = list(_REVIEW_TIER_FIXTURE_PANEL)
 	small_unprotected_diff = _numbered_code_diff({"src/app.py": 5})
 
 	# Both resolvers off: the full panel runs.
@@ -5276,16 +5288,14 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 				"a same-provider fallback slug"
 			)
 
-	assert sorted(mapped) == [
-		"openai/gpt-6-luna",
-		"z-ai/glm-5.3-flash",
-	]
-	# The Claude review-panel slots never run on OpenRouter: they retry on
-	# REVIEWER_POOL_FALLBACK_MODEL in the Claude account pool itself, so they
-	# have no chain entry.
-	assert sorted(unmapped) == ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5"]
+	assert sorted(mapped) == ["openai/gpt-6-luna"]
+	# The Claude review-panel slot never runs on OpenRouter: it retries on
+	# REVIEWER_POOL_FALLBACK_MODEL in the Claude account pool itself, so it
+	# has no chain entry.
+	assert sorted(unmapped) == ["anthropic/claude-opus-5.5"]
 	assert "anthropic/claude-opus-5.5" not in chains
 	assert "anthropic/claude-sonnet-5.5" not in chains
+	# Off the default panel since the two-seat change; kept for operator overrides.
 	assert chains["z-ai/glm-5.3-flash"] == ["z-ai/glm-5.3-flashx"]
 	# Retired from the panel in the 2026-10 refresh; kept for operator overrides.
 	assert chains["deepseek/deepseek-v4-pro"] == ["deepseek/deepseek-v3.2"]
@@ -6924,7 +6934,7 @@ _TERMINAL_REARM_ARTIFACTS = {
 }
 
 
-@pytest.mark.parametrize("rearm_reason", ["force_review", "final_ci_failed", "stall_retrigger"])
+@pytest.mark.parametrize("rearm_reason", ["force_review", "final_ci_failed", "stall_retrigger", "security_hold_resume"])
 def test_same_head_partial_resume_rearm_starts_fresh_round_for_terminal_state(rearm_reason: str) -> None:
 	markers = [
 		_terminal_rearm_marker(1, head_sha="other-head", resumable=False),
@@ -7259,6 +7269,10 @@ def test_gate_terminal_rearm_reason_helper() -> None:
 		(("false", "true", "true", "true"), ""),
 		(("false", "false", "false", "false"), ""),
 		(("false", "", "", ""), ""),
+		# Issue #12765: the security-hold sweep's dispatch comes last.
+		(("false", "false", "false", "false", "true"), "security_hold_resume"),
+		(("false", "false", "false", "true", "true"), "stall_retrigger"),
+		(("false", "true", "false", "false", "true"), ""),
 	]
 	for args, expected in cases:
 		result = subprocess.run(
@@ -7272,7 +7286,7 @@ def test_gate_terminal_rearm_reason_helper() -> None:
 	gate_text = (REPO_ROOT / "scripts" / "review_autofix_step_evaluate_gate.sh").read_text(encoding="utf-8")
 	force_branch = gate_text.index("reason=force_review_marker")
 	assert gate_text.index('TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason true "" "" "")"', force_branch) < gate_text.index("elif [ \"${pr_mergeable}\" != \"true\" ]; then", force_branch)
-	assert 'TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}")"' in gate_text
+	assert 'TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}" "${terminal_security_hold_resume}")"' in gate_text
 	assert gate_text.index('TERMINAL_REARM_REASON=""\n') < gate_text.index("# ----- Terminal same-head skip (workflow_dispatch only) -----")
 	output_line = 'echo "terminal_rearm_reason=${TERMINAL_REARM_REASON}" >> "${GITHUB_OUTPUT}"'
 	clear_block = 'if [ "${SHOULD_RUN}" != "true" ]; then\n  TERMINAL_REARM_REASON=""\nfi\n'
@@ -7526,6 +7540,8 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 			f'  *compare/*) printf \'{{"ahead_by":0,"files":[]}}\' ;;\n'
 			# Issue #12533: the must-fix hold lists open issues; none match here.
 			'  "issue list"*) printf \'[]\' ;;\n'
+			# Issue #12765: the security hold reads the PR comments; no record here.
+			'  *issues/42/comments*) printf \'[[]]\' ;;\n'
 			# Open-PR guard (#10260): the PR read also carries an open, ready state.
 			f'  *pulls/42*) printf \'{{"state":"open","draft":false,"head":{{"sha":"{head_sha}"}},"base":{{"ref":"main"}}}}\' ;;\nesac\n',
 			encoding="utf-8",
@@ -8402,6 +8418,10 @@ def _run_auto_merge_helper_with_fake_gh(
 			    if "/labels" in path:
 			        sys.stdout.write("")
 			        sys.exit(0)
+			    # Security hold (#12765) reads the PR comments; no record here.
+			    if "/issues/42/comments" in path:
+			        sys.stdout.write("[[]]")
+			        sys.exit(0)
 			    if path.endswith("/pulls/42"):
 			        # Open-PR guard (#10260): an open, ready PR at the reviewed head.
 			        sys.stdout.write(json.dumps({{"state": "open", "draft": False, "head": {{"ref": {head_ref!r}, "sha": {expected_head_sha!r}}}, "base": {{"ref": "main"}}, "body": ""}}))
@@ -8785,9 +8805,12 @@ def test_editor_preflight_step_wiring() -> None:
 	editor_env = _step_explicit_env_names("Apply fixes with editor model")
 	# GH_READ_TOKEN is the read-only job-token value for polling reads (#9888).
 	# REVIEW_CONVERGENCE_AUTOFIX_COUNT carries the review round for the convergence rule (#10056).
-	assert editor_env == ["GH_READ_TOKEN", "GH_TOKEN", "REPOSITORY", "TOOL_CALL_BUDGET_JUDGE", "REVIEW_CONVERGENCE_AUTOFIX_COUNT"], editor_env
+	# REVIEW_SECURITY_HOLD_REVIEW_SCOPE tells the security-hold release decision
+	# whether this review is full, delta or remerge (#12765); the preflight does
+	# not need it.
+	assert editor_env == ["GH_READ_TOKEN", "GH_TOKEN", "REPOSITORY", "TOOL_CALL_BUDGET_JUDGE", "REVIEW_CONVERGENCE_AUTOFIX_COUNT", "REVIEW_SECURITY_HOLD_REVIEW_SCOPE"], editor_env
 	editor = _step_block("Apply fixes with editor model")
-	for name in editor_env:
+	for name in (n for n in editor_env if n != "REVIEW_SECURITY_HOLD_REVIEW_SCOPE"):
 		line = next(line.strip() for line in editor.splitlines() if line.strip().startswith(f"{name}:"))
 		assert line in preflight, name
 	assert "REVIEW_EDITOR_PREFLIGHT_ENABLED: ${{ vars.REVIEW_EDITOR_PREFLIGHT_ENABLED || 'true' }}" in preflight

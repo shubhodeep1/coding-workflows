@@ -748,6 +748,7 @@ jobs:
           orchestrate_agents_effective_mode="${orchestrate_agents_mode}"
           orchestrate_agents_fallback_reason=""
           orchestrate_agents_absent=false
+          orchestrate_agents_trim_state=""
           {
             echo "=== SYSTEM INSTRUCTIONS ==="
             cat unattended_system_instructions.md
@@ -794,8 +795,20 @@ jobs:
             fi
             if [ -n "${orchestrate_agents_file}" ] && [ "${orchestrate_agents_indexed}" != true ]; then
               echo "=== AGENTS.MD ==="
+              # Issue #12874: a file over 262144 bytes is trimmed (agents-trim), never inlined whole.
+              orchestrate_agents_bytes="$(wc -c < "${orchestrate_agents_file}" 2>/dev/null | tr -d '[:space:]')" || orchestrate_agents_bytes=""
+              if [[ "${orchestrate_agents_bytes}" =~ ^[0-9]+$ ]] && [ "${orchestrate_agents_bytes}" -gt 262144 ]; then
+                orchestrate_agents_trim_tmp="$(mktemp "${RUNNER_TEMP}/orchestrate-agents-trim.XXXXXX" 2>/dev/null)" || orchestrate_agents_trim_tmp=""
+                if [ -n "${orchestrate_agents_trim_tmp}" ] && STATIC_CONTEXT_AGENTS_TRIM_LABEL=prompt_fallback bash scripts/build_static_context.sh agents-trim "${orchestrate_agents_trim_tmp}" "${orchestrate_agents_file}" 262144 && [ -s "${orchestrate_agents_trim_tmp}" ]; then
+                  cat "${orchestrate_agents_trim_tmp}"
+                  orchestrate_agents_trim_state=trimmed
+                else
+                  echo "::warning::Static context agents file over 262144 bytes and trim unavailable; omitted." >&2
+                  orchestrate_agents_trim_state=omitted
+                fi
+                [ -z "${orchestrate_agents_trim_tmp}" ] || rm -f "${orchestrate_agents_trim_tmp}"
               # CLAUDE.md §30: fold pending agents.d/ fragments in; plain file on any failure.
-              if [ -d agents.d ] && [ ! -L agents.d ] && orchestrate_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B scripts/assemble_agents.py render --repo-root . --agents-file "${orchestrate_agents_file}" 2>/dev/null)"; then
+              elif [ -d agents.d ] && [ ! -L agents.d ] && orchestrate_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B scripts/assemble_agents.py render --repo-root . --agents-file "${orchestrate_agents_file}" 2>/dev/null)"; then
                 printf '%s\n' "${orchestrate_agents_render}"
               else
                 cat "${orchestrate_agents_file}"
@@ -822,6 +835,9 @@ jobs:
           fi
           if [ "${orchestrate_agents_absent}" = true ]; then
             orchestrate_size_line="${orchestrate_size_line} agents=absent"
+          fi
+          if [ -n "${orchestrate_agents_trim_state}" ]; then
+            orchestrate_size_line="${orchestrate_size_line} agents=${orchestrate_agents_trim_state}"
           fi
           echo "${orchestrate_size_line}" >&2
 

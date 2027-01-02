@@ -637,6 +637,14 @@ jobs:
           if [ -f .codex-workflow-src/scripts/ci_cancelled_rerun.py ] && [ ! -L .codex-workflow-src/scripts/ci_cancelled_rerun.py ]; then
             install -m 0755 .codex-workflow-src/scripts/ci_cancelled_rerun.py "${trusted_dir}/scripts/ci_cancelled_rerun.py"
           fi
+          # Issue #12874: the diagnosis prompt trims the canonical agents file
+          # with the agents-trim phase of this trusted copy only (never the PR
+          # checkout). Optional: without them the canonical section is left out.
+          for trim_helper in build_static_context.sh assemble_agents.py; do
+            if [ -f ".codex-workflow-src/scripts/${trim_helper}" ] && [ ! -L ".codex-workflow-src/scripts/${trim_helper}" ]; then
+              install -m 0755 ".codex-workflow-src/scripts/${trim_helper}" "${trusted_dir}/scripts/${trim_helper}"
+            fi
+          done
           install -m 0755 .codex-workflow-src/scripts/clarify_isolated_run.sh "${trusted_dir}/scripts/clarify_isolated_run.sh"
           install -m 0755 .codex-workflow-src/scripts/sandbox_image.sh "${trusted_dir}/scripts/sandbox_image.sh"
           install -m 0755 .codex-workflow-src/scripts/clarify_base_image_preseed.sh "${trusted_dir}/scripts/clarify_base_image_preseed.sh"

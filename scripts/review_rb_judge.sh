@@ -79,22 +79,33 @@ if ! type rb_security_disable_auto_merge >/dev/null 2>&1; then
   rb_security_disable_auto_merge() { return 1; }
 fi
 # Issue #10057: a security finding on a path the review editor may not change
-# (review ledger STATUS: unreachable with UNREACHABLE_SECURITY: true, written
-# by scripts/review_issue_ledger.sh) keeps the PR blocked for the judge too.
-# Every judge merge path (merge, merge_with_followup, a final-attempt fix, a
-# fix that staged no change) goes through rb_security_merge_gate, so the
-# check wraps that gate: on a hold it returns 1 with
-# RB_SECURITY_HOLD_REASON=unreachable_security_hold and the existing hold
-# branches skip the merge. A missing ledger means no hold was recorded;
-# REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns the check off (it turns
-# off the #12533 must-fix hold below too).
+# keeps the PR blocked for the judge too. Every judge merge path (merge,
+# merge_with_followup, a final-attempt fix, a fix that staged no change) goes
+# through rb_security_merge_gate, so the check wraps that gate: on a hold it
+# returns 1 with RB_SECURITY_HOLD_REASON=unreachable_security_hold and the
+# existing hold branches skip the merge. Issue #12765: the one reader
+# _pr_unreachable_security_hold (scripts/pr_checks_lib.sh) decides for the
+# judged head from the durable PR-comment records, the follow-up state and
+# the release markers (a ledger security entry with no record holds too);
+# held, unreadable and a missing library hold (fail closed).
+# REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns the check off (it turns off
+# the #12533 must-fix hold below too).
 rb_unreachable_security_hold_active() {
-  local rb_hold_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${PR_NUMBER:-0}.txt}"
   case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
     false|0|no|off) return 1 ;;
   esac
-  [ -f "${rb_hold_ledger}" ] || return 1
-  awk '/^=== ENTRY / { st = 0; sec = 0 } /^STATUS: unreachable$/ { st = 1 } /^UNREACHABLE_SECURITY: true$/ { sec = 1 } /^=== END ENTRY ===$/ { if (st && sec) found = 1 } END { exit !found }' "${rb_hold_ledger}" 2>/dev/null
+  if ! type _pr_unreachable_security_hold >/dev/null 2>&1; then
+    echo "::warning::pr_checks_lib.sh is not loaded; the judge holds the merge of PR #${PR_NUMBER:-?} for the security hold (fail closed)."
+    return 0
+  fi
+  _pr_unreachable_security_hold "${REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" "${RB_JUDGED_HEAD_SHA:-}" >/dev/null || true
+  # Issue #12765: a local security entry with no durable record holds and
+  # this run writes the missing record (judge-only runs skip the editor flow
+  # that normally writes it). The hold stands either way.
+  if [ "${PR_UNREACHABLE_SECURITY_HOLD_REASON:-}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+    _pr_security_hold_record_missing_post "${REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" >/dev/null 2>&1 || true
+  fi
+  [ "${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}" != "clear" ]
 }
 # Issue #12533 (Q254 A): a must-fix finding whose follow-up issue is routed
 # to this PR's head branch holds every judge merge path while that issue is
@@ -2715,6 +2726,10 @@ PY
 # (999999 when its time is unknown). Base-sync markers (issue #11000) count
 # from the Actions bot or <login>: base_sync_head says one names the judged
 # head, base_sync_pr counts the distinct heads they name on this PR.
+# A <login> repair=infrastructure marker (issue #12882: the test container
+# was killed before the named tests ran) is neither tried nor repaired, and
+# a trusted request older than the newest such marker for the judged head
+# counts as answered (not in request), so the judge may ask once more.
 rb_judge_red_check_scan()
 {
   local login="${1:-}"
@@ -2737,7 +2752,7 @@ if not isinstance(comments, list):
     raise SystemExit(2)
 handover_re = re.compile("<!-- ai:final-ci-handover:v1 pr=" + re.escape(pr) + " head=" + re.escape(head) + r" -->\s*$")
 request_re = re.compile("<!-- ai:final-ci-repair-request:v1 pr=" + re.escape(pr) + " head=" + re.escape(head) + r" -->\s*$")
-repair_re = re.compile(r"<!-- ai:final-ci-repair:v1 pr=" + re.escape(pr) + r" from=([0-9a-f]{40}) repair=([0-9a-f]{40}|none) attempt=([1-9][0-9]*) -->\s*$")
+repair_re = re.compile(r"<!-- ai:final-ci-repair:v1 pr=" + re.escape(pr) + r" from=([0-9a-f]{40}) repair=([0-9a-f]{40}|none|infrastructure) attempt=([1-9][0-9]*) -->\s*$")
 base_sync_re = re.compile(r"<!-- ai:rb-judge-base-sync:v1 pr=" + re.escape(pr) + r" head=([0-9a-f]{40}) -->\s*$")
 # The Actions bot reads back as `github-actions` through GraphQL
 # (gh_pr_with_all_comments) and as `github-actions[bot]` through REST.
@@ -2745,6 +2760,10 @@ BOT_AUTHORS = ("github-actions[bot]", "github-actions", "app/github-actions")
 trusted = untrusted = request = request_unverified = repair_unverified = 0
 request_at = None
 request_time_unknown = False
+# Trusted request times (None: unknown) and the newest trusted
+# infrastructure fallback time for the judged head (issue #12882).
+request_times = []
+infra_at = None
 tried = set()
 repaired = set()
 base_synced = set()
@@ -2766,22 +2785,31 @@ for comment in comments:
             untrusted += 1
     if request_re.search(body):
         if is_bot or is_login:
-            request += 1
             try:
                 created = datetime.fromisoformat(str(comment.get("created_at") or "").replace("Z", "+00:00"))
                 if created.tzinfo is None:
                     raise ValueError
-                request_at = created if request_at is None or created > request_at else request_at
             except ValueError:
-                request_time_unknown = True
+                created = None
+            request_times.append(created)
         elif not login and author:
             request_unverified += 1
     match = repair_re.search(body)
     if match:
         if is_login:
-            tried.add(match.group(1))
-            if match.group(2) != "none":
-                repaired.add(match.group(1))
+            if match.group(2) == "infrastructure":
+                if match.group(1) == head:
+                    try:
+                        created = datetime.fromisoformat(str(comment.get("created_at") or "").replace("Z", "+00:00"))
+                        if created.tzinfo is None:
+                            raise ValueError
+                        infra_at = created if infra_at is None or created > infra_at else infra_at
+                    except ValueError:
+                        pass
+            else:
+                tried.add(match.group(1))
+                if match.group(2) != "none":
+                    repaired.add(match.group(1))
         elif not login and author and not is_bot:
             repair_unverified += 1
     match = base_sync_re.search(body)
@@ -2790,6 +2818,15 @@ for comment in comments:
             base_synced.add(match.group(1))
         elif not login and author:
             base_sync_unverified += 1
+for created in request_times:
+    # A request the infrastructure fallback answered no longer counts.
+    if created is not None and infra_at is not None and created < infra_at:
+        continue
+    request += 1
+    if created is None:
+        request_time_unknown = True
+    elif request_at is None or created > request_at:
+        request_at = created
 if request and request_at is not None and not request_time_unknown:
     age = max(0, int((datetime.now(timezone.utc) - request_at).total_seconds() // 60))
 else:

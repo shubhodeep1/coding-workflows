@@ -1085,6 +1085,18 @@ def test_gate_final_ci_repair_counts_fallbacks_per_head_only(tmp_path: Path) -> 
 	assert outputs["final_ci_repair"] == "true" and outputs["final_ci_repair_attempt"] == "2", result.stdout
 
 
+def test_gate_final_ci_repair_skips_infrastructure_fallbacks(tmp_path: Path) -> None:
+	# Issue #12882: a killed test container (repair=infrastructure) uses up
+	# neither the head's attempt nor one of the PR's two repairs.
+	result, outputs, _ = _run_gate(tmp_path, _repair_fixture(_repair_marker(HEAD, 50, repair="infrastructure")))
+	assert outputs["final_ci_repair"] == "true" and outputs["final_ci_repair_attempt"] == "1", result.stdout
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=selected attempt=1" in result.stdout
+	# Its writer posts repair=none the second time on a head: that counts.
+	result, outputs, _ = _run_gate(tmp_path, _repair_fixture(_repair_marker(HEAD, 50, repair="infrastructure"),
+		_repair_marker(HEAD, 51, repair="none")))
+	assert outputs["final_ci_repair"] == "false" and "reason=head_cap repairs=0" in result.stdout
+
+
 def test_gate_final_ci_repair_ignores_a_provider_pause_notice(tmp_path: Path) -> None:
 	pause = {"id": 61, "user": {"login": PIPELINE, "type": "User"}, "created_at": "2026-11-06T14:00:00Z", "author_association": "OWNER",
 		"body": "**AI review/autofix paused — model provider unavailable**"}
@@ -1933,3 +1945,36 @@ def test_review_code_list_classifies_every_staged_script() -> None:
 	assert not unclassified, f"add these to gate_review_code_scripts or gate_post_verdict_scripts: {unclassified}"
 	missing = sorted(name for name in review | post if not (REPO_ROOT / "scripts" / name).is_file())
 	assert not missing, missing
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: a security-hold sweep dispatch re-arms one review
+# ---------------------------------------------------------------------------
+
+
+def _security_hold_dispatch(*, created_at: str = "2026-11-06T12:00:00Z", author: str = PIPELINE, author_type: str = "User",
+		head: str = HEAD, comment_id: int = 40) -> dict[str, object]:
+	return {"id": comment_id, "author_login": author, "author_type": author_type, "created_at": created_at,
+		"body": f"Scheduled a full review of this head.\n\n<!-- ai:security-hold-dispatch:v1 head={head} followup=900 tracker=0 attempt=1 -->"}
+
+
+def test_parser_security_hold_dispatch_after_the_clean_marker_rearms(tmp_path: Path) -> None:
+	for author, author_type in ((PIPELINE, "User"), ("github-actions[bot]", "Bot")):
+		comments = [_summary_comment(), _security_hold_dispatch(author=author, author_type=author_type)]
+		decision = _run_parser(tmp_path, comments)[1]
+		assert decision["decision"] == "no_skip" and decision["reason"] == "security_hold_resume", (author, decision)
+
+
+def test_parser_security_hold_dispatch_that_cannot_rearm(tmp_path: Path) -> None:
+	for comment in (
+		_security_hold_dispatch(created_at="2026-11-05T00:00:00Z"),
+		_security_hold_dispatch(author="mallory", author_type="Bot"),
+		_security_hold_dispatch(head=OTHER_HEAD, author="github-actions[bot]", author_type="Bot"),
+	):
+		decision = _run_parser(tmp_path, [_summary_comment(), comment])[1]
+		assert decision["reason"] == "none", (comment, decision)
+	# The re-armed review's editor summary (no clean marker: the hold stands)
+	# ends the re-arm.
+	later_summary = _summary_comment(body="AI autofix editor summary\n\nChange status:\n- not-edited\n", comment_id=50, created_at="2026-11-06T13:00:00Z")
+	decision = _run_parser(tmp_path, [_summary_comment(), _security_hold_dispatch(), later_summary])[1]
+	assert decision["reason"] == "none", decision

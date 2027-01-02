@@ -573,17 +573,23 @@ def test_resume_rebuilds_unreachable_tsv_from_ledger(tmp_path: Path) -> None:
 
 
 def _hold_active(root: Path, **overrides: str) -> bool:
+	# Issue #12765: the merge-path check delegates to the one reader in
+	# pr_checks_lib.sh; the PR has no durable record here (empty comments).
+	root.mkdir(parents=True, exist_ok=True)
+	bin_dir = _sh_fake_gh(root, comments=[])
 	driver = root / "hold_driver.sh"
 	driver.write_text(
 		"set -euo pipefail\n"
+		+ _sh_lib()
 		+ _extract_brace_newline_function(ENABLE_AUTO_MERGE, "review_unreachable_security_hold_active")
-		+ "if review_unreachable_security_hold_active; then echo HOLD; else echo NONE; fi\n",
+		+ "if review_unreachable_security_hold_active >/dev/null; then echo HOLD; else echo NONE; fi\n",
 		encoding="utf-8",
 	)
 	env = _env(root, **overrides)
 	env.pop("RUNTIME_DIR", None)
+	env.update({"PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}", "GH_TOKEN": "t", "INITIAL_HEAD_SHA": SH_HEAD})
 	out = subprocess.run(["bash", str(driver)], cwd=root, env=env, capture_output=True, text=True, check=True).stdout
-	return out.strip() == "HOLD"
+	return out.strip().splitlines()[-1] == "HOLD"
 
 
 def test_unreachable_security_hold_refuses_auto_merge(tmp_path: Path) -> None:
@@ -617,21 +623,32 @@ def test_judge_merge_gate_holds_on_unreachable_security(tmp_path: Path) -> None:
 		"rb_security_merge_gate() { echo INNER; return 0; }\n"
 		# Issue #12533: the must-fix hold reads clear here (no follow-up).
 		"_pr_unreachable_must_fix_hold() { PR_UNREACHABLE_MUST_FIX_HOLD_RESULT=clear; PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE=0; echo clear; }\n"
+		+ _sh_lib()
 		+ text[start:end]
 		+ 'if rb_security_merge_gate; then echo ALLOW; else echo "HOLD=${RB_SECURITY_HOLD_REASON}"; fi\n',
 		encoding="utf-8",
 	)
+	bin_dir = _sh_fake_gh(tmp_path, comments=[])
+
+	def judge_env(root: Path, **overrides: str) -> dict[str, str]:
+		env = _env(root, **overrides)
+		env.pop("RUNTIME_DIR", None)
+		env.update({"PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}", "GH_TOKEN": "t", "RB_JUDGED_HEAD_SHA": SH_HEAD})
+		return env
+
 	held_root = tmp_path / "held"
 	_seed_repo(held_root)
 	_run_ledger(held_root, _issue_block("002", "prompts/mode-x.txt", "SECURITY & INPUT VALIDATION"), 1, IS_WORKFLOW_SOURCE_REPO="false")
-	held = subprocess.run(["bash", str(driver)], cwd=held_root, env=_env(held_root), capture_output=True, text=True, check=True).stdout
+	held = subprocess.run(["bash", str(driver)], cwd=held_root, env=judge_env(held_root), capture_output=True, text=True, check=True).stdout
 	assert "HOLD=unreachable_security_hold" in held
 	assert "action=refuse reason=unreachable_security_hold" in held
 	assert "INNER" not in held
-	off = subprocess.run(["bash", str(driver)], cwd=held_root, env=_env(held_root, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false"), capture_output=True, text=True, check=True).stdout
+	off = subprocess.run(["bash", str(driver)], cwd=held_root, env=judge_env(held_root, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false"), capture_output=True, text=True, check=True).stdout
 	assert "INNER" in off and "ALLOW" in off
-	plain = subprocess.run(["bash", str(driver)], cwd=tmp_path, env=_env(tmp_path), capture_output=True, text=True, check=True).stdout
+	plain = subprocess.run(["bash", str(driver)], cwd=tmp_path, env=judge_env(tmp_path), capture_output=True, text=True, check=True).stdout
 	assert "INNER" in plain and "ALLOW" in plain
+	# Issue #12765: the judge-only run wrote the missing durable record.
+	assert "<!-- ai:security-hold:v1 pr=" in _sh_posts(tmp_path) and "followup=0 tracker=0 -->" in _sh_posts(tmp_path)
 
 
 def test_orphan_create_recovers_number_without_second_issue(tmp_path: Path) -> None:
@@ -2705,7 +2722,9 @@ def test_auto_merge_must_fix_hold_end_to_end(tmp_path: Path) -> None:
 	)
 	(support / "pr_checks_lib.sh").write_text(
 		"_pr_unreachable_must_fix_hold() { PR_UNREACHABLE_MUST_FIX_HOLD_RESULT=\"${MF_STATE}\"; PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE=\"${MF_ISSUE}\"; echo \"${MF_STATE}\"; }\n"
-		"_pr_must_fix_hold_marker_post() { echo \"MARKER $*\"; }\n",
+		"_pr_must_fix_hold_marker_post() { echo \"MARKER $*\"; }\n"
+		# Issue #12765: the security hold reads clear here.
+		"_pr_unreachable_security_hold() { PR_UNREACHABLE_SECURITY_HOLD_RESULT=\"${SH_STATE:-clear}\"; PR_UNREACHABLE_SECURITY_HOLD_REASON=x; echo \"${SH_STATE:-clear}\"; }\n",
 		encoding="utf-8",
 	)
 	bin_dir = _mf_fake_gh(tmp_path)
@@ -2756,6 +2775,7 @@ def test_judge_merge_gate_holds_on_must_fix_followup(tmp_path: Path) -> None:
 		"rb_security_merge_gate() { echo INNER; return 0; }\n"
 		"_pr_unreachable_must_fix_hold() { PR_UNREACHABLE_MUST_FIX_HOLD_RESULT=\"${MF_STATE}\"; PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE=\"${MF_ISSUE}\"; echo x; }\n"
 		"_pr_must_fix_hold_marker_post() { echo \"MARKER $*\"; }\n"
+		"_pr_unreachable_security_hold() { PR_UNREACHABLE_SECURITY_HOLD_RESULT=clear; echo clear; }\n"
 		+ text[start:end]
 		+ 'if rb_security_merge_gate; then echo ALLOW; else echo "HOLD=${RB_SECURITY_HOLD_REASON} ISSUE=${RB_MUST_FIX_HOLD_ISSUE:-}"; fi\n',
 		encoding="utf-8",
@@ -2885,3 +2905,546 @@ def test_must_fix_hold_switch_mapped_for_det_skip_job_and_poller() -> None:
 	step = poll[poll.index("      - name: Process each tracking issue\n"):]
 	step = step[: step.index("\n        run:")] if "\n        run:" in step else step
 	assert mapping in step
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: durable security-hold record, one reader, release record
+# ---------------------------------------------------------------------------
+
+import hashlib  # noqa: E402
+
+SH_HEAD = "c" * 40
+SH_OLD_HEAD = "d" * 40
+SH_ENTRY = "iss_" + "a" * 16
+SH_FILE = "prompts/mode-x.txt"
+SH_PATH_HASH = hashlib.sha256(SH_FILE.encode("utf-8")).hexdigest()[:16]
+SH_LIB_FUNCS = (
+	"_pr_must_fix_hold_self_login", "_pr_security_hold_path_hash", "_pr_security_hold_parse",
+	"_pr_security_hold_tracker_state", "_pr_security_hold_comments", "_pr_unreachable_security_hold",
+	"_pr_security_hold_record_post", "_pr_security_hold_release_post", "_pr_security_hold_record_missing_post",
+)
+SH_FAKE_GH = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "__ROOT__/sh_calls.log"
+if [ "$1 $2" = "api user" ]; then echo '{"login":"pipeline-bot"}'; exit 0; fi
+if [ "$1 $2" = "api graphql" ]; then
+  [ -n "${SH_GRAPHQL_FAIL:-}" ] && exit 1
+  cat "__ROOT__/sh_graphql.json"; exit 0
+fi
+if [ "$1 $2" = "api -X" ]; then
+  [ -n "${SH_POST_FAIL:-}" ] && exit 1
+  for a in "$@"; do case "$a" in body=*) printf '%s\\n---\\n' "${a#body=}" >> "__ROOT__/sh_posts.log";; esac; done
+  echo '{}'; exit 0
+fi
+case "$*" in
+  *"issues/4242/comments?per_page=100"*) [ -n "${SH_COMMENTS_FAIL:-}" ] && exit 1; cat "__ROOT__/sh_comments.json"; exit 0 ;;
+  *"issues/555/comments?per_page=100"*) cat "__ROOT__/sh_tracker.json"; exit 0 ;;
+  *"actions/runs/"*) echo "${SH_RUN_STARTED:-2027-01-01T02:00:00Z}"; exit 0 ;;
+esac
+exit 0
+"""
+
+
+def _sh_lib() -> str:
+	return (
+		"gh_retry() { \"$@\"; }\n"
+		"_safe_gh_jq() { gh api \"$@\"; }\n"
+		+ "".join(_extract_brace_newline_function(PR_CHECKS_LIB, name) for name in SH_LIB_FUNCS)
+	)
+
+
+def _sh_comment(body: str, *, login: str = "pipeline-bot", cid: int = 1) -> dict:
+	return {"id": cid, "user": {"login": login}, "body": body, "created_at": f"2027-01-01T00:00:{cid:02d}Z"}
+
+
+def _sh_record(entry: str = SH_ENTRY, *, followup: int = 900, tracker: int = 0, path_hash: str = SH_PATH_HASH) -> str:
+	return f"<!-- ai:security-hold:v1 pr={PR} entry={entry} path={path_hash} followup={followup} tracker={tracker} -->"
+
+
+def _sh_release(entry: str = SH_ENTRY, head: str = SH_HEAD) -> str:
+	return f"<!-- ai:security-hold-release:v1 pr={PR} entry={entry} head={head} run=53059130540 -->"
+
+
+def _sh_state(state: str = "CLOSED", reason: str | None = "COMPLETED", closed: str = "2027-01-01T01:00:00Z") -> dict:
+	return {"data": {"repository": {"i900": {"state": state, "stateReason": reason, "closedAt": closed}}}}
+
+
+def _sh_fake_gh(root: Path, *, comments: list, graphql: dict | None = None, tracker: list | None = None) -> Path:
+	root.mkdir(parents=True, exist_ok=True)
+	(root / "sh_comments.json").write_text(json.dumps([comments]), encoding="utf-8")
+	(root / "sh_graphql.json").write_text(json.dumps(graphql if graphql is not None else _sh_state()), encoding="utf-8")
+	(root / "sh_tracker.json").write_text(json.dumps([tracker or []]), encoding="utf-8")
+	bin_dir = root / "shbin"
+	bin_dir.mkdir(exist_ok=True)
+	gh = bin_dir / "gh"
+	gh.write_text(SH_FAKE_GH.replace("__ROOT__", str(root)), encoding="utf-8")
+	gh.chmod(0o755)
+	return bin_dir
+
+
+def _sh_run(root: Path, body: str, *, comments: list, graphql: dict | None = None, tracker: list | None = None,
+		extra_funcs: str = "", **env_overrides: str) -> subprocess.CompletedProcess[str]:
+	bin_dir = _sh_fake_gh(root, comments=comments, graphql=graphql, tracker=tracker)
+	driver = root / "sh_driver.sh"
+	driver.write_text("set -euo pipefail\n" + _sh_lib() + extra_funcs + body, encoding="utf-8")
+	env = {
+		"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}", "HOME": str(root), "GH_TOKEN": "t",
+		"PYTHONDONTWRITEBYTECODE": "1", "REVIEW_LEDGER_PATH": str(root / "ledger.txt"),
+	}
+	env.update(env_overrides)
+	return subprocess.run(["bash", str(driver)], cwd=root, env=env, capture_output=True, text=True, check=True)
+
+
+# Called in the current shell (not $(...)) so the result variables and the
+# per-shell cache are visible, as the merge paths call it.
+SH_READ = f'_pr_unreachable_security_hold "o/r" "{PR}" "{SH_HEAD}" > sh_out.txt; echo "OUT=$(cat sh_out.txt) REASON=${{PR_UNREACHABLE_SECURITY_HOLD_REASON}}"\n'
+
+
+def _sh_calls(root: Path) -> list[str]:
+	log = root / "sh_calls.log"
+	return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def _sh_posts(root: Path) -> str:
+	log = root / "sh_posts.log"
+	return log.read_text(encoding="utf-8") if log.exists() else ""
+
+
+@pytest.mark.parametrize("event", ("pull_request", "workflow_dispatch"))
+def test_security_hold_record_holds_when_restored_ledger_lost_the_entry(tmp_path: Path, event: str) -> None:
+	# PR #12745: the dispatch run restored a 2-entry ledger without the
+	# security entry. The durable record still holds (no release written).
+	(tmp_path / "ledger.txt").write_text(
+		"=== ENTRY iss_bbbbbbbbbbbbbbbb ===\nFILE: src/a.py\nSTATUS: FIXED\n=== END ENTRY ===\n", encoding="utf-8")
+	result = _sh_run(tmp_path, SH_READ, comments=[_sh_comment("held\n\n" + _sh_record())], GITHUB_EVENT_NAME=event)
+	assert "OUT=held release_missing" in result.stdout
+	assert f"UNREACHABLE_SECURITY_HOLD pr={PR} head={SH_HEAD} state=held records=1 released=0 followup=900 tracker=0 source=read reason=release_missing" in result.stderr
+
+
+@pytest.mark.parametrize("event", ("pull_request", "workflow_dispatch"))
+def test_security_hold_released_for_current_head_is_clear(tmp_path: Path, event: str) -> None:
+	comments = [_sh_comment("held\n\n" + _sh_record(), cid=1), _sh_comment("released\n\n" + _sh_release(), cid=2)]
+	result = _sh_run(tmp_path, SH_READ, comments=comments, GITHUB_EVENT_NAME=event)
+	assert "OUT=clear REASON=released" in result.stdout
+
+
+@pytest.mark.parametrize("case,expected", (
+	("followup_open", "held followup_open"),
+	("not_planned", "held followup_not_completed"),
+	("duplicate", "held followup_not_completed"),
+	("older_head_release", "held release_missing"),
+	("untrusted_release", "held release_missing"),
+	("fenced_release", "held release_missing"),
+	("unverified_bot_release", "held release_missing"),
+	("pending_record", "held followup_pending"),
+	("comment_read_failed", "unreadable"),
+	("graphql_failed", "unreadable"),
+))
+def test_security_hold_still_held(tmp_path: Path, case: str, expected: str) -> None:
+	record = _sh_comment("held\n\n" + _sh_record(), cid=1)
+	release = _sh_comment("released\n\n" + _sh_release(), cid=2)
+	comments = [record, release]
+	graphql = _sh_state()
+	env: dict[str, str] = {}
+	if case == "followup_open":
+		graphql = _sh_state("OPEN", None, "")
+	elif case == "not_planned":
+		graphql = _sh_state("CLOSED", "NOT_PLANNED")
+	elif case == "duplicate":
+		graphql = _sh_state("CLOSED", "DUPLICATE")
+	elif case == "older_head_release":
+		comments = [record, _sh_comment("released\n\n" + _sh_release(head=SH_OLD_HEAD), cid=2)]
+	elif case == "untrusted_release":
+		comments = [record, _sh_comment("released\n\n" + _sh_release(), login="mallory", cid=2)]
+	elif case == "fenced_release":
+		comments = [record, _sh_comment("quoted\n\n```text\n" + _sh_release() + "\n```\n", cid=2)]
+	elif case == "unverified_bot_release":
+		comments = [record, _sh_comment("released\n\n" + _sh_release(), login="github-actions[bot]", cid=2)]
+	elif case == "pending_record":
+		comments = [_sh_comment("held\n\n" + _sh_record(followup=0), cid=1), release]
+	elif case == "comment_read_failed":
+		env["SH_COMMENTS_FAIL"] = "1"
+	elif case == "graphql_failed":
+		env["SH_GRAPHQL_FAIL"] = "1"
+	result = _sh_run(tmp_path, SH_READ, comments=comments, graphql=graphql, **env)
+	assert f"OUT={expected}" in result.stdout
+
+
+def test_security_hold_forged_or_fenced_record_is_ignored(tmp_path: Path) -> None:
+	comments = [
+		_sh_comment("held\n\n" + _sh_record(), login="mallory", cid=1),
+		_sh_comment("quote\n\n```\n" + _sh_record() + "\n```\n", cid=2),
+	]
+	result = _sh_run(tmp_path, SH_READ, comments=comments)
+	assert "OUT=clear REASON=none" in result.stdout
+	# No record and no ledger entry: no follow-up read.
+	assert not any(call.startswith("api graphql") for call in _sh_calls(tmp_path))
+
+
+def test_security_hold_ledger_entry_without_record_holds_and_switch_off(tmp_path: Path) -> None:
+	(tmp_path / "ledger.txt").write_text(
+		f"=== ENTRY {SH_ENTRY} ===\nFILE: {SH_FILE}\nSTATUS: unreachable\nUNREACHABLE_SECURITY: true\n=== END ENTRY ===\n", encoding="utf-8")
+	held = _sh_run(tmp_path, SH_READ, comments=[])
+	assert "OUT=held record_missing" in held.stdout
+	off = _sh_run(tmp_path, SH_READ, comments=[], REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
+	assert "OUT=clear REASON=disabled" in off.stdout
+	# The runtime TSV counts too.
+	(tmp_path / "ledger.txt").unlink()
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	(runtime / "review_unreachable_all.tsv").write_text(f"{SH_ENTRY}\t{SH_FILE}\t3\tSECURITY\ttrue\tconsumer_protected_path\tpending\t-\n", encoding="utf-8")
+	assert "OUT=held record_missing" in _sh_run(tmp_path, SH_READ, comments=[], RUNTIME_DIR=str(runtime)).stdout
+
+
+def test_security_hold_tracker_record(tmp_path: Path) -> None:
+	first = f"<!-- ai:operator-step:entry key=review-live-copy-{PR} -->"
+	record = _sh_comment("held\n\n" + _sh_record(followup=0, tracker=555), cid=1)
+	release = _sh_comment("released\n\n" + _sh_release(), cid=2)
+	open_entry = [{"id": 5, "user": {"login": "pipeline-bot"}, "body": first + "\n- [ ] **Copy the hook**\n", "updated_at": "2027-01-01T01:00:00Z"}]
+	assert "OUT=held followup_open" in _sh_run(tmp_path, SH_READ, comments=[record, release], tracker=open_entry).stdout
+	done_entry = open_entry + [{"id": 9, "user": {"login": "pipeline-bot"}, "body": first + "\n- [x] **Copy the hook**\n", "updated_at": "2027-01-01T01:00:00Z"}]
+	assert "OUT=clear REASON=released" in _sh_run(tmp_path, SH_READ, comments=[record, release], tracker=done_entry).stdout
+	assert "OUT=held release_missing" in _sh_run(tmp_path, SH_READ, comments=[record], tracker=done_entry).stdout
+
+
+def test_security_hold_result_cached_per_head(tmp_path: Path) -> None:
+	body = SH_READ + SH_READ
+	result = _sh_run(tmp_path, body, comments=[_sh_comment("held\n\n" + _sh_record())])
+	assert result.stderr.count("source=read") == 1 and result.stderr.count("source=cache") == 1
+
+
+def _sh_rows(root: Path) -> Path:
+	rows = root / "rows.tsv"
+	rows.write_text(f"{SH_ENTRY}\t{SH_FILE}\t900\t0\n", encoding="utf-8")
+	return rows
+
+
+def test_security_hold_record_post_once_and_failure_refuses(tmp_path: Path) -> None:
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	body = f'_pr_security_hold_record_post "o/r" "{PR}" "{_sh_rows(tmp_path)}" || echo RC=1\n' + SH_READ
+	posted = _sh_run(tmp_path, body, comments=[], RUNTIME_DIR=str(runtime))
+	assert f"UNREACHABLE_SECURITY_HOLD op=record pr={PR} entries=1 outcome=posted" in posted.stdout
+	post = _sh_posts(tmp_path)
+	assert _sh_record() in post.splitlines() and f"`{SH_FILE}`" in post
+	# Already recorded: no second comment.
+	(tmp_path / "sh_posts.log").unlink()
+	exists = _sh_run(tmp_path, body, comments=[_sh_comment("held\n\n" + _sh_record())], RUNTIME_DIR=str(runtime))
+	assert "outcome=exists" in exists.stdout and _sh_posts(tmp_path) == ""
+	# A failed write leaves the flag: every merge path of the job reads unreadable.
+	failed = _sh_run(tmp_path, body, comments=[], RUNTIME_DIR=str(runtime), SH_POST_FAIL="1")
+	assert "outcome=failed" in failed.stdout and "RC=1" in failed.stdout
+	assert (runtime / "review_security_hold_record_failed").exists()
+	assert "OUT=unreadable REASON=record_write_failed" in failed.stdout
+	# The failed record is kept for the editor-summary comment, so the poller
+	# (which never sees this job's flag) still reads the hold.
+	pending = runtime / "review_security_hold_record_pending.md"
+	assert _sh_record() in pending.read_text(encoding="utf-8").splitlines()
+	# The poller reads that record from the editor summary and holds.
+	(runtime / "review_security_hold_record_failed").unlink()
+	summary = "AI autofix editor summary\n\nChanges made:\n- none\n\n" + pending.read_text(encoding="utf-8")
+	assert "OUT=held release_missing" in _sh_run(tmp_path, SH_READ, comments=[_sh_comment(summary)]).stdout
+	# A later successful write drops the pending body.
+	_sh_run(tmp_path, body, comments=[], RUNTIME_DIR=str(runtime))
+	assert not pending.exists() and not (runtime / "review_security_hold_record_failed").exists()
+
+
+def test_security_hold_record_sync_maps_followup_and_tracker(tmp_path: Path) -> None:
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	(runtime / "review_unreachable_all.tsv").write_text(
+		f"{SH_ENTRY}\t{SH_FILE}\t3\tSECURITY\ttrue\tconsumer_protected_path\t#900\t-\n"
+		"iss_bbbbbbbbbbbbbbbb\t.claude/hooks/x.sh\t3\tSECURITY\ttrue\tlive_safety_hook\t#555\t-\n"
+		"iss_cccccccccccccccc\tsrc/y.py\t3\tCORRECTNESS\tfalse\tconsumer_protected_path\t#900\t-\n",
+		encoding="utf-8")
+	(tmp_path / "ledger.txt").write_text("UNREACHABLE_FOLLOWUP_ISSUE: 900\n", encoding="utf-8")
+	funcs = _extract_shell_function(APPLY_FIXES, "_review_security_hold_lib_loaded") + _extract_shell_function(APPLY_FIXES, "review_security_hold_record_sync")
+	_sh_run(tmp_path, "review_security_hold_record_sync\n", comments=[], extra_funcs=funcs, RUNTIME_DIR=str(runtime),
+		PR_NUMBER=PR, REPOSITORY="o/r", IS_WORKFLOW_SOURCE_REPO="true")
+	post = _sh_posts(tmp_path)
+	assert f"entry={SH_ENTRY} path={SH_PATH_HASH} followup=900 tracker=0 -->" in post
+	assert "entry=iss_bbbbbbbbbbbbbbbb" in post and "followup=0 tracker=555 -->" in post
+	assert "iss_cccccccccccccccc" not in post
+
+
+def _sh_decide(root: Path, *, comments: list, graphql: dict | None = None, raised: str | None = "", **env: str) -> subprocess.CompletedProcess[str]:
+	runtime = root / "runtime"
+	runtime.mkdir(parents=True, exist_ok=True)
+	if raised is not None:
+		(runtime / "review_security_raised_paths.txt").write_text(raised, encoding="utf-8")
+	funcs = (
+		_extract_brace_newline_function(APPLY_FIXES, "autofix_resume_truthy")
+		+ _extract_brace_newline_function(APPLY_FIXES, "autofix_resume_same_head_active")
+		+ _extract_shell_function(APPLY_FIXES, "_review_security_hold_lib_loaded")
+		+ _extract_shell_function(APPLY_FIXES, "review_security_hold_release_decide")
+	)
+	base = {
+		"RUNTIME_DIR": str(runtime), "PR_NUMBER": PR, "REPOSITORY": "o/r", "AUTOFIX_FAILURE_HEAD_SHA": SH_HEAD,
+		"REVIEW_SECURITY_HOLD_REVIEW_SCOPE": "full", "REVIEW_SECURITY_HOLD_LEDGER_FRESH": "1",
+		"GITHUB_RUN_ID": "53059130540", "GITHUB_RUN_ATTEMPT": "1",
+	}
+	base.update(env)
+	return _sh_run(root, "review_security_hold_release_decide\n", comments=comments, graphql=graphql, extra_funcs=funcs, **base)
+
+
+def _sh_release_rows(root: Path) -> list[str]:
+	path = root / "runtime" / "review_security_hold_release.tsv"
+	return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def test_security_hold_release_decide_full_review_after_close(tmp_path: Path) -> None:
+	result = _sh_decide(tmp_path, comments=[_sh_comment("held\n\n" + _sh_record())], raised="src/other.py\n")
+	assert _sh_release_rows(tmp_path) == [f"{SH_ENTRY}\t{SH_HEAD}"]
+	assert "op=release_decide" in result.stdout and "released=1" in result.stdout
+
+
+@pytest.mark.parametrize("case,reason", (
+	("scope_delta", "scope_delta"),
+	("scope_unknown", "scope_unknown"),
+	("ledger_reused", "ledger_not_fresh"),
+	("same_head_resume", "resumed"),
+	("scope_remerge", "scope_remerge"),
+	("raised_missing", "raised_paths_missing"),
+	("same_path_raised", "still_raised_or_started_before_close"),
+	("closed_after_start", "still_raised_or_started_before_close"),
+	("followup_open", "no_candidate"),
+	("already_released", "no_candidate"),
+))
+def test_security_hold_release_decide_refuses(tmp_path: Path, case: str, reason: str) -> None:
+	comments = [_sh_comment("held\n\n" + _sh_record())]
+	graphql = _sh_state()
+	raised: str | None = ""
+	env: dict[str, str] = {}
+	if case == "scope_delta":
+		env["REVIEW_SECURITY_HOLD_REVIEW_SCOPE"] = "delta"
+	elif case == "scope_unknown":
+		env["REVIEW_SECURITY_HOLD_REVIEW_SCOPE"] = "unknown"
+	elif case == "ledger_reused":
+		env["REVIEW_SECURITY_HOLD_LEDGER_FRESH"] = "0"
+	elif case == "same_head_resume":
+		# Parser output reused from an earlier attempt while the ledger reran.
+		env.update({"AUTOFIX_RESUME_RESTORED": "true", "AUTOFIX_RESUME_SHOULD_CONTINUE": "true", "AUTOFIX_RESUME_STATE": "resumable"})
+	elif case == "scope_remerge":
+		env["REVIEW_SECURITY_HOLD_REVIEW_SCOPE"] = "remerge"
+	elif case == "raised_missing":
+		raised = None
+	elif case == "same_path_raised":
+		# Other wording / anchor on the same file still counts as raised.
+		raised = f"{SH_FILE}\n"
+	elif case == "closed_after_start":
+		graphql = _sh_state(closed="2027-01-01T03:00:00Z")
+	elif case == "followup_open":
+		graphql = _sh_state("OPEN", None, "")
+	elif case == "already_released":
+		comments.append(_sh_comment("released\n\n" + _sh_release(), cid=2))
+	result = _sh_decide(tmp_path, comments=comments, graphql=graphql, raised=raised, **env)
+	assert _sh_release_rows(tmp_path) == []
+	assert f"reason={reason}" in result.stdout
+
+
+def test_security_hold_release_post_then_reader_clear(tmp_path: Path) -> None:
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	tsv = runtime / "review_security_hold_release.tsv"
+	tsv.write_text(f"{SH_ENTRY}\t{SH_HEAD}\n", encoding="utf-8")
+	record = _sh_comment("held\n\n" + _sh_record())
+	posted = _sh_run(tmp_path, f'_pr_security_hold_release_post "o/r" "{PR}" "{SH_HEAD}" "77" "{tsv}"\n', comments=[record])
+	assert "op=release" in posted.stdout and "outcome=posted" in posted.stdout
+	body = _sh_posts(tmp_path).split("\n---\n")[0]
+	assert f"<!-- ai:security-hold-release:v1 pr={PR} entry={SH_ENTRY} head={SH_HEAD} run=77 -->" in body.splitlines()
+	cleared = _sh_run(tmp_path, SH_READ, comments=[record, _sh_comment(body, cid=3)])
+	assert "OUT=clear REASON=released" in cleared.stdout
+	# A release that exists is not posted again; a new head is still held.
+	(tmp_path / "sh_posts.log").unlink()
+	again = _sh_run(tmp_path, f'_pr_security_hold_release_post "o/r" "{PR}" "{SH_HEAD}" "77" "{tsv}"\n', comments=[record, _sh_comment(body, cid=3)])
+	assert "outcome=exists" in again.stdout and _sh_posts(tmp_path) == ""
+	new_head = f'_pr_unreachable_security_hold "o/r" "{PR}" "{SH_OLD_HEAD}" > sh_out.txt; echo "OUT=$(cat sh_out.txt)"\n'
+	assert "OUT=held release_missing" in _sh_run(tmp_path, new_head, comments=[record, _sh_comment(body, cid=3)]).stdout
+
+
+def test_editor_summary_posts_release_and_guards_clean_marker() -> None:
+	text = (SCRIPTS / "review_autofix_step_post_editor_summary.sh").read_text(encoding="utf-8")
+	release = text.index("_pr_security_hold_release_post ")
+	chain = text.index('if [ "${editor_summary_is_real}" != "1" ]; then\n  clean_marker_reason="fallback"')
+	assert release < chain
+	guard = text[text.index('security_hold_release_file="${RUNTIME_DIR:-}/review_security_hold_release.tsv"'):release]
+	assert '[ "${DID_COMMIT:-}" = "true" ]' in guard and '"${security_hold_release_head}" != "${clean_marker_head}"' in guard
+	# A partial, refused or failed editor round (synthetic summary) never releases.
+	assert '[ "${AUTOFIX_PARTIAL_FINALIZE_REQUESTED:-false}" = "true" ]' in guard
+	apply_fixes = APPLY_FIXES.read_text(encoding="utf-8")
+	finalize = apply_fixes[apply_fixes.index("request_editor_partial_finalize() {"):]
+	assert 'rm -f "${RUNTIME_DIR}/review_security_hold_release.tsv"' in finalize[: finalize.index("\n}\n")]
+	# A failed record write rides on the editor-summary comment (issue #12765).
+	carry = text.index('"${RUNTIME_DIR}/review_security_hold_record_pending.md"')
+	assert 'review_security_hold_record_failed" ]' in text[carry - 300:carry]
+	assert text.index("unreachable_summary_section=\"${unreachable_summary_section}\"") < text.index('-f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${unreachable_summary_section}')
+	# The raw sticky-TSV branch is only the fallback without the library, so a
+	# released entry no longer blocks the clean marker.
+	legacy = text.index('elif [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_all.tsv" ]')
+	assert "! security_hold_lib_loaded; }" in text[legacy:legacy + 400]
+	durable = text.index('clean_marker_security_hold_active "${clean_marker_head}"; then')
+	assert durable < text.index('clean_marker_reason="unreachable_must_fix_hold"')
+	assert 'clean_marker_reason="unreachable_security_hold"' in text[durable:durable + 300]
+
+
+@pytest.mark.parametrize("result,expected", (
+	("held", "HOLD"),
+	("unreadable", "HOLD"),
+	("", "HOLD"),
+	("clear", "NONE"),
+))
+def test_clean_marker_security_hold_active_fails_closed(tmp_path: Path, result: str, expected: str) -> None:
+	# Issue #12765: the clean-marker path holds on held and unreadable (and an
+	# unset result), passes only on clear, and the switch turns it off.
+	script = SCRIPTS / "review_autofix_step_post_editor_summary.sh"
+	reader = (
+		"_pr_unreachable_security_hold() { echo \"READ $1 $2 $3\" >&2; "
+		+ ("PR_UNREACHABLE_SECURITY_HOLD_RESULT=\"${SH_RESULT}\"; " if result else "unset PR_UNREACHABLE_SECURITY_HOLD_RESULT; ")
+		+ "echo x; }\n"
+	)
+	driver = tmp_path / "clean_marker_sh_driver.sh"
+	driver.write_text(
+		"set -euo pipefail\n"
+		+ reader
+		+ _extract_brace_newline_function(script, "security_hold_lib_loaded")
+		+ _extract_brace_newline_function(script, "clean_marker_security_hold_active")
+		+ f'if clean_marker_security_hold_active "{SH_HEAD}"; then echo HOLD; else echo NONE; fi\n',
+		encoding="utf-8",
+	)
+	env = {**os.environ, "SH_RESULT": result, "GITHUB_REPOSITORY": "o/r", "PR_NUMBER": PR, "SUPPORT_SCRIPTS_DIR": str(tmp_path)}
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	env.pop("AUTOFIX_STEP_REPOSITORY", None)
+	res = subprocess.run(["bash", str(driver)], cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
+	assert res.stdout.strip().splitlines()[-1] == expected
+	assert f"READ o/r {PR} {SH_HEAD}" in res.stderr
+	off = subprocess.run(["bash", str(driver)], cwd=tmp_path, env={**env, "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED": "false"}, capture_output=True, text=True, check=True)
+	assert off.stdout.strip().splitlines()[-1] == "NONE" and "READ" not in off.stderr
+
+
+def test_editor_step_passes_review_scope() -> None:
+	review = (SCRIPTS.parent / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	step = review[review.index("      - name: Apply fixes with editor model\n"):]
+	step = step[: step.index("\n        run: |")]
+	# A resolution-only (remerge) review is not full.
+	assert "REVIEW_SECURITY_HOLD_REVIEW_SCOPE: ${{ needs.gate.outputs.review_remerge_head != '' && 'remerge' || (needs.gate.outputs.review_diff_base_sha == '' && 'full' || 'delta') }}" in step
+
+
+def test_auto_merge_security_hold_end_to_end(tmp_path: Path) -> None:
+	support = tmp_path / "support"
+	support.mkdir()
+	shutil.copy(ENABLE_AUTO_MERGE, support / "review_enable_auto_merge.sh")
+	(support / "review_head_gate.sh").write_text(
+		"review_head_gate_post_status() { echo \"HEAD_GATE $*\"; }\n"
+		"review_head_gate_withdraw_auto_merge() { echo \"WITHDRAW $*\"; }\n",
+		encoding="utf-8",
+	)
+	lib = support / "pr_checks_lib.sh"
+	lib.write_text(
+		"_pr_unreachable_security_hold() { echo \"READ $*\"; PR_UNREACHABLE_SECURITY_HOLD_RESULT=\"${SH_STATE}\"; PR_UNREACHABLE_SECURITY_HOLD_REASON=release_missing; echo \"${SH_STATE}\"; }\n"
+		"_pr_unreachable_must_fix_hold() { echo MUST_FIX_READ; PR_UNREACHABLE_MUST_FIX_HOLD_RESULT=clear; PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE=0; echo clear; }\n",
+		encoding="utf-8",
+	)
+	bin_dir = _mf_fake_gh(tmp_path)
+	base_env = {
+		"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}", "HOME": str(tmp_path), "GITHUB_REPOSITORY": "o/r",
+		"PR_NUMBER": PR, "INITIAL_HEAD_SHA": MF_HEAD, "ENABLE_AUTO_MERGE": "true", "GITHUB_ENV": str(tmp_path / "github_env"), "GH_TOKEN": "t",
+	}
+	script = str(support / "review_enable_auto_merge.sh")
+	for state in ("held", "unreadable"):
+		res = subprocess.run(["bash", script], env={**base_env, "SH_STATE": state}, capture_output=True, text=True)
+		assert res.returncode == 0, res.stderr
+		assert f"AUTOFIX_AUTO_MERGE_HEAD_BOUND pr={PR} head_sha={MF_HEAD} action=refuse reason=unreachable_security_hold" in res.stdout
+		# Security hold first: the must-fix read does not run; no head gate, no merge.
+		assert "MUST_FIX_READ" not in res.stdout and "HEAD_GATE" not in res.stdout
+		assert f"WITHDRAW o/r {PR}" in res.stdout
+	# A missing library holds (fail closed).
+	lib.write_text("", encoding="utf-8")
+	missing = subprocess.run(["bash", script], env={**base_env, "SH_STATE": "clear"}, capture_output=True, text=True)
+	assert "reason=unreachable_security_hold" in missing.stdout
+
+
+def test_judge_merge_gate_security_hold_held_and_unreadable(tmp_path: Path) -> None:
+	text = RB_JUDGE.read_text(encoding="utf-8")
+	start = text.index("rb_unreachable_security_hold_active() {\n")
+	end = text.index("  rb_unreachable_must_fix_hold_check\n}\n", start) + len("  rb_unreachable_must_fix_hold_check\n}\n")
+	driver = tmp_path / "judge_sh_driver.sh"
+	driver.write_text(
+		"set -euo pipefail\n"
+		"rb_security_merge_gate() { echo INNER; return 0; }\n"
+		"_pr_unreachable_must_fix_hold() { echo MUST_FIX >&2; PR_UNREACHABLE_MUST_FIX_HOLD_RESULT=clear; echo clear; }\n"
+		"_pr_unreachable_security_hold() { echo \"READ $3\" >&2; PR_UNREACHABLE_SECURITY_HOLD_RESULT=\"${SH_STATE}\"; echo x; }\n"
+		+ text[start:end]
+		+ 'if rb_security_merge_gate; then echo ALLOW; else echo "HOLD=${RB_SECURITY_HOLD_REASON}"; fi\n',
+		encoding="utf-8",
+	)
+	env = {**_env(tmp_path), "REPOSITORY": "o/r", "RB_JUDGED_HEAD_SHA": SH_HEAD, "RB_ACTION": "merge"}
+	for state in ("held", "unreadable"):
+		res = subprocess.run(["bash", str(driver)], cwd=tmp_path, env={**env, "SH_STATE": state}, capture_output=True, text=True, check=True)
+		out = res.stdout
+		assert "HOLD=unreachable_security_hold" in out and f"READ {SH_HEAD}" in res.stderr
+		assert "INNER" not in out and "MUST_FIX" not in res.stderr
+	clear = subprocess.run(["bash", str(driver)], cwd=tmp_path, env={**env, "SH_STATE": "clear"}, capture_output=True, text=True, check=True)
+	# Order unchanged: security hold, inner gate, must-fix.
+	assert "INNER" in clear.stdout and "ALLOW" in clear.stdout and "MUST_FIX" in clear.stderr
+
+
+def test_security_hold_raised_again_after_release_reposts_record_and_holds(tmp_path: Path) -> None:
+	# Issue #12765: a later review of the same head raises the finding again
+	# (raised=1). The record is re-posted, which revokes the release.
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	rows = tmp_path / "rows.tsv"
+	record = _sh_comment("held\n\n" + _sh_record(), cid=1)
+	release = _sh_comment("released\n\n" + _sh_release(), cid=2)
+	rows.write_text(f"{SH_ENTRY}\t{SH_FILE}\t0\t0\t0\n", encoding="utf-8")
+	quiet = _sh_run(tmp_path, f'_pr_security_hold_record_post "o/r" "{PR}" "{rows}"\n', comments=[record, release], RUNTIME_DIR=str(runtime))
+	assert "outcome=exists" in quiet.stdout and _sh_posts(tmp_path) == ""
+	rows.write_text(f"{SH_ENTRY}\t{SH_FILE}\t0\t0\t1\n", encoding="utf-8")
+	raised = _sh_run(tmp_path, f'_pr_security_hold_record_post "o/r" "{PR}" "{rows}"\n', comments=[record, release], RUNTIME_DIR=str(runtime))
+	assert "outcome=posted" in raised.stdout
+	repost = _sh_posts(tmp_path).split("\n---\n")[0]
+	# The known follow-up is kept, not replaced by 0/0.
+	assert _sh_record() in repost.splitlines()
+	held = _sh_run(tmp_path, SH_READ, comments=[record, release, _sh_comment(repost, cid=3)])
+	assert "OUT=held release_missing" in held.stdout
+	# A release posted after the re-posted record counts again.
+	later = _sh_comment("released\n\n" + _sh_release(), cid=4)
+	assert "OUT=clear REASON=released" in _sh_run(tmp_path, SH_READ, comments=[record, release, _sh_comment(repost, cid=3), later]).stdout
+
+
+def test_security_hold_record_missing_post_writes_record(tmp_path: Path) -> None:
+	(tmp_path / "ledger.txt").write_text(
+		f"=== ENTRY {SH_ENTRY} ===\nFILE: {SH_FILE}\nSTATUS: unreachable\nUNREACHABLE_SECURITY: true\n=== END ENTRY ===\n"
+		"=== ENTRY iss_bbbbbbbbbbbbbbbb ===\nFILE: src/a.py\nSTATUS: FIXED\n=== END ENTRY ===\n", encoding="utf-8")
+	result = _sh_run(tmp_path, f'_pr_security_hold_record_missing_post "o/r" "{PR}"\n', comments=[])
+	assert "outcome=posted" in result.stdout
+	post = _sh_posts(tmp_path)
+	assert _sh_record(followup=0) in post.splitlines() and "iss_bbbbbbbbbbbbbbbb" not in post
+	# A record that exists with a known follow-up is not replaced.
+	(tmp_path / "sh_posts.log").unlink()
+	again = _sh_run(tmp_path, f'_pr_security_hold_record_missing_post "o/r" "{PR}"\n', comments=[_sh_comment("held\n\n" + _sh_record())])
+	assert "outcome=exists" in again.stdout and _sh_posts(tmp_path) == ""
+
+
+def test_security_hold_record_missing_post_keeps_followup_and_tracker_numbers(tmp_path: Path) -> None:
+	# Issue #12765: a 0/0 record is never resumed by the sweep, so the writer
+	# keeps the ledger's follow-up number and the live-copy tracker number.
+	(tmp_path / "ledger.txt").write_text(
+		"UNREACHABLE_FOLLOWUP_ISSUE: 900\n"
+		f"=== ENTRY {SH_ENTRY} ===\nFILE: {SH_FILE}\nSTATUS: unreachable\nUNREACHABLE_REASON: consumer_protected_path\n"
+		"UNREACHABLE_SECURITY: true\nUNREACHABLE_FOLLOWUP: #900\n=== END ENTRY ===\n"
+		"=== ENTRY iss_bbbbbbbbbbbbbbbb ===\nFILE: .claude/hooks/x.sh\nSTATUS: unreachable\nUNREACHABLE_REASON: live_safety_hook\n"
+		"UNREACHABLE_SECURITY: true\nUNREACHABLE_FOLLOWUP: #555\n=== END ENTRY ===\n", encoding="utf-8")
+	result = _sh_run(tmp_path, f'_pr_security_hold_record_missing_post "o/r" "{PR}"\n', comments=[], IS_WORKFLOW_SOURCE_REPO="true")
+	assert "outcome=posted" in result.stdout
+	post = _sh_posts(tmp_path)
+	assert _sh_record() in post.splitlines()
+	assert "entry=iss_bbbbbbbbbbbbbbbb" in post and "followup=0 tracker=555 -->" in post
+	# The runtime TSV maps the live-copy row to its tracker too.
+	(tmp_path / "ledger.txt").unlink()
+	(tmp_path / "sh_posts.log").unlink()
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	(runtime / "review_unreachable_all.tsv").write_text(
+		"iss_bbbbbbbbbbbbbbbb\t.claude/hooks/x.sh\t3\tSECURITY\ttrue\tlive_safety_hook\t#555\t-\n", encoding="utf-8")
+	_sh_run(tmp_path, f'_pr_security_hold_record_missing_post "o/r" "{PR}"\n', comments=[], RUNTIME_DIR=str(runtime), IS_WORKFLOW_SOURCE_REPO="true")
+	assert "followup=0 tracker=555 -->" in _sh_posts(tmp_path)
