@@ -278,7 +278,11 @@ FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
 # The kind strips trailing ``-<digits>`` and ``-<7-40 hex>`` segments, unlike
 # creating_automation's slug, which keeps a hex release SHA and so differs
 # per release. Same-kind PRs are duplicates only while both were open.
-AUTO_HEAD_KIND_RE = re.compile(r"^auto/([a-z0-9-]+?)(?:-(?:[0-9]+|[0-9a-f]{7,40}))*$")
+# The numeric (1-6 digits) and hex (7-40) suffix alternatives are disjoint so a
+# PR-author-controlled head cannot trigger exponential backtracking; heads
+# longer than AUTO_HEAD_MAX_LEN are not matched at all.
+AUTO_HEAD_KIND_RE = re.compile(r"^auto/([a-z0-9-]+?)(?:-(?:[0-9]{1,6}|[0-9a-f]{7,40}))*$")
+AUTO_HEAD_MAX_LEN = 200
 # Stall-recovery and no-op/validation re-issues (scripts/orchestrate_poll_process.sh,
 # the "**⚠️ Re-issued from #<n>**" footers) copy the original's title and body
 # (AUD-004, #11991). Pattern copied from scripts/files_touched_scope_guard.py and
@@ -1298,13 +1302,13 @@ def _recent_title_row(created: str, number: int, digest: str, heal_fp: str, heal
 
 
 def _auto_head_kind(head: str) -> str:
-	"""The kind of a pipeline ``auto/`` head (AUTO_HEAD_KIND_RE, #12897):
-	``"branch"`` when the head does not fit the pattern, ``""`` when it is not
-	an ``auto/`` head at all."""
-	if not isinstance(head, str) or not head.startswith("auto/"):
+	"""The kind of a pipeline ``auto/`` head (AUTO_HEAD_KIND_RE, #12897);
+	``""`` when it is not an ``auto/`` head, does not fit the pattern or is
+	longer than AUTO_HEAD_MAX_LEN, so such heads keep the title comparison."""
+	if not isinstance(head, str) or not head.startswith("auto/") or len(head) > AUTO_HEAD_MAX_LEN:
 		return ""
 	match = AUTO_HEAD_KIND_RE.match(head)
-	return match.group(1) if match else "branch"
+	return match.group(1) if match else ""
 
 
 def _auto_kind_hash(kind: str) -> str:
@@ -1334,9 +1338,14 @@ def next_recent_titles(old_peers: list[dict[str, Any]], items: list[dict[str, An
 			heal_fp, heal_group = _heal_identity_short(heal) if heal is not None else ("", "")
 			auto_hash = ended_at = ""
 			if settings is not None and item.get("is_pr"):
-				kind = _auto_head_kind(item.get("head_ref") or head_refs.get(item["number"], ""))
+				item_head_ref = item.get("head_ref") or head_refs.get(item["number"], "")
+				kind = _auto_head_kind(item_head_ref)
 				if kind:
 					auto_hash = _auto_kind_hash(kind)
+				elif not item_head_ref and item["number"] in by_number:
+					# No head ref this run (detail cap or failed read): keep the stored kind.
+					auto_hash = by_number[item["number"]][4]
+				if auto_hash:
 					# An open (or reopened) PR has no end: the row counts as still open.
 					end = (parse_time(item.get("merged_at")) or parse_time(item.get("closed_at"))) if item.get("state") == "closed" else None
 					ended_at = fmt_time(end) if end is not None else ""

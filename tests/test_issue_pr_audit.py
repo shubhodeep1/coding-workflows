@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -845,8 +846,14 @@ def test_duplicate_title_auto_heads_need_overlap() -> None:
 		assert "duplicate_title" not in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], with_refs)
 	assert ipa._auto_head_kind("auto/update-workflows-3f2a9b1c0d4e") == "update-workflows"
 	assert ipa._auto_head_kind("auto/forward-merge-stable-111-1") == "forward-merge-stable"
-	assert ipa._auto_head_kind("auto/Odd_Branch") == "branch"
+	assert ipa._auto_head_kind("auto/Odd_Branch") == ""
 	assert ipa._auto_head_kind("feature/x") == "" and ipa._auto_head_kind("") == ""
+	# A crafted head of many all-digit 7-char segments must fail fast (no
+	# exponential backtracking), both below and above the length cap.
+	started = time.monotonic()
+	assert ipa._auto_head_kind("auto/x" + "-1111111" * 24 + "Z") == ""
+	assert ipa._auto_head_kind("auto/x" + "-1111111" * 30 + "Z") == ""
+	assert time.monotonic() - started < 2
 
 
 def test_duplicate_title_state_peer_auto_end() -> None:
@@ -2457,6 +2464,11 @@ def test_recent_titles_round_trip_auto_end() -> None:
 	rows = ipa.next_recent_titles(list(peers.values()), [bare], NOW)
 	assert rows[0].endswith(f"|5|{digest}")
 	assert any(row.endswith(f"|auto={kind_hash}|end={_iso(26)}") for row in rows)
+	# A listed PR whose head ref is unknown this run keeps its stored kind, and
+	# its end follows the current state.
+	no_head = ipa.normalize_item(HOST, _issue(1, pr=True, title=AUTO_TITLE, created_at=_iso(30), merged_at=_iso(26), closed_at=_iso(26), state="closed"))
+	kept = ipa.next_recent_titles(list(peers.values()), [no_head], NOW, _settings())
+	assert any(row.endswith(f"|1|{digest}|auto={kind_hash}|end={_iso(26)}") for row in kept)
 	# Next run: a same-title auto/ PR opened after the stored end compares only
 	# against the state peer and is not a duplicate.
 	second_item = _issue(2, pr=True, title=AUTO_TITLE, created_at=_iso(2))
