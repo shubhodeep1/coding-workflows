@@ -490,6 +490,12 @@ def test_profile_scores_are_decimal_strings_and_floats_are_refused() -> None:
 	assert tg.drop_log_lines(detail) == ["TG_GROUP_POOL_DROP kind=ambassador_shortlist reason=shape_mismatch count=1 seen=1"]
 	_, _, detail = tg.validate_proposals_detail([_profile(1, **{"$x": 1}), _profile(2, extra=deep)], "daily", "r1")
 	assert tg.drop_log_lines(detail) == ["TG_GROUP_POOL_DROP kind=user_profile_update reason=shape_mismatch count=2 seen=2"]
+	# Non-object data in a shaped kind (a bare list of ids) is a shape drop too.
+	assert tg.validate_item({"kind": "prize_candidates", "data": [1, 2]}, "daily") == "data_not_object"
+	_, _, detail = tg.validate_proposals_detail([{"kind": "prize_candidates", "data": [1, 2]}], "daily", "r1")
+	assert tg.drop_log_lines(detail) == ["TG_GROUP_POOL_DROP kind=prize_candidates reason=shape_mismatch count=1 seen=1"]
+	_, _, detail = tg.validate_proposals_detail([{"kind": "activity_nudge", "data": "gm"}], "hourly", "r1")
+	assert tg.drop_log_lines(detail) == []
 	# A float in a kind without a receiver shape is not counted.
 	_, _, detail = tg.validate_proposals_detail([_item(score=0.5)], "hourly", "r1")
 	assert tg.drop_log_lines(detail) == []

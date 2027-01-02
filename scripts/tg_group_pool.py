@@ -176,7 +176,7 @@ SHAPE_REASON = "shape_mismatch"
 EXCLUDED_ENTRY_REASON = "excluded_entry"
 DROP_LOG_PREFIX = "TG_GROUP_POOL_DROP"
 # validate_item reasons that count as a shape drop for a KIND_SHAPES kind.
-SHAPE_COUNTED_ITEM_REASONS = frozenset(("float", "int_range", "dollar_key", "too_deep", "too_large"))
+SHAPE_COUNTED_ITEM_REASONS = frozenset(("data_not_object", "float", "int_range", "dollar_key", "too_deep", "too_large"))
 
 
 class _Rejected:
@@ -743,8 +743,9 @@ def validate_proposals_detail(
 	"excluded_entry": {kind: n}}``: items that passed ``validate_item``, items
 	dropped for shape, and excluded ids removed (a dropped excluded profile
 	counts as one). An item of a ``KIND_SHAPES`` kind that ``validate_item``
-	refuses for a float, an out-of-range integer, a ``$`` key, too much
-	nesting or too many bytes counts in ``seen`` and ``shape_mismatch`` too.
+	refuses for non-object ``data``, a float, an out-of-range integer, a ``$``
+	key, too much nesting or too many bytes counts in ``seen`` and
+	``shape_mismatch`` too.
 	"""
 	seen: dict[str, int] = {}
 	shape_dropped: dict[str, int] = {}
@@ -761,10 +762,10 @@ def validate_proposals_detail(
 			# A JSON float (its 0-to-1 scores are decimal strings, decision AD-1) or
 			# an out-of-range integer (an id above 2**53-1) in a kind with a receiver
 			# shape breaks that shape: count it per kind so TG_GROUP_POOL_DROP and the
-			# all-dropped warning see it. A "$" key, too much nesting or a data object
-			# over MAX_DATA_BYTES can never reach the receiver either, so they count
-			# the same way. These reasons are only returned after the keys, kind and
-			# data object were checked.
+			# all-dropped warning see it. Non-object data, a "$" key, too much nesting
+			# or a data object over MAX_DATA_BYTES can never reach the receiver either,
+			# so they count the same way. These reasons are only returned after the
+			# keys, kind and cadence were checked.
 			if item_reason in SHAPE_COUNTED_ITEM_REASONS and item["kind"] in KIND_SHAPES:
 				seen[item["kind"]] = seen.get(item["kind"], 0) + 1
 				shape_dropped[item["kind"]] = shape_dropped.get(item["kind"], 0) + 1
