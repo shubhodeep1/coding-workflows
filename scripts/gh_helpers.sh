@@ -2893,8 +2893,9 @@ _gh_final_stderr_excerpt()
 #     analysis/workflow-optimization-2026-11-28-2.md, Refs #10290.
 #     Transient "GraphQL: Something went wrong ..." errors still retry.
 #
-# Generic HTTP 403 is deliberately NOT matched: gh_retry and
-# gh_retry_to_file check permanent failures before rate limits, and
+# Generic HTTP 403 is deliberately NOT matched: gh_retry,
+# gh_retry_to_file and gh_api_json_to_file check permanent failures
+# before rate limits, and
 # secondary rate limits / content-creation throttles also answer 403.
 #
 # Returns 0 (true) if the text indicates such a failure.
@@ -4596,7 +4597,10 @@ _safe_gh_jq()
 # Like gh_retry_to_file but additionally validates the response body
 # with `jq empty`.  If the API call succeeds but the response is not
 # valid JSON (e.g. truncated due to a network interruption), the
-# attempt is retried with exponential backoff.
+# attempt is retried with exponential backoff.  A permanent failure
+# (_is_gh_permanent_failure: 404/401/400/422, GraphQL schema errors)
+# returns 1 after one attempt with an empty outfile (BUG-001 of the
+# 2027-01-02 workflow log analysis, Refs #12932).
 #
 # Usage:
 #   tmp="$(mktemp)"
@@ -4648,6 +4652,18 @@ gh_api_json_to_file()
 			local stderr_content
 			stderr_content=$(cat "${stderr_file}" 2>/dev/null || true)
 
+			# Issue #12932 (BUG-001): same permanent-failure stop as
+			# gh_retry_to_file, checked before the rate-limit branch.
+			if _is_gh_permanent_failure "${stderr_content}"; then
+				echo "::warning::gh command failed with non-retryable error (attempt ${attempt}/${max_attempts}); not retrying: $(_gh_cmd_log_summary "$@")" >&2
+				if [ -n "${stderr_content}" ]; then
+					echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
+				fi
+				rm -f "${stderr_file}"
+				: > "${outfile}" 2>/dev/null || true
+				return 1
+			fi
+
 			if _is_gh_rate_limit "${stderr_content}"; then
 				echo "::warning::GitHub API rate limit hit (attempt ${attempt}/${max_attempts}), waiting for reset…" >&2
 				_gh_ratelimit_tg_alert
@@ -4683,7 +4699,8 @@ gh_api_json_to_file()
 # curl_gh_api — curl wrapper with rate-limit retry for GitHub API.
 #
 # Captures HTTP status code.  On 429 or 403-with-rate-limit body,
-# sleeps 30 s and retries.  Other errors use exponential backoff.
+# sleeps 30 s and retries.  HTTP 400/401/404/422 return 1 at once (no
+# retry; issue #12932, BUG-002); other errors use exponential backoff.
 # Outputs the response body on success (HTTP 2xx).
 #
 # Issue #12835: when GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS is a number and
@@ -4734,6 +4751,17 @@ curl_gh_api()
 
 		local body_content
 		body_content=$(cat "${body_file}" 2>/dev/null || true)
+
+		# Issue #12932 (BUG-002): deterministic client errors cannot be
+		# fixed by retrying. 403 (rate limit or not), 429, 5xx and 000 keep
+		# the handling below. Only the status is logged, never the body.
+		case "${http_code}" in
+			400|401|404|422)
+				echo "::warning::GitHub API curl failed HTTP ${http_code} (attempt ${attempt}/${max_attempts}); non-retryable status, not retrying" >&2
+				rm -f "${body_file}" "${header_file}"
+				return 1
+				;;
+		esac
 
 		if [ "${http_code}" = "429" ] || { [ "${http_code}" = "403" ] && _is_gh_rate_limit "${body_content}"; }; then
 			_cga_last_rate_limited=1
