@@ -2,40 +2,6 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12946,
-      "head_branch": "ai/issue-12946",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53306351954",
-      "issue_status": "merged",
-      "local_id": "semble-install-detail",
-      "phase": "ai:merged",
-      "run_id": 53306351954,
-      "run_status": "in_progress",
-      "started_at": "2027-01-02T13:50:50Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1028,
-        "total": 1032
-      },
-      "tracking_issue": 12923,
-      "wave": 2,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12946,
-      "head_branch": "ai/issue-12946",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53308465610",
-      "issue_status": "merged",
-      "local_id": "semble-install-detail",
-      "phase": "ai:merged",
-      "run_id": 53308465610,
-      "run_status": "in_progress",
-      "started_at": "2027-01-02T14:09:49Z",
-      "tracking_issue": 12923,
-      "wave": 2,
-      "workflow": "CI [pr:12952] [delta]"
-    },
-    {
       "github_issue": 12947,
       "head_branch": "ai/issue-12947",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53311367878",
@@ -45,21 +11,26 @@
       "run_id": 53311367878,
       "run_status": "in_progress",
       "started_at": "2027-01-02T14:34:46Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 12,
+        "output": 3236,
+        "total": 3248
+      },
       "tracking_issue": 12923,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-02T14:58:05Z",
+  "tick_at": "2027-01-02T15:04:35Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 1,
     "tokens": {
-      "input": 4,
-      "output": 1028,
-      "total": 1032
+      "input": 12,
+      "output": 3236,
+      "total": 3248
     },
     "tracking_issues": 2
   },
