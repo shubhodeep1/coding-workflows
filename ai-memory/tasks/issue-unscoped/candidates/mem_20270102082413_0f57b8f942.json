@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_autopilot.py:3294; .github/workflows/orchestrate_poll.yml:3969-3978 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The helper reads `PLAN_AUTOPILOT_DECISION_UNAPPLIED_HOURS` from the environment, but the `plan_autopilot` job in orchestrate_poll.yml never passes that variable, so the documented setting can't be changed through the workflow's repository variables.\n  WHY: The helper never gets a value from `vars.PLAN_AUTOPILOT_DECISION_UNAPPLIED_HOURS` and always falls back to the 48-hour default, so setting another bound or `0` does nothing, which contradicts README.md:146 (source severity MAJOR; anthropic_claude-opus-5_5 confirmed the export is missing but declined to call it a defect, citing the README row's \"no workflow wiring\" note, the \u00a78 default at line 272, and the plan grant that excludes .github/workflows).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cFirst confirm from the plan autopilot logs whether #11851's set was forwarded after 2026-12-23.\u201d\n  expected_change_site: Evidence or analysis of the plan-autopilot logs for issue #11851.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff and the review context contain no confirmation from the logs, and the PR discussion says the logs could not be checked; the code handles both forwarding paths without establishing which one happened for #11851 (source severity NIT; anthropic_claude-opus-5_5 said this is an investigation step, and that the issue's fallback is covered by the re-arm at lines 3210-3215 and the unapplied loop at lines 3297-3306).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_autopilot.py:3294 reads `PLAN_AUTOPILOT_DECISION_UNAPPLIED_HOURS` from the process environment; `.github/workflows/orchestrate_poll.yml:3969-3978` defines the `plan_autopilot` job environment but does not pass that variable. | severity=MAJOR | confidence=5\n  PROBLEM: The documented setting is not configurable through the workflow\u2019s repository variables.\n  WHY: The helper receives no value from `vars.PLAN_AUTOPILOT_DECISION_UNAPPLIED_HOURS`, so it always uses the 48-hour default. Setting the variable to another bound or `0` has no effect, contrary to README.md:146.\n- TASK_GAP\n  Requirement: \u201cFirst confirm from the plan autopilot logs whether #11851's set was forwarded after 2026-12-23.\u201d\n  Expected change site: Evidence or analysis of the plan-autopilot logs for issue #11851.\n  Evidence of absence: The PR diff and supplied review context contain no log confirmation. The PR discussion states the logs could not be checked; the code handles both forwarding paths without establishing which occurred for #11851.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "f1c7d1389abf4f8f22e31fde24974060b841b38416bf6149e6a7c0164b958484",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12903,
+    "run_id": "53270042696",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53270042696",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102082413_0f57b8f942",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12903,
+    "run_id": "53270042696"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-02T08:24:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
