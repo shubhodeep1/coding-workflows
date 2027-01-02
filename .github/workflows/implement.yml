@@ -4462,6 +4462,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          # Issue #12944: the approval comment's time bounds the /reclarify
+          # re-read below (bound only here, like "Precheck approval phase label").
+          APPROVAL_COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}
         run: |
           set -euo pipefail
           source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
@@ -4521,6 +4524,88 @@ jobs:
             echo "IMPLEMENT_ISSUE_CLOSED_MID_RUN issue=${ISSUE_NUMBER} outcome=read_failed_fail_open"
           fi
           # IMPLEMENT_ISSUE_CLOSED_MID_RUN_END
+
+          # IMPLEMENT_PLAN_REPLACED_MID_RUN_BEGIN
+          # Issue #12944: a trusted /reclarify posted after this run's /approved
+          # replaced the plan this run built. Pushing would open a PR from the
+          # outdated plan, and that open ai/issue-<N> PR then makes the newer
+          # plan's implement run skip the issue ("existing PR")
+          # (tele-funtoken-msg-scoring issue 7406 / PR 7408). When the plan was
+          # replaced: no push, no PR, and no label change (the newer clarify,
+          # plan or implement run owns the labels); the later PR steps skip
+          # through the existing IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP gate.
+          # §14 audit: ISSUE_COMMENTS_FILE is fetched in "Fetch issue comments"
+          # before the long Codex phase, so it cannot see a later /reclarify, and
+          # the issue read just above returns no comments. This is one extra GET
+          # per run, only on the push path, not --optional (the rate-limit
+          # breaker never skips it) and not paginated. Trust rule: the same as
+          # "Extract plan" (allowed bots, or OWNER/MEMBER/COLLABORATOR), as the
+          # issue asks; this is wider than clarify.yml's trigger, which needs a
+          # User-type author, so an allowed bot's /reclarify also skips the push.
+          # The command match mirrors clarify.yml's two trigger forms (issue
+          # #6630, case insensitive): /reclarify at the very start of the body,
+          # or at the start of a later line when the body has no "<!-- ai:"
+          # marker and no "To restart clarification reply:" trailer. Text that
+          # only quotes the command mid-line is ignored. Comment bodies are only parsed in jq,
+          # never echoed. Any missing input or read/parse failure fails open
+          # (push and open the PR as before).
+          plan_replaced_approval_id="${APPROVAL_COMMENT_ID:-}"
+          plan_replaced_approval_at="${APPROVAL_COMMENT_CREATED_AT:-}"
+          plan_replaced_at_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+          plan_replaced_payload=""
+          plan_replaced_result=""
+          if [ -z "${ISSUE_NUMBER:-}" ]; then
+            :
+          elif ! [[ "${plan_replaced_approval_id}" =~ ^[0-9]+$ ]] || ! [[ "${plan_replaced_approval_at}" =~ ${plan_replaced_at_re} ]]; then
+            echo "IMPLEMENT_PLAN_REPLACED_MID_RUN issue=${ISSUE_NUMBER} outcome=read_failed_fail_open reason=approval_missing"
+          else
+            if plan_replaced_payload="$(gh_api_retry "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/comments?since=${plan_replaced_approval_at}&per_page=100")"; then
+              plan_replaced_result="$(printf '%s' "${plan_replaced_payload}" | jq -r --arg approval_id "${plan_replaced_approval_id}" --arg approval_at "${plan_replaced_approval_at}" '
+                if type != "array" then error("comments payload is not an array") else . end
+                | length as $plan_replaced_total
+                | [ .[] | objects | select(
+                    ((.id | tostring) != $approval_id)
+                    and ((.created_at | type) == "string")
+                    and (
+                      (.created_at > $approval_at)
+                      or ((.created_at == $approval_at) and ((try (.id | tonumber) catch 0) > ($approval_id | tonumber)))
+                    )
+                    and ((.body // "") | if type == "string" then (ascii_downcase | . as $plan_replaced_body_lc | (startswith("/reclarify") or ((("\n" + $plan_replaced_body_lc) | contains("\n/reclarify")) and (contains("<!-- ai:") | not) and (contains("to restart clarification reply:") | not)))) else false end)
+                    and (
+                      (
+                        ((.user.type // "") == "Bot")
+                        and (((.user.login // "") as $bot_login | ["github-actions[bot]", "codex-bot[bot]"] | index($bot_login)) != null)
+                      )
+                      or (((.author_association // "") as $assoc | ["OWNER", "MEMBER", "COLLABORATOR"] | index($assoc)) != null)
+                    )
+                  ) ]
+                | "\($plan_replaced_total) \((.[0].id // "") | tostring)"
+              ' 2>/dev/null || true)"
+            fi
+            if ! [[ "${plan_replaced_result}" =~ ^[0-9]+\ [0-9]*$ ]]; then
+              echo "IMPLEMENT_PLAN_REPLACED_MID_RUN issue=${ISSUE_NUMBER} outcome=read_failed_fail_open reason=comments_read_failed"
+            else
+              plan_replaced_total="${plan_replaced_result%% *}"
+              plan_replaced_match="${plan_replaced_result#* }"
+              if [ -n "${plan_replaced_match}" ]; then
+                echo "IMPLEMENT_PLAN_REPLACED_MID_RUN issue=${ISSUE_NUMBER} outcome=skipped_pr comment_id=${plan_replaced_match}"
+                echo "::notice::Issue #${ISSUE_NUMBER} was sent back to planning (/reclarify) during the implement run; not pushing ai/issue-${ISSUE_NUMBER} or opening a PR."
+                echo "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP=true" >> "$GITHUB_ENV"
+                [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "Issue #${ISSUE_NUMBER} was sent back to planning mid-run; push and PR skipped (IMPLEMENT_PLAN_REPLACED_MID_RUN)." >> "${GITHUB_STEP_SUMMARY}" || true
+                # Close the implement phase in memory like the closed-mid-run path. Fail-open.
+                if source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/memory_helpers.sh" 2>/dev/null && type memory_record_run_event >/dev/null 2>&1; then
+                  memory_record_run_event --run-id "$(printf '%s' "${GITHUB_RUN_ID:-0}" | tr -cd '0-9')" --workflow implement --event-type phase_completed \
+                    --status skipped --message "Plan replaced mid-run (/reclarify); no push and no PR" \
+                    --issue-number "${ISSUE_NUMBER}" --actor "${GITHUB_ACTOR:-unknown}" || true
+                fi
+                exit 0
+              elif [ "${plan_replaced_total}" -ge 100 ]; then
+                # A later /reclarify may sit on page 2; fail open and say so.
+                echo "IMPLEMENT_PLAN_REPLACED_MID_RUN issue=${ISSUE_NUMBER} outcome=read_failed_fail_open reason=page_full"
+              fi
+            fi
+          fi
+          # IMPLEMENT_PLAN_REPLACED_MID_RUN_END
 
           support_checkout_root="${GITHUB_WORKSPACE}/.codex-workflow-src"
           support_checkout_main_root="${GITHUB_WORKSPACE}/.codex-workflow-src-main"
