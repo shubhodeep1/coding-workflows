@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12931_8304779527_approved",
   "issue_number": 12931,
   "metadata": {
+    "branch": "ai/issue-12931",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      ".github/workflows/workflow-log-analysis.yml",
+      "changelog.d/wfopt-2027-01-02-codex-version-parity.md",
+      "tests/test_codex_version_default_parity.py"
+    ],
+    "issue_number": 12931,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12931",
+    "pr_number": 12940,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12940",
+    "run_attempt": "1",
+    "run_id": "53284824891",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53284824891"
   },
   "run_attempt": 1,
   "run_id": "53284824891",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2027-01-02T10:33:29Z",
+  "status": "completed",
+  "timestamp": "2027-01-02T10:55:41Z",
   "workflow": "implement"
 }
