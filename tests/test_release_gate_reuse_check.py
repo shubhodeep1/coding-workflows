@@ -94,8 +94,8 @@ def _run(run_id=RUN_ID, *, sha=SHA, repo=REPO, title="Test & Mark Stable Release
 
 
 # validate-scripts is a matrix job; the jobs API reports one job per leg
-# (5 orchestrate-poll + 6 unit-tests legs since #11674).
-MATRIX_LEGS = {"validate-scripts": tuple(f"orchestrate-poll, {i}" for i in range(5)) + tuple(f"unit-tests, {i}" for i in range(6))}
+# (8 orchestrate-poll + 6 unit-tests legs since #12880; 5 + 6 from #11674).
+MATRIX_LEGS = {"validate-scripts": tuple(f"orchestrate-poll, {i}" for i in range(8)) + tuple(f"unit-tests, {i}" for i in range(6))}
 
 
 def _jobs(overrides=None, drop=()):
