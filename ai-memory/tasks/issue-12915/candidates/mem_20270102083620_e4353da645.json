@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should `genuine_score` and the 0-to-1 `components` values (`organic_ratio`, `uniqueness`, `play_activity`) be written in `user_profile_update` data, given that `_tg_genuine_unit` could not be read from here?\nChoices:\n- A: As decimal strings, for example `\"0.85\"`, with at most 4 decimal places. This keeps the float ban in `scripts/tg_group_pool.py` and matches the current daily template. Choose this only if `_tg_genuine_unit` accepts strings (for example through `Decimal(str)`). (RECOMMENDED)\n- B: As JSON numbers, for example `0.85`. The float ban would then be lifted for just these four fields of this kind, with a range check of 0 to 1 and everything else still refused.\n- C: As integers scaled to a fixed unit, for example 0 to 10000 basis points. Choose this only if `_tg_genuine_unit` divides by a known scale. Please name the scale in your answer.\nQ2: When a `prize_candidates` or `ambassador_shortlist` list has some excluded ids and some allowed ones, what should validation do? In every option, a missing or unreadable id in the list drops the whole proposal, so the check still fails closed.\nChoices:\n- A: Take the excluded entries out and keep the rest. Drop the proposal only if no entries are left. Log the number removed with a fixed reason token and no ids. (RECOMMENDED)\n- B: Drop the whole proposal if any entry is excluded. This is stricter, but one excluded member then cancels the whole day's prize list or the week's shortlist.",
+  "fingerprint": "bb70bb934496b97e9ef2f465b5f7881bc9ec146125093bb3cc8d5f14acf7822d",
+  "lineage": {
+    "issue_number": 12915,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53272762747",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53272762747",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20270102083620_e4353da645",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12915,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53272762747"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12915 needs clarification",
+  "timestamps": {
+    "created_at": "2027-01-02T08:36:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
