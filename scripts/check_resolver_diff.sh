@@ -527,25 +527,36 @@ _resolver_stacked_line_kind()
 # _resolver_stacked_scan <resolved-file> [parent-file...]
 #   Reads only; never executes the content.  Exit 0: no stacked pair.
 #   Exit 1: 1-based line number of the first stacked line on stdout.
-#   Any other exit (non-UTF-8 input, internal error): check error.
-_resolver_stacked_scan() {
+#   Any other exit (internal error, a near-copy pair too long to compare):
+#   check error.  Bytes that are not UTF-8 are kept (surrogateescape).
+_resolver_stacked_scan()
+{
 	PYTHONDONTWRITEBYTECODE=1 python3 - "$@" <<'PY'
+import collections
 import difflib
 import sys
 
 MIN_CHARS = 200
 MIN_RATIO = 0.9
+# Bounds the quadratic SequenceMatcher.ratio() cost; a pair that passes the
+# linear quick ratios with more words than this is a check error (fail closed).
+MAX_WORDS = 5000
 
 
 def bare_lines(path):
 	with open(path, "rb") as fh:
-		text = fh.read().decode("utf-8")
+		text = fh.read().decode("utf-8", "surrogateescape")
 	return [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
 
 
 def near_copy(a, b):
-	sm = difflib.SequenceMatcher(None, a.split(), b.split(), autojunk=False)
-	return sm.real_quick_ratio() >= MIN_RATIO and sm.quick_ratio() >= MIN_RATIO and sm.ratio() >= MIN_RATIO
+	a_words, b_words = a.split(), b.split()
+	sm = difflib.SequenceMatcher(None, a_words, b_words, autojunk=False)
+	if sm.real_quick_ratio() < MIN_RATIO or sm.quick_ratio() < MIN_RATIO:
+		return False
+	if max(len(a_words), len(b_words)) > MAX_WORDS:
+		raise ValueError("near-copy pair too long to compare")
+	return sm.ratio() >= MIN_RATIO
 
 
 def main():
@@ -553,9 +564,11 @@ def main():
 	parents = []
 	for parent in sys.argv[2:]:
 		try:
-			parents.append(set(bare_lines(parent)))
+			# Counts, not a set: a line stacked on an exact copy of itself is
+			# exempt only when the parent holds it twice.
+			parents.append(collections.Counter(bare_lines(parent)))
 		except Exception:
-			# An unreadable or non-UTF-8 parent gives no exemption.
+			# An unreadable parent gives no exemption.
 			continue
 	count = len(lines)
 	for i in range(count):
@@ -570,7 +583,8 @@ def main():
 		second = lines[j]
 		if len(second) < MIN_CHARS or not near_copy(first, second):
 			continue
-		if any(first in seen and second in seen for seen in parents):
+		need = 2 if first == second else 1
+		if any(seen[first] >= need and seen[second] >= 1 for seen in parents):
 			continue
 		print(i + 1)
 		return 1

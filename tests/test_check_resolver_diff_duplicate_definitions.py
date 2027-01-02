@@ -504,25 +504,46 @@ def test_long_different_lines_and_short_near_copies_pass(tmp_path: Path) -> None
 def test_stacked_lines_outside_docs_and_prompts_are_not_scanned(tmp_path: Path) -> None:
 	for rel in ("pkg/notes.py", ".github/notes.md", "prompts/sub/x.txt", "agents.md"):
 		repo, work = _setup(tmp_path / rel.replace("/", "_"))
-		body = lambda *lines: "X = 1\n" + "".join(f"# {line}\n" for line in lines)
+		def body(*lines):
+			return "X = 1\n" + "".join(f"# {line}\n" for line in lines)
 		_merge(repo, rel, base=body(LONG_BASE), ours=body(LONG_OURS), theirs=body(LONG_THEIRS))
 		result = _check(repo, work, rel, body(LONG_OURS, LONG_THEIRS))
 		assert result.returncode == 0, rel + result.stdout + result.stderr
 		assert "RESOLVER_STACKED_LINE" not in result.stderr
 
 
-def test_stacked_check_fails_closed_on_non_utf8(tmp_path: Path) -> None:
-	repo, work = _setup(tmp_path)
-	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
-	(repo / "docs/x.md").write_bytes(b"# T\n\xff\xfe broken\n")
-	_git(repo, "add", "--", "docs/x.md")
+def _check_bytes(repo: Path, work: Path, rel: str, data: bytes) -> subprocess.CompletedProcess[str]:
+	(repo / rel).write_bytes(data)
+	_git(repo, "add", "--", rel)
 	conflicted = work / "conflicted.txt"
 	touched = work / "touched.txt"
-	conflicted.write_text("docs/x.md\n", encoding="utf-8")
-	touched.write_text("docs/x.md\n", encoding="utf-8")
-	result = subprocess.run(
+	conflicted.write_text(rel + "\n", encoding="utf-8")
+	touched.write_text(rel + "\n", encoding="utf-8")
+	return subprocess.run(
 		["bash", str(CHECK_DIFF), "--conflicted-set", str(conflicted), "--touched-set", str(touched), "--repo-root", str(repo)],
 		env=_env(), text=True, capture_output=True,
 	)
+
+
+def test_stacked_check_scans_non_utf8_documents(tmp_path: Path) -> None:
+	# Bytes that are not UTF-8 do not reject the file by themselves...
+	repo, work = _setup(tmp_path / "clean")
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	result = _check_bytes(repo, work, "docs/x.md", b"# T\n\xff\xfe latin-1 text\n")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "RESOLVER_STACKED_LINE" not in result.stderr
+	# ...and stacked near copies in such a file are still found.
+	repo, work = _setup(tmp_path / "stacked")
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	data = b"# T\n\xff\n" + LONG_OURS.encode() + b"\n" + LONG_THEIRS.encode() + b"\n"
+	result = _check_bytes(repo, work, "docs/x.md", data)
 	assert result.returncode == 1, result.stdout + result.stderr
-	assert "RESOLVER_STACKED_LINE reason=stacked_line_check_error file=docs/x.md line=0" in result.stderr
+	assert "RESOLVER_STACKED_LINE reason=stacked_line file=docs/x.md line=3" in result.stderr
+
+
+def test_exact_copy_stacked_on_a_single_parent_copy_is_rejected(tmp_path: Path) -> None:
+	repo, work = _setup(tmp_path)
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	result = _check(repo, work, "docs/x.md", _doc(LONG_OURS, LONG_OURS))
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "RESOLVER_STACKED_LINE reason=stacked_line file=docs/x.md line=3" in result.stderr

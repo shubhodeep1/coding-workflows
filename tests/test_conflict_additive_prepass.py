@@ -497,6 +497,19 @@ def test_close_or_overlapping_edits_go_to_the_model(scratch, ours_edit: dict[int
 	assert "<<<<<<<" in (repo / "README.md").read_text(encoding="utf-8")
 
 
+def test_one_sided_edit_near_a_shared_edit_goes_to_the_model(scratch) -> None:
+	repo, tmp = scratch
+	base = _words(60)
+	ours = _with(base, {10: "OURS", 12: "SHARED"})
+	theirs = _with(base, {12: "SHARED", 40: "THEIRS"})
+	_make_conflict(repo, {"README.md": (_doc(base), _doc(ours), _doc(theirs))})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none word_hunks=0"]
+	assert _unmerged(repo, "README.md")
+
+
 def test_three_words_apart_is_merged(scratch) -> None:
 	repo, tmp = scratch
 	base = _words(60)
@@ -561,7 +574,8 @@ def test_windows_line_ends_and_white_space_edits_are_kept(scratch) -> None:
 def test_one_mergeable_and_one_overlapping_hunk_leaves_the_file_unmerged(scratch) -> None:
 	repo, tmp = scratch
 	first, second = _words(60), [f"other{i}" for i in range(60)]
-	doc = lambda a, b: "# T\n\n" + " ".join(a) + "\n\nMiddle.\n\nMore.\n\nText.\n\n" + " ".join(b) + "\n"
+	def doc(a, b):
+		return "# T\n\n" + " ".join(a) + "\n\nMiddle.\n\nMore.\n\nText.\n\n" + " ".join(b) + "\n"
 	_make_conflict(repo, {"README.md": (
 		doc(first, second),
 		doc(_with(first, {5: "OURS"}), _with(second, {20: "OURS"})),

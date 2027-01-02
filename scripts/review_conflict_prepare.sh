@@ -1618,10 +1618,11 @@ fi
 #     refuse, prompt files only this shape): B, O and T hold the same number
 #     of lines (at least one, none blank-only); each side is split into words,
 #     white space and line ends (joining the pieces gives the input back, at
-#     most 20000 pieces per side); the edits of O and of T against B are
+#     most 4000 pieces per side); the edits of O and of T against B are
 #     merged when no edit of one side overlaps an edit of the other and at
 #     least three unchanged words lie between them (identical edits on both
-#     sides count once); the result must hold every added piece as often as
+#     sides count once, and a one-sided edit keeps the same gap from them);
+#     the result must hold every added piece as often as
 #     its side added it, lose every removed piece, and keep B's line ends and
 #     line count. The staged hunk must equal the computed result exactly;
 #   - any other hunk leaves the whole file unmerged (all or nothing per file),
@@ -1725,7 +1726,7 @@ if mode == "verify":
 	done("result=ok" if ok else "result=fail")
 WORD_RE = re.compile(r"\r\n|\n|[^\S\r\n]+|\S+")
 WORD_GAP = 3
-WORD_TOKENS = 20000
+WORD_TOKENS = 4000
 NEWLINES = ("\r\n", "\n")
 def word_tokens(side):
 	text = "".join(side)
@@ -1759,16 +1760,18 @@ def word_merge(o_side, b_side, t_side):
 	shared = [e for e in eo if e in et]
 	only_o = [e for e in eo if e not in shared]
 	only_t = [e for e in et if e not in shared]
-	for a1, a2, _ in only_o:
-		for c1, c2, _ in only_t:
-			if a2 <= c1:
-				gap = base[a2:c1]
-			elif c2 <= a1:
-				gap = base[c2:a1]
-			else:
-				return None
-			if sum(1 for tok in gap if not tok.isspace()) < WORD_GAP:
-				return None
+	# A shared edit is an edit of both sides, so a one-sided edit must keep
+	# the gap from it too.
+	pairs = [(x, y) for x in only_o for y in only_t + shared] + [(x, y) for x in only_t for y in shared]
+	for (a1, a2, _), (c1, c2, _) in pairs:
+		if a2 <= c1:
+			gap = base[a2:c1]
+		elif c2 <= a1:
+			gap = base[c2:a1]
+		else:
+			return None
+		if sum(1 for tok in gap if not tok.isspace()) < WORD_GAP:
+			return None
 	edits = sorted(shared + only_o + only_t)
 	res, pos = [], 0
 	for i1, i2, rep in edits:
