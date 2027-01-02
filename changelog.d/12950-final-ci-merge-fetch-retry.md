@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **A final CI job no longer fails on one network error while it builds its own merge.** When GitHub does not recompute `refs/pull/<n>/merge`, `scripts/ci_final_merge_ref_fresh.sh` merges the head into the run's base itself, and the `git fetch` it needs for that now runs up to 3 times (waits 5 s and 15 s, each attempt bounded at 45 s so the `lint` job's 5-minute limit still holds). Each failed attempt prints `CI_FINAL_MERGE_REF_FETCH_RETRY pr=<n> attempt=<i> rc=<rc> error=<text>` with git's last error line, cleaned of control characters, URL user info and `::` markers, so the reason is in the log. When no earlier fetch of the step worked, the fetch still runs once and the job goes on with the checked-out merge ref as before. Seen on PR #12926, job `tests-system-python (13)`, where one failed fetch (`outcome=stale reason=merge_fetch_failed`) sent the pull request back for a second full final run.
+
+Refs #12950
