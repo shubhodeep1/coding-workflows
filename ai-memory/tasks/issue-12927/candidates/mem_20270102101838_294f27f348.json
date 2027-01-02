@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2027-01-02.md\",\"issues\":[{\"id\":\"force-tick-poll-workflow-fallback\",\"title\":\"Force-tick: fall back to ai-orchestrate-poll.yml when the default poller workflow is not found, and log FORCE_TICK_DISPATCH\",\"priority\":1},{\"id\":\"force-tick-skip-redundant-issue-read\",\"title\":\"Force-tick: skip the issues/N body read when the pulls/N read succeeded, and stop the double claim-failure warning\",\"priority\":4},{\"id\":\"prepush-repair-post-margin\",\"title\":\"Pre-push gate: leave a post-repair margin (PREPUSH_REPAIR_POST_MARGIN_SECS) so the re-run fits after a full-length repair\",\"priority\":1},{\"id\":\"memory-retrieve-read-timing\",\"title\":\"AI memory retrieve: emit read_duration_ms for the memory-branch read in AI_MEMORY_TELEMETRY\",\"priority\":3},{\"id\":\"plan-autopilot-apply-unexpected-reason\",\"title\":\"Plan autopilot apply: log PLAN_AUTOPILOT outcome=error with an unexpected_<exception> reason before re-raising\",\"priority\":3},{\"id\":\"collector-prepush-repair-outcome\",\"title\":\"Workflow log collector: record prepush_repair_outcome from the pre-push gate's final repair= token\",\"priority\":3},{\"id\":\"collector-memory-read-and-plan-autopilot-error\",\"title\":\"Workflow log collector/analyzer: add retrieve_read_duration_ms_max and plan_autopilot_error run fields\",\"priority\":3},{\"id\":\"semble-install-unavailable-reasons\",\"title\":\"Semble install: record why install is unavailable (install_reason) and aggregate it in cost_audit\",\"priority\":3},{\"id\":\"codex-version-default-parity\",\"title\":\"Align the stale CODEX_VERSION default (v0.114.0) with v0.171.0 and add a CI parity test\",\"priority\":2},{\"id\":\"gh-helpers-permanent-failure-parity\",\"title\":\"gh_helpers: stop retrying permanent failures in gh_api_json_to_file and curl_gh_api\",\"priority\":2},{\"id\":\"tg-helpers-comments-read-hardening\",\"title\":\"tg_helpers: bound _tg_newest_comments_json reads with --max-time 30 and keep the GitHub token off curl's command line\",\"priority\":3},{\"id\":\"workflow-stderr-escape-and-phase-label-warning\",\"title\":\"implement.yml / test-and-mark-stable.yml: escape raw gh stderr and warn when the ai:implementing label move fails\",\"priority\":4},{\"id\":\"sync-ai-labels-dry-run-env\",\"title\":\"sync_ai_labels.yml: bind inputs.dry_run through env instead of interpolating it into the run body\",\"priority\":5},{\"id\":\"closeout-processing-report\",\"title\":\"Close out workflow-optimization-2027-01-02.md: delete the source doc and record verdicts in the processing report\",\"priority\":9}],\"dependency_edges\":[{\"from\":\"force-tick-poll-workflow-fallback\",\"to\":\"force-tick-skip-redundant-issue-read\"},{\"from\":\"collector-prepush-repair-outcome\",\"to\":\"collector-memory-read-and-plan-autopilot-error\"},{\"from\":\"force-tick-poll-workflow-fallback\",\"to\":\"closeout-processing-report\"},{\"from\":\"force-tick-skip-redundant-issue-read\",\"to\":\"closeout-processing-report\"},{\"from\":\"prepush-repair-post-margin\",\"to\":\"closeout-processing-report\"},{\"from\":\"memory-retrieve-read-timing\",\"to\":\"closeout-processing-report\"},{\"from\":\"plan-autopilot-apply-unexpected-reason\",\"to\":\"closeout-processing-report\"},{\"from\":\"collector-prepush-repair-outcome\",\"to\":\"closeout-processing-report\"},{\"from\":\"collector-memory-read-and-plan-autopilot-error\",\"to\":\"closeout-processing-report\"},{\"from\":\"semble-install-unavailable-reasons\",\"to\":\"closeout-processing-report\"},{\"from\":\"codex-version-default-parity\",\"to\":\"closeout-processing-report\"},{\"from\":\"gh-helpers-permanent-failure-parity\",\"to\":\"closeout-processing-report\"},{\"from\":\"tg-helpers-comments-read-hardening\",\"to\":\"closeout-processing-report\"},{\"from\":\"workflow-stderr-escape-and-phase-label-warning\",\"to\":\"closeout-processing-report\"},{\"from\":\"sync-ai-labels-dry-run-env\",\"to\":\"closeout-processing-report\"},{\"from\":\"prepush-repair-post-margin\",\"to\":\"collector-prepush-repair-outcome\"},{\"from\":\"codex-version-default-parity\",\"to\":\"collector-prepush-repair-outcome\"},{\"from\":\"codex-version-default-parity\",\"to\":\"semble-install-unavailable-reasons\"},{\"from\":\"collector-prepush-repair-outcome\",\"to\":\"memory-retrieve-read-timing\"},{\"from\":\"collector-prepush-repair-outcome\",\"to\":\"semble-install-unavailable-reasons\"},{\"from\":\"memory-retrieve-read-timing\",\"to\":\"workflow-stderr-escape-and-phase-label-warning\"},{\"from\":\"collector-memory-read-and-plan-autopilot-error\",\"to\":\"memory-retrieve-read-timing\"},{\"from\":\"collector-memory-read-and-plan-autopilot-error\",\"to\":\"semble-install-unavailable-reasons\"}]}",
+  "fingerprint": "593eda031cf12aabb5ec4344fe41ec1928822c921648f7138c7e24cade324020",
+  "lineage": {
+    "issue_number": 12927,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53282395138",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53282395138",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20270102101838_294f27f348",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12927,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53282395138"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2027-01-02.md' into 14 issues (tracking #12927)",
+  "timestamps": {
+    "created_at": "2027-01-02T10:18:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
