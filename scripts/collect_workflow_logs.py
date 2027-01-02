@@ -1687,8 +1687,10 @@ class _CollectorReserveGuard:
     Input: the collector's existing token and the reserve floor. Cost: one
     gh api rate_limit call per refresh() (free against the REST limit) plus,
     when GITHUB_REPOSITORY is set, one GET repos/<repo> header read (one core
-    call; the lower remaining count wins, issue #11866); with
-    reserve 0 there are no calls and no log line. Fail open: any read or
+    call; the lower remaining count wins, issue #11866; skipped when
+    rate_limit is already below the reserve or
+    GH_CORE_BUDGET_HEADER_READ_ENABLED=false, so remaining is then the
+    rate_limit count alone); with reserve 0 there are no calls and no log line. Fail open: any read or
     parse failure caches None, so below_reserve() stays False.
     """
 
