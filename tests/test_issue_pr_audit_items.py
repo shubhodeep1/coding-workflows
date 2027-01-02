@@ -709,3 +709,88 @@ def test_retried_history_pages_are_charged_every_attempt(tmp_path: Path) -> None
 	lines, _ = _run(_workdir(tmp_path, blocked), transport)
 	assert len([get for get in transport.gets if "/comments?" in get]) == 5
 	assert "ISSUE_PR_AUDIT_ACT op=history reads=5 capped=0 failed=5 pages=15" in lines
+
+
+# --- plan-decision operator steps (#12895) -----------------------------------------
+
+
+def _decision_body(questions: str, waiting: str = "none. The next audit applies these decisions.", marker: bool = True) -> str:
+	lines = [
+		"The plan autopilot could not refresh `docs/plans/x.md` without a decision.",
+		"",
+		f"Waiting for you: {waiting}",
+		"",
+		"## Questions",
+		"",
+		questions,
+		"",
+	]
+	if marker:
+		lines.append("<!-- ai:plan-decision:v1 plan=docs/plans/x.md -->")
+	return "\n".join(lines)
+
+
+def _decision_entry(number: int, body: str) -> dict:
+	entry = _entry(number, labels=["ai:plan-decision"])
+	entry.update({"trusted_author": True, "body": body})
+	return entry
+
+
+def test_operator_step_skipped_for_plan_decision_without_owner_question(tmp_path: Path) -> None:
+	q2 = "Q2: Which gate? A) one B) two (RECOMMENDED)"
+	waits_q2 = "Q2 (funds, trading behaviour, keys, wallets or accounts)."
+	cases = (
+		# Every question auto-decided: nothing waits for the owner.
+		("no_wait", _decision_body(q2), {"title": "Answer plan decision Q2", "instructions": "Reply `Q2: B`."}, True),
+		# The step names Q9; the whole body asks only Q2.
+		("missing_qid", _decision_body(q2, waiting=waits_q2), {"title": "Answer plan decision Q9", "instructions": "Reply `Q9: A`."}, True),
+		# The step names the question the body waits on: proceeds as before.
+		("real_qid", _decision_body(q2, waiting=waits_q2), {"title": "Answer plan decision Q2", "instructions": "Reply `Q2: B`."}, False),
+		# A cut body (no marker line) cannot prove Q9 is missing: proceeds.
+		("cut_body", _decision_body(q2, waiting=waits_q2, marker=False), {"title": "Answer plan decision Q9", "instructions": "Reply `Q9: A`."}, False),
+	)
+	for name, body, step, skipped in cases:
+		entry = _decision_entry(7, body)
+		work = _workdir(tmp_path / name, [entry], [_action(entry, kind="operator_step", category="operator_action", cause="", step=dict(step, placeholder=""))])
+		transport = FakeTransport()
+		runner = FakeRunner()
+		lines, result = _run(work, transport, runner=runner)
+		row = result["items"][-1]
+		if skipped:
+			assert (row["outcome"], row["reason"]) == ("skipped", "no_owner_question"), name
+			assert f"ISSUE_PR_AUDIT_ACT op=operator_step item={entry['display']} outcome=skipped reason=no_owner_question" in lines, name
+			# No tracker write and no comment. The one comment listing is the resume
+			# pass's (no hold marker in the digest window), never a second read.
+			assert transport.posts == [] and runner.calls == [], name
+			assert [get for get in transport.gets if "/comments?" not in get] == [], name
+			assert len([get for get in transport.gets if "/comments?" in get]) <= 1, name
+		else:
+			assert row["reason"] != "no_owner_question", name
+			assert len(runner.calls) == 1, name
+
+
+def test_plan_decision_step_guard_ignores_untrusted_redacted_and_unlabelled(tmp_path: Path) -> None:
+	body = _decision_body("Q2: Which gate? A) one B) two (RECOMMENDED)")
+	step = {"title": "Answer plan decision Q9", "instructions": "Reply.", "placeholder": ""}
+	variants = {
+		"untrusted": dict(_decision_entry(7, body), trusted_author=False),
+		"unlabelled": dict(_decision_entry(7, body), labels=["ai:needs-human"]),
+		"pr": dict(_decision_entry(7, body), is_pr=True),
+	}
+	for name, entry in variants.items():
+		assert items._plan_decision_no_owner_question(entry, step) is False, name
+	redacted = _entry(7, CONSUMER, labels=["ai:plan-decision"], redacted=True)
+	redacted.update({"trusted_author": True, "body": body})
+	assert items._plan_decision_no_owner_question(redacted, step) is False
+	assert items._plan_decision_no_owner_question(_decision_entry(7, body), step) is True
+
+
+def test_no_wait_line_matches_the_plan_autopilot_text() -> None:
+	"""#12895: the audit's copy of the decision_body line must not drift."""
+	spec = importlib.util.spec_from_file_location("plan_autopilot_for_no_wait_line", REPO_ROOT / "scripts" / "plan_autopilot.py")
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	sys.modules[spec.name] = module
+	spec.loader.exec_module(module)
+	body = module.decision_body("docs/plans/x.md", "Q1: A?\nA) x (RECOMMENDED)\nB) y\n", {"decided": ["Q1"], "waiting": []})
+	assert ipa.PLAN_DECISION_NO_WAIT_LINE in body.splitlines()

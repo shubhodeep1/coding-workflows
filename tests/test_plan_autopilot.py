@@ -3041,3 +3041,122 @@ def test_gate_does_not_close_when_pr_changes_during_conflict_check(tmp_path: Pat
 		out = pa.run_gate("o/r", _workdir(tmp_path / f"changed{index}"), 24, NOW)
 		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", False), changed
 		assert _writes(fake) == [] and len(reads) == 2
+
+
+# --- issue #12895: complete auto answer sets that are never applied ------------------
+
+
+def _unapplied_state(entry: dict[str, Any], **result: Any) -> dict[str, Any]:
+	return {
+		"audit": {"result": _result(**result)},
+		"collect": {"decision_issues": {PLAN_A: entry}, "collected_at": pa._iso(NOW), "asked_questions": {}, "answers": [PLAN_A]},
+	}
+
+
+def test_auto_complete_set_unapplied_past_bound_logs_and_rearms(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.DECISION_UNAPPLIED_ENV, raising=False)
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	forwarded = pa._iso(NOW - dt.timedelta(hours=49))
+	entry = {"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z", pa.AUTO_FORWARDED_FIELD: forwarded}
+	out = pa.run_decisions("o/r", _unapplied_state(entry))
+	line = f"{pa.DECISION_LOG_PREFIX} outcome=unapplied reason=auto_complete_not_applied plan={PLAN_A} issue=3"
+	assert capsys.readouterr().out.count(line) == 1
+	kept = out["decision_issues"][PLAN_A]
+	assert kept["comments"] == -1 and out["unapplied"] == [PLAN_A]
+	assert kept[pa.AUTO_FORWARDED_FIELD] == forwarded and kept[pa.AUTO_UNAPPLIED_LOGGED_FIELD] == pa._iso(NOW)
+	assert not [c for c in fake.calls if c[0] != "GET"]
+	# Within the bound of the last line: nothing is logged again.
+	monkeypatch.setattr(pa, "_now", lambda: NOW + dt.timedelta(hours=10))
+	again = pa.run_decisions("o/r", _unapplied_state(dict(kept)))
+	assert again["unapplied"] == [] and "outcome=unapplied" not in capsys.readouterr().out
+	# One bound later it is logged once more.
+	monkeypatch.setattr(pa, "_now", lambda: NOW + dt.timedelta(hours=49))
+	later = pa.run_decisions("o/r", _unapplied_state(dict(kept)))
+	assert later["unapplied"] == [PLAN_A] and capsys.readouterr().out.count(line) == 1
+	# Inside the bound, a forged future timestamp or the bound off: nothing.
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	for stamp in (pa._iso(NOW - dt.timedelta(hours=47)), pa._iso(NOW + dt.timedelta(hours=100)), "garbage"):
+		out = pa.run_decisions("o/r", _unapplied_state(dict(entry, **{pa.AUTO_FORWARDED_FIELD: stamp})))
+		assert out["unapplied"] == [], stamp
+	monkeypatch.setenv(pa.DECISION_UNAPPLIED_ENV, "0")
+	assert pa.run_decisions("o/r", _unapplied_state(dict(entry)))["unapplied"] == []
+	assert "outcome=unapplied" not in capsys.readouterr().out
+
+
+def test_refused_auto_set_never_logs_unapplied(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.DECISION_UNAPPLIED_ENV, raising=False)
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 77}}))
+	forwarded = pa._iso(NOW - dt.timedelta(hours=60))
+	refused = {"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z", "auto_refused": True, pa.AUTO_FORWARDED_FIELD: forwarded}
+	out = pa.run_decisions("o/r", _unapplied_state(refused))
+	assert out["unapplied"] == [] and "outcome=unapplied" not in capsys.readouterr().out
+	# Asked again with the same questions after the set was forwarded: refused,
+	# so the timer is cleared.
+	entry = {"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z", pa.AUTO_FORWARDED_FIELD: forwarded}
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	state = _decisions_state(AUTO_Q, entry=entry, asked=asked, answers=[PLAN_A])
+	out = pa.run_decisions("o/r", state)
+	kept = out["decision_issues"][PLAN_A]
+	assert out["unapplied"] == [] and pa.AUTO_FORWARDED_FIELD not in kept and kept.get("auto_refused") is True
+	assert "outcome=unapplied" not in capsys.readouterr().out
+
+
+def test_reasked_same_questions_keep_the_unapplied_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 77}}))
+	forwarded = pa._iso(NOW - dt.timedelta(hours=5))
+	entry = {"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z", pa.AUTO_FORWARDED_FIELD: forwarded}
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	kept = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry=entry, asked=asked))["decision_issues"][PLAN_A]
+	assert kept[pa.AUTO_FORWARDED_FIELD] == forwarded
+	changed = pa.run_decisions("o/r", _decisions_state(AUTO_Q, entry=dict(entry), asked="Q1: something else"))["decision_issues"][PLAN_A]
+	assert pa.AUTO_FORWARDED_FIELD not in changed
+
+
+def test_collect_stamps_the_first_forward_of_a_complete_auto_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	out = _collect_with(monkeypatch, tmp_path / "one", AUTO_Q, [_auto_comment(AUTO_Q)])
+	assert out["decision_issues"][PLAN_A][pa.AUTO_FORWARDED_FIELD] == out["collected_at"]
+	issue_body = pa.decision_body(PLAN_A, AUTO_Q)
+	comments = [_auto_comment(AUTO_Q)]
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 1, "body": issue_body}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": comments, "GET repos/o/r/issues": listing}))
+	earlier = "2026-11-20T00:00:00Z"
+	for name, number, expected in (("keep", 3, earlier), ("replaced", 9, None)):
+		prior = {"decision_issues": {PLAN_A: {"number": number, "comments": -1, "asked_at": "2026-11-24T00:00:00Z", "auto_comment_id": 77,
+			pa.AUTO_FORWARDED_FIELD: earlier, pa.AUTO_UNAPPLIED_LOGGED_FIELD: earlier}}}
+		got = pa.run_collect("o/r", _workdir(tmp_path / name), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+		seen = got["decision_issues"][PLAN_A]
+		# A replaced issue starts clean: nothing from the old issue is carried.
+		assert seen.get(pa.AUTO_FORWARDED_FIELD) == expected, name
+		assert (pa.AUTO_UNAPPLIED_LOGGED_FIELD in seen) is (expected is not None), name
+	# While a human-only question is open the set is incomplete: the timer stops.
+	waiting = _collect_with(monkeypatch, tmp_path / "two", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN)])
+	assert pa.AUTO_FORWARDED_FIELD not in waiting["decision_issues"][PLAN_A]
+
+
+def test_decision_unapplied_hours_validation(capsys: pytest.CaptureFixture[str]) -> None:
+	assert pa.decision_unapplied_hours_from_env("0") == 0
+	assert pa.decision_unapplied_hours_from_env("720") == 720
+	assert pa.decision_unapplied_hours_from_env("") == 48 and pa.decision_unapplied_hours_from_env(None) == 48
+	assert capsys.readouterr().out == ""
+	assert pa.decision_unapplied_hours_from_env("721") == 48
+	assert pa.decision_unapplied_hours_from_env("abc") == 48
+	assert "::warning::PLAN_AUTOPILOT_DECISION_UNAPPLIED_HOURS is invalid (configured='abc'; must be an integer 0-720); using 48." in capsys.readouterr().out
+
+
+def test_status_report_lists_decisions_not_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.DECISION_UNAPPLIED_ENV, raising=False)
+	forwarded = pa._iso(NOW - dt.timedelta(hours=50))
+	stuck = {"number": 3, "comments": -1, pa.AUTO_FORWARDED_FIELD: forwarded}
+	report = pa.render_report({"gate": {}, "decisions": {"decision_issues": {PLAN_A: stuck}}}, "no_change", "x", {}, NOW)
+	assert "## Decisions not applied" in report
+	assert f"- `{PLAN_A}` — #3: auto answers forwarded since {forwarded}, not applied yet" in report
+	for entry in (dict(stuck, auto_refused=True), dict(stuck, **{pa.AUTO_FORWARDED_FIELD: pa._iso(NOW - dt.timedelta(hours=2))}), {"number": 3}):
+		report = pa.render_report({"gate": {}, "decisions": {"decision_issues": {PLAN_A: entry}}}, "no_change", "x", {}, NOW)
+		assert "## Decisions not applied" not in report
