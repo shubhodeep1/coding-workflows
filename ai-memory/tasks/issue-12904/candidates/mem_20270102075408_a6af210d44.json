@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the pipeline should this issue improve?\nChoices:\nA) The clarify or plan phase (`ai-clarify.yml`, `prompts/mode-clarify.txt`, `prompts/mode-plan.txt`)\nB) The implement phase, or review/autofix (`review_autofix.yml`, scripts `review_autofix_step_*.sh`)\nC) The orchestrator or poller (`orchestrate_poll.yml`, `scripts/orchestrate_poll_process.sh`)\nD) Documentation only (README.md, `docs/`). Please name the file and section in your `/answer`.\nE) Something else. Please give the file path or workflow name in your `/answer`. (RECOMMENDED)\nF) Build nothing; close this issue as not planned. The request was too vague to act on.\nQ2: What is wrong now, and how would you know it is fixed?\nChoices:\nA) A failure you can see: a failing run, a wrong label or a wrong comment. Please give the run ID or issue/PR link and the result you expected. (RECOMMENDED)\nB) Too slow or too costly: runner minutes, API calls or model tokens. Please give the metric and the target.\nC) Confusing output or docs. Please quote the text and the wording you want instead.\nD) A new capability. Please describe the behavior and what starts it.",
+  "fingerprint": "ffcf1e6edb815872ca7e5fc87056e3c764d5439256d1df2bc99bb7caf9531860",
+  "lineage": {
+    "issue_number": 12904,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53268273773",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53268273773",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20270102075408_a6af210d44",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12904,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53268273773"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12904 needs clarification",
+  "timestamps": {
+    "created_at": "2027-01-02T07:54:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
