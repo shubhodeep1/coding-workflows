@@ -440,7 +440,9 @@ Overlap with the report above: the force-tick workflow-name default (`orchestrat
     - Each workflow step then parses the `::error::… run #N timed out` line and repeats both calls: a jobs read at line 3296 and a cancel POST at line 3311.
     - Current: 2 jobs reads + 2 cancel POSTs per timed-out dispatch, in 5 steps. Proposed: 1 + 1.
     - Caveat: the job checks out scripts at `ref: main` (line 3191). If a workflow ever runs with an older watcher copy that lacks the in-script cancel, the duplicate is its only cancel. The guard comment at line 3266 suggests that compatibility is deliberately maintained. [NEEDS VERIFICATION]
-  - **Recommended fix:** delete the workflow-side jobs read and cancel (lines 3294-3316 and their four twins). Keep only the runner-wait exit branch (lines 3322-3329). The watcher's `DISPATCH_WATCH_RESULT` line (script line 1386) already carries `jobs=` and `queued_without_runner=`. No batching helper is needed; this is pure removal.
+  - **Recommended fix:** split the finding in two halves, and do not apply the removal as a single change.
+    - **Jobs-read half:** apply REUSE-003 (API Call Consolidation section). It reads `jobs=` and `queued_without_runner=` from the watcher's `DISPATCH_WATCH_RESULT` line (script line 1386), keeps the `::warning::Timed-out child run #… jobs=… queued_without_runner=…` text byte-identical, and falls back to the current read when the line is missing.
+    - **Cancel half: `RISKY_SKIP`, manual design review required.** Keep the workflow-side cancel (line 3311 and its four twins). `tests/test_test_and_mark_stable_dispatch_watch_timeout_cancel.py:396-407` pins two cancels plus the warning line. The `--max-runner-wait-secs` guard at line 3266 shows that older watcher copies are still supported, and for those copies the workflow cancel is the only one, so removing it can orphan a timed-out child (#9532).
 
 - **API-002** — `scripts/unblock_judge.sh:2694-2708` (`unblock_run_ops`, `add_labels`)
   - **Severity:** Low · **Category:** `api-batching`
@@ -495,7 +497,12 @@ Overlap with the report above: the force-tick workflow-name default (`orchestrat
 - **DUP-001** — `.github/workflows/test-and-mark-stable.yml`, the `DW_TIMEOUT_*` block, anchors at lines 2780, 2918, 3030, 3301 and 3813 (the full copy is lines 3286-3332)
   - **Severity:** Medium · **Category:** `duplication`
   - **Description:** About 45 lines (timeout run-id parse, jobs read, cancel-switch parse, cancel, runner-wait exit) are pasted into 5 dispatch steps, roughly 10 KB of workflow bytes. Most of it duplicates the watcher itself (API-001).
-  - **Recommended fix:** after API-001, the only remaining logic is the exit decision. Move it into `dispatch_and_watch_workflow_run.sh` as a new mode, `--step-exit <log_file> <rc>`, alongside the existing `--cancel-issue-runs` mode at lines 975 and 1008-1011. It would implement lines 3322-3329: print the runner-wait warning and exit 0, otherwise exit `<rc>`.
+  - **Recommended fix:** do not make this depend on removing the workflow-side cancel; that half of API-001 is `RISKY_SKIP`. Move the whole block, the cancel included, into `dispatch_and_watch_workflow_run.sh` as a new mode, `--step-exit <log_file> <rc>`, alongside the existing `--cancel-issue-runs` mode at lines 975 and 1008-1011. The mode would do four things:
+    - the timeout run-id parse;
+    - the jobs read, or REUSE-003's log parse, keeping the `::warning::Timed-out child run #…` text byte-identical;
+    - the `DW_TIMEOUT_CANCEL` / `DISPATCH_WATCH_CANCEL_ON_TIMEOUT` switch and the cancel POST, so the second cancel that `tests/test_test_and_mark_stable_dispatch_watch_timeout_cancel.py:396-407` pins stays;
+    - the runner-wait exit at lines 3322-3329: print the warning and exit 0, otherwise exit `<rc>`.
+    - [NEEDS VERIFICATION] The mode lives in the watcher script, so an older watcher copy would lack it. Callers must keep the `grep -q` capability guard pattern from line 3266, with the current inline block as the fallback.
     - Signature: `dispatch_watch_step_exit()` with `log_file="$1"` and `rc="$2"`.
     - Callers: the 5 steps above, each reduced to `… | tee "${DW_TIMEOUT_LOG}" || DW_TIMEOUT_RC=$?; bash ./scripts/dispatch_and_watch_workflow_run.sh --step-exit "${DW_TIMEOUT_LOG}" "${DW_TIMEOUT_RC}"`.
 
@@ -604,7 +611,11 @@ I could not measure byte counts exactly with read-only tools. The estimates belo
   - **Severity:** Low · **Category:** `tech-debt`
   - **Description:** Neither the wrapper (scheduled with `cron: "0 3 1 * *"`, plus `workflow_dispatch` with trim and restore inputs) nor the reusable job defines `concurrency:`. A manual trim or restore dispatch that overlaps the monthly run starts two 20-minute jobs that race leased force-pushes. `scripts/ai_memory_history_trim.py:312-322` (`--force-with-lease`) keeps the data safe, but the losing run spends its runner slot for nothing.
     - Jobs per event: 1 before and 1 after. Overlapping runs go from 2 concurrent jobs to 1 running plus 1 queued.
-  - **Recommended fix:** add `concurrency: { group: ai-memory-maintenance-${{ github.repository }}, cancel-in-progress: false }` at job level in `memory_maintenance.yml`. It must stay `false` because the job writes state (§26). The time limit is unchanged at 20 minutes, and nobody is waiting on the result.
+  - **Recommended fix:** `NEEDS_VERIFICATION`; do not add a plain concurrency group. The release gate waits on this workflow: the `dispatch_memory_maintenance` step in `test-and-mark-stable.yml` (lines 2972-3014) dispatches `internal-memory-maintenance.yml` with `--registration-timeout-secs 900` and `--completion-timeout-secs 2400`.
+    - `tests/test_memory_maintenance_contract_noop.py:158` budgets registration plus one child run (900 + 20 × 60 < 2400). A gate child queued behind a 20-minute maintenance run needs up to 1200 s of waiting plus 1200 s of its own run, which exceeds the 2400 s watch and fails the gate.
+    - A concurrency group keeps only one pending run and cancels an older pending run when a newer one arrives, whatever `cancel-in-progress` says. A second dispatch could therefore cancel the gate's pending child.
+    - Any design must keep the gate's dispatch out of the serialised group (for example, a group key that includes the run id for `workflow_dispatch` runs without `history_trim` / `history_restore`). Otherwise it must raise the gate's completion budget and the test's hierarchy together, while keeping `timeout-minutes: 97` and the §24 size limits intact.
+    - Any group must keep `cancel-in-progress: false`, because the job writes state (§26).
 
 - **DEBT-002** — `.github/workflows/internal-memory-maintenance.yml:10-18` vs `.github/workflows/memory_maintenance.yml:4-12` and `532-533`
   - **Severity:** Low · **Category:** `tech-debt`
@@ -622,9 +633,9 @@ I could not measure byte counts exactly with read-only tools. The estimates belo
 | Critical | 0 | — |
 | High | 0 | — |
 | Medium | 8 | BUG-001, BUG-002, BUG-003, API-001, DUP-001, EXPR-001, EXPR-002, EXPR-004 |
-| Low | 24 | BUG-004, BUG-005, BUG-006, SEC-001, SEC-002, API-002, API-003, API-004, API-005, API-006, API-007, API-008, DUP-002, DUP-003, DUP-004, DUP-005, DUP-006, EXPR-003, DEAD-001, CONSIST-001, CONSIST-002, CONSIST-003, SHELL-001, SHELL-002, DEBT-001, DEBT-002 |
+| Low | 26 | BUG-004, BUG-005, BUG-006, SEC-001, SEC-002, API-002, API-003, API-004, API-005, API-006, API-007, API-008, DUP-002, DUP-003, DUP-004, DUP-005, DUP-006, EXPR-003, DEAD-001, CONSIST-001, CONSIST-002, CONSIST-003, SHELL-001, SHELL-002, DEBT-001, DEBT-002 |
 
-Correction to the Low row: it lists 26 IDs, not 24. The total is 34 findings: 0 Critical, 0 High, 8 Medium and 26 Low.
+Total: 34 findings (0 Critical, 0 High, 8 Medium, 26 Low). The cancel half of API-001 and the DEBT-001 concurrency group need design review before implementation (see each entry).
 
 #### 6B. Estimated Remediation Scope
 
@@ -669,7 +680,8 @@ No net-new findings. The existing candidates (API-002, API-003, API-004, API-006
     288		if ! issue_body="$(_force_tick_fetch_issue_body "${REPOSITORY}" "${ISSUE_NUMBER}")"; then
     ```
 - **Proposed fix:**
-  - Guard the second block at line 286 with `[ "${pr_lookup_failed}" = "true" ] || [ -z "${pr_json}" ]`, so `issues/N` is read only when the PR read failed or returned nothing.
+  - Append the guard after the two existing conditions on line 286: `if [ -z "${TRACKING_ISSUE}" ] && [ -n "${ISSUE_NUMBER}" ] && { [ "${pr_lookup_failed}" = "true" ] || [ -z "${pr_json:-}" ]; }; then`. Then `issues/N` is read only when the PR read failed or returned nothing.
+  - Use `${pr_json:-}`. The script runs under `set -euo pipefail` (line 3), and `pr_json` is assigned only inside the first block (line 275), so a caller that passes `--tracking-issue` would otherwise abort on an unbound variable.
   - Leave the helpers, the extractors and the messages at lines 298-304 unchanged.
   - Add a one-line §15 comment: the PR body was already scanned with the same regex.
 - **Safety rationale:**
