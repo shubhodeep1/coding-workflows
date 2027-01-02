@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/tg_group_pool.py:754-763 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: In `validate_proposals_detail`, a `user_profile_update` whose scores are JSON numbers (e.g. `\"genuine_score\": 0.82`) is rejected by `validate_item` with the `float` reason before it is counted in `seen[kind]` or `shape_dropped[kind]`, so it is dropped with no per-kind count.\n  WHY: A model will likely write 0-to-1 scores as JSON numbers, so every profile gets dropped while the log shows only `kept=0 dropped=N`. No `TG_GROUP_POOL_DROP kind=user_profile_update` line, `::warning::` or `- shape:` summary appears (tg_group_pool.sh lines 411-412 never fire), the run stays green and `tg_user_profiles` stays empty. This breaks issue #12915 requirements 2 and 5.\n- scripts/tg_group_pool.py:755-762; scripts/tg_group_pool.sh:407-412 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: `seen` leaves out items rejected by `validate_item`, but the shell compares the shape-drop count to `seen` to decide whether every item of a kind was dropped for shape.\n  WHY: With one profile dropped by the generic float check and one dropped for shape, the shell warns that every user_profile_update item (n=1) was dropped for a shape mismatch, which understates and misattributes the drops. Both reviewers rated this NIT.\n- scripts/tg_group_pool.py:160-164 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The bare-domain check in `TRIVIA_LINK_RE` (used by `_shape_trivia_fact`, lines 476-483) knows only a fixed set of TLDs, so a trivia question containing a bare domain such as example.ai passes validation.\n  WHY: The hourly prompt forbids links, but the validator emits such a question instead of dropping it. anthropic_claude-opus-5_5 explicitly did not adopt this because the receiver still rejects links.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cmoderation_audit\u201d has `suggested_action` from `TG_MOD_AUDIT_SUGGESTED_ACTIONS`, and validation drops items that do not match the kind\u2019s exact shape.\n  expected_change_site: `_shape_moderation_audit` in `scripts/tg_group_pool.py`, with rejected-action coverage in `tests/test_tg_group_pool.py`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `_shape_moderation_audit` at lines 491-507 checks `suggested_action` only against `MOD_ACTION_TOKEN_RE` and does not check membership in `TG_MOD_AUDIT_SUGGESTED_ACTIONS`. The tests do not cover a syntactically valid but unsupported action. anthropic_claude-opus-5_5 declined to flag this because the set is defined in the caller repo and the receiver enforces it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/tg_group_pool.py:`validate_proposals_detail`, lines 754-763 (also `UNIT_DECIMAL_RE` at line 172, `_shape_unit_decimal`, `validate_item` at line 375 `_check_value(data, 1)`) | severity=MAJOR | confidence=4\n  PROBLEM: A `user_profile_update` with JSON-number scores fails `validate_item` with `float` before it is counted in `seen` or `shape_dropped`, so it is dropped with no per-kind count.\n  WHY: Every profile can be dropped silently: no `TG_GROUP_POOL_DROP` line and no warning from `tg_group_pool.sh` lines 411-412, so the run stays green and `tg_user_profiles` stays empty. Minimal fix: count float rejections for kinds in `KIND_SHAPES` in both `seen[kind]` and `shape_dropped[kind]`, and add a float-score case to `test_all_of_a_kind_dropped_for_shape_warns`. Also restated as a HARDENING_SUGGESTION (about 5 lines; HARDENING_RISK_SCORE: 3). (2 related items)\n- scripts/tg_group_pool.py, scripts/tg_group_pool.sh:`validate_proposals_detail` lines 755-762, and the comparison `BASH_REMATCH[3] = BASH_REMATCH[4]` in `tg_group_pool.sh` at lines 411-412 | severity=NIT | confidence=4\n  PROBLEM: Same root cause as above: one float-score profile goes uncounted and one wrong-key profile is counted, so the shell warns \"every user_profile_update item (n=1) was dropped\" although two profiles were produced.\n  WHY: The warning and the step-summary line understate how many profiles were dropped. The same fix resolves this.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/tg_group_pool.py:TRIVIA_LINK_RE at lines 160-164; _shape_trivia_fact at lines 476-483. | severity=NIT | confidence=5\n  PROBLEM: The bare-domain check recognizes only a fixed set of TLDs, so a trivia question with a bare domain such as example.ai passes.\n  WHY: The prompt forbids links, but the validator emits the question instead of dropping it.\n- scripts/tg_group_pool.py; scripts/tg_group_pool.sh:validate_proposals_detail at lines 755-762; warning comparison at scripts/tg_group_pool.sh lines 407-412. | severity=NIT | confidence=5\n  PROBLEM: `seen` leaves out items rejected by validate_item, but the shell compares the shape-drop count to `seen`.\n  WHY: One profile failing generic validation plus one failing the shape check produces a false \"every profile was dropped for a shape mismatch\" warning.\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \u201cmoderation_audit\u201d has `suggested_action` from `TG_MOD_AUDIT_SUGGESTED_ACTIONS`, and validation drops items that do not match the kind\u2019s exact shape.\n  Expected change site: `_shape_moderation_audit` in `scripts/tg_group_pool.py`, with rejected-action coverage in `tests/test_tg_group_pool.py`.\n  Evidence of absence: `_shape_moderation_audit` at lines 491-507 checks `suggested_action` only against `MOD_ACTION_TOKEN_RE`, not membership in `TG_MOD_AUDIT_SUGGESTED_ACTIONS`. The tests do not cover a syntactically valid unsupported action.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "e10215334ce4f5742eadde3981de9d88ac3890053df9997f0daa00f6f33ccc3a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12919,
+    "run_id": "53279221555",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53279221555",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102095217_4092aca21d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12919,
+    "run_id": "53279221555"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T09:52:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
