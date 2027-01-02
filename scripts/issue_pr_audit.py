@@ -1474,25 +1474,45 @@ def _forward_merge_overlap(item: dict[str, Any], peer: dict[str, Any]) -> bool:
 def _acceptance_unmet_exempt(item: dict[str, Any], detail: dict[str, Any] | None, settings: dict[str, Any]) -> bool:
 	"""Whether a merged ``ai:acceptance-unmet`` PR merged green on purpose (AUD-005, #12596).
 
-	True only when all hold: the repository is not redacted (D7: a private
-	item's body never shapes its public signals); the author is trusted (the
+	Public repositories: True only when all hold: the author is trusted (the
 	body is author-controlled, so anyone could type the gate line); the check
 	rollup is exactly ``SUCCESS``; and the pre-push gate's caused-failure count
-	is ``0``. The rollup is the last commit's, read at audit time like
-	``merged_checks_failing`` (AUD-003), not at merge time. A missing or unparsable line, any other rollup, or a missing
-	detail keeps the flag.
+	is ``0``. Redacted repositories (AUD-004, #12898): True when the author is
+	trusted and the rollup is exactly ``SUCCESS``; the body is never read (D7:
+	a private item's body never shapes its public signals). The rollup is the
+	last commit's, read at audit time like ``merged_checks_failing``
+	(AUD-003), not at merge time. A missing or unparsable line (public
+	repositories), any other rollup, or a missing detail keeps the flag.
 	"""
-	if settings.get("redacted_repo"):
-		return False
 	if not is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or ""):
 		return False
 	if (detail or {}).get("rollup") != "SUCCESS":
 		return False
+	# AUD-004 (#12898): decided before any body-derived value is read (D7).
+	if settings.get("redacted_repo"):
+		return True
 	if "prepush_caused_failures" in item:
 		count = item.get("prepush_caused_failures")
 	else:
 		count = _caused_failure_count(str(item.get("body") or ""))
 	return isinstance(count, int) and not isinstance(count, bool) and count == 0
+
+
+def _redacted_acceptance_unmet_green(item: dict[str, Any], detail: dict[str, Any] | None, settings: dict[str, Any]) -> bool:
+	"""A redacted repository's merged PR that carried ``ai:acceptance-unmet`` at close and is exempt (AUD-004, #12898).
+
+	Counted clean as ``acceptance_unmet_green_redacted`` so the volume stays
+	visible. Uses the same close-time labels as ``waste_signals`` and the same
+	rule as ``_acceptance_unmet_exempt``; reads no body (D7).
+	"""
+	if not settings.get("redacted_repo") or not item.get("is_pr"):
+		return False
+	if parse_time(item.get("merged_at")) is None:
+		return False
+	close_labels = labels_at_close(set(item.get("labels") or []), (detail or {}).get("events") or [], parse_time(item.get("closed_at")))
+	if ACCEPTANCE_UNMET_LABEL not in close_labels:
+		return False
+	return _acceptance_unmet_exempt(item, detail, settings)
 
 
 def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: list[dict[str, Any]], settings: dict[str, Any], *, duplicate_match: dict[str, int] | None = None) -> list[str]:
@@ -1690,7 +1710,13 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		# AUD-005 (#12596): since #11779 the label is advisory, never a merge gate,
 		# so a merge with a `SUCCESS` rollup and a pre-push gate line of zero
 		# failures caused by the change is exempt (_acceptance_unmet_exempt).
-		# Redacted repositories never get the exemption (D7). Accepted risk: a
+		# AUD-004 (#12898): a redacted repository's body is never read (D7), so
+		# there a trusted author and a `SUCCESS` rollup alone exempt the merge;
+		# clean_category counts it as `acceptance_unmet_green_redacted` so the
+		# volume stays visible. Accepted risk: a private PR merged green that the
+		# pre-push gate blamed for a failure is no longer flagged; the deep review
+		# gets only metadata for private items, so it could not clear or confirm
+		# these flags anyway. Accepted risk (public repositories): a
 		# failure behind a green rollup that the gate did not count as caused (for
 		# example an inherited one) is no longer flagged; the clean sample still
 		# covers these merges. The rollup is read at audit time from the last
@@ -1713,6 +1739,8 @@ def clean_category(item: dict[str, Any], detail: dict[str, Any] | None, settings
 		return "generated_chore_clean"
 	if settings is not None and release_gate_fixture(item, detail, settings):
 		return "release_gate_fixture_clean"
+	if settings is not None and _redacted_acceptance_unmet_green(item, detail, settings):
+		return "acceptance_unmet_green_redacted"
 	automation = creating_automation(item, detail, (settings or {}).get("pipeline_login") or "", body_markers=not (settings or {}).get("redacted_repo"))
 	who = re.sub(r"[^a-z0-9]+", "_", automation.lower()).strip("_") if automation else "human"
 	return f"{who}_{'pr' if item['is_pr'] else 'issue'}_clean"
