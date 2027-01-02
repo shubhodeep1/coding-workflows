@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:908-909 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The PR adds a second, contradictory \"- **Tier 1 (rules, no model):**\" bullet instead of editing the existing one. Line 908 documents the redacted exemption and `acceptance_unmet_green_redacted` but leaves out the #12896/#12897 sentences. Line 909 still says \"unless the repository is not redacted\", which contradicts `scripts/issue_pr_audit.py` lines 1626-1628.\n  WHY: The operator-facing contract docs now give two conflicting descriptions of `merged_acceptance_unmet`, and one of them states the pre-#12898 behaviour. Reviewers disagree on severity (anthropic_claude-opus-5_5 said MAJOR, openai_gpt-6-luna said NIT); the highest is used. Suggested fix: delete line 908, drop \"the repository is not redacted,\" from line 909, and add the redacted-exemption sentence after the AUD-005, #12596 parenthetical.\n- scripts/issue_pr_audit.py:1615-1620 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The `_acceptance_unmet_exempt` docstring repeats ``merged_checks_failing`` across lines 1616-1617. openai_gpt-6-luna also reports that it says a missing or unparsable gate line keeps the flag, without limiting that rule to public repositories, even though the redacted branch returns `True` before reading that line.\n  WHY: There is no runtime effect, but the docstring of the changed function is garbled and contradicts its redacted-repository behaviour, which can mislead maintainers. Both reviewers rated this NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:lines 908 and 909, the two consecutive \"- **Tier 1 (rules, no model):**\" bullets | severity=MAJOR | confidence=5\n  PROBLEM: The PR adds a second full copy of the Tier 1 bullet instead of editing the existing one. Line 908 leaves out the #12896 copilot-pull-request-reviewer rollup sentence and the #12897 same-kind `auto/` overlap rule. Line 909 says \"unless the repository is not redacted\", which contradicts `scripts/issue_pr_audit.py` lines 1626-1628, which now return True for redacted repositories.\n  WHY: The operator-facing docs now describe the same signal in two contradictory ways, and line 909 states the pre-#12898 behaviour. Minimal fix: delete line 908, replace \"unless the repository is not redacted, the author is trusted\" with \"unless the author is trusted\", and add the redacted sentence (AUD-004, #12898) after the AUD-005, #12596 parenthetical.\n- scripts/issue_pr_audit.py:lines 1616-1617 in the `_acceptance_unmet_exempt` docstring | severity=NIT | confidence=5\n  PROBLEM: Rewrapping the docstring repeated the token, so the sentence now reads \"like merged_checks_failing merged_checks_failing (AUD-003)\".\n  WHY: There is no runtime effect, but the docstring is garbled. Delete the trailing ``merged_checks_failing`` at the end of line 1616.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:908-909 | severity=NIT | confidence=5\n  PROBLEM: There are two consecutive Tier 1 descriptions with conflicting `merged_acceptance_unmet` rules. Line 908 documents the redacted exemption, while line 909 says the exemption requires the repository not to be redacted.\n  WHY: No code path fails, but readers get contradictory descriptions of the audit's behaviour, one of which conflicts with `_acceptance_unmet_exempt` at `scripts/issue_pr_audit.py:1626-1628`.\n- scripts/issue_pr_audit.py:`_acceptance_unmet_exempt` docstring, lines 1615-1620 | severity=NIT | confidence=5\n  PROBLEM: The docstring repeats ``merged_checks_failing`` at lines 1616-1617. It also says a missing or unparsable gate line keeps the flag without limiting that rule to public repositories, but the redacted branch returns `True` before reading that line.\n  WHY: No code path fails, but the documentation contradicts the redacted-repository behaviour and can mislead maintainers.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "6a3ab460ee9ef26829f45c69b786ef26ad59b51602181705c87f0b7873500d35",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12902,
+    "run_id": "53305173077",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53305173077",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102135635_7dca171d2a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12902,
+    "run_id": "53305173077"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T13:56:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
