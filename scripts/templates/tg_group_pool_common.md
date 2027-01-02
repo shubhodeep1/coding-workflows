@@ -69,8 +69,11 @@ summary or status lines.
 - No floating-point numbers anywhere in `data`: write amounts, ratios and
   scores as decimal strings (`"0.82"`, `"12.50"`). Integers must be within
   +-(2**53 - 1). No key may start with `$`.
-- User IDs as integers (or strings when they do not fit). No personal data
-  beyond user IDs: no phone numbers, emails, wallet addresses or real names.
+- Telegram user IDs as JSON integers. No personal data beyond user IDs: no
+  phone numbers, emails, wallet addresses or real names.
 - Base every proposal on data you read in this run. When nothing is worth
   proposing, reply `{"proposals": []}`.
+- Each kind's `data` must be exactly the shape shown for it in the cadence
+  section below: the same keys, no extra and none missing. An item in any
+  other shape is dropped.
 - Invalid items are dropped one by one; the valid ones are kept.

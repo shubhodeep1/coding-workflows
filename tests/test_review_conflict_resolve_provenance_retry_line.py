@@ -107,6 +107,8 @@ def _run_loop(
 		+ f"RESOLVER_PROVENANCE_REJECTED_FILE='{tmp / 'rejected.tsv'}'\n"
 		+ "_verify_resolution_provenance() { _provenance_hunk_count=\"${STUB_HUNKS}\"; return \"${STUB_VERIFY_RC}\"; }\n"
 		+ "emit_conflict_resolver_substate() { :; }\n"
+		# Issue #12912: the in-loop stacked-line check passes in these fixtures.
+		+ "_verify_no_stacked_lines() { return 0; }\n"
 		+ "_resolver_terminal_attempt_end() { :; }\n"
 		+ "_persist_resolver_retry_state_from_current_failure() { :; }\n"
 		+ "_resolver_provenance_record_failure_reason() { :; }\n"
@@ -244,9 +246,12 @@ def test_recovered_call_sits_between_block_close_and_success_echo():
 	src = _src()
 	start = src.index(LOOP_START)
 	succeeded = src.index(SUCCEEDED, start)
-	block_close = src.rindex("\n      continue\n    fi\n", start, succeeded)
+	# Issue #12912: the recovered line follows the in-loop stacked-line check,
+	# so an attempt that check rejects logs no "recovered" line.
+	stacked = src.index("! _verify_no_stacked_lines; then", start)
 	recovered = src.index(HELPER + ' "${attempt}" recovered || true', start)
-	assert block_close < recovered < succeeded
+	block_close = src.rindex("\n      continue\n    fi\n", start, recovered)
+	assert stacked < block_close < recovered < succeeded
 
 
 def test_helper_called_exactly_twice_and_never_in_combined_gate():

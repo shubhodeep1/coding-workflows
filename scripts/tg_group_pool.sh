@@ -50,6 +50,10 @@
 #   RUNTIME_DIR                         scratch directory (default ${RUNNER_TEMP:-/tmp}/tg-group-pool)
 #
 # Log lines: `TG_GROUP_POOL run_id= cadence= round= outcome= reason= kept= dropped=`.
+# Per kind with items dropped by `validate` (issue #12915): `TG_GROUP_POOL_DROP
+# kind= reason=<shape_mismatch|excluded_entry> count= seen=`; when every item of a
+# kind that reached the shape check was dropped for shape, tg_emit prints a
+# `::warning::` and adds a `- shape:` line to the step summary.
 # Per engine round (stderr): `TG_GROUP_POOL_ENGINE round= rc= engine= stderr_lines=`.
 # Proposal content and bridge data are never logged (user IDs, message text).
 
@@ -171,6 +175,9 @@ trap 'rm -rf -- "${runtime}"' EXIT
 round=0
 # Engine of the latest round (set by tg_run_engine from runner-computed values).
 tg_round_engine="unknown"
+# Issue #12915: one runner-built sentence per kind whose items were all dropped
+# for not matching the receiver shape; tg_emit warns and summarises them.
+tg_shape_alerts=()
 
 tg_log()
 {
@@ -199,9 +206,16 @@ tg_emit()
 			printf 'unreadable_reason=%s\nalert_day=%s\n' "${unreadable}" "$(date -u +%F)" >> "${GITHUB_OUTPUT}"
 		fi
 	fi
+	local shape_alert
+	for shape_alert in ${tg_shape_alerts[@]+"${tg_shape_alerts[@]}"}; do
+		echo "::warning::tg_group_pool: ${shape_alert}"
+	done
 	if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 		printf '### Telegram group pool (%s)\n\n- outcome: `%s`\n- reason: `%s`\n- kept: %s\n- dropped: %s\n' \
 			"${cadence}" "${outcome}" "${reason}" "${kept}" "${dropped}" >> "${GITHUB_STEP_SUMMARY}"
+		for shape_alert in ${tg_shape_alerts[@]+"${tg_shape_alerts[@]}"}; do
+			printf -- '- shape: %s\n' "${shape_alert}" >> "${GITHUB_STEP_SUMMARY}"
+		done
 		if [ -n "${unreadable}" ]; then
 			printf -- '- unreadable reply: `%s`\n' "${unreadable}" >> "${GITHUB_STEP_SUMMARY}"
 		fi
@@ -388,6 +402,16 @@ while :; do
 			dropped=0
 			[[ "${counts}" =~ kept=([0-9]{1,3}) ]] && kept="${BASH_REMATCH[1]}"
 			[[ "${counts}" =~ dropped=([0-9]{1,6}) ]] && dropped="${BASH_REMATCH[1]}"
+			# Issue #12915: per-kind drop counts. Only lines that fully match the
+			# fixed-token shape are logged, so no other text reaches the job log.
+			drop_re='^TG_GROUP_POOL_DROP kind=([a-z_]{1,40}) reason=(shape_mismatch|excluded_entry) count=([0-9]{1,6}) seen=([0-9]{1,6})$'
+			while IFS= read -r drop_line; do
+				[[ "${drop_line}" =~ ${drop_re} ]] || continue
+				echo "${drop_line}"
+				if [ "${BASH_REMATCH[2]}" = "shape_mismatch" ] && [ "${BASH_REMATCH[3]}" = "${BASH_REMATCH[4]}" ] && [ "$((10#${BASH_REMATCH[3]}))" -gt 0 ]; then
+					tg_shape_alerts+=("every ${BASH_REMATCH[1]} item (n=$((10#${BASH_REMATCH[3]}))) was dropped because its data did not match the receiver shape.")
+				fi
+			done < <(head -c 4096 "${runtime}/validate.err" 2>/dev/null)
 			if [ "${validate_rc}" -eq 3 ]; then
 				tg_empty no_exclusion_list
 			fi

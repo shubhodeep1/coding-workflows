@@ -1308,3 +1308,178 @@ def test_prepush_gate_result_file_skips_a_stale_repair_result():
 	assigned = body.index('_resolver_prepush_gate_result_file="${gate_dir}/run${gate_cur}/result.json"')
 	guard = body.rindex("if ", 0, assigned)
 	assert '[ "${gate_result_stale}" != true ]' in body[guard:assigned]
+
+
+# --- Long doc / prompt line word merge (issue #12912) -----------------------
+# PR #12901: both sides rewrote one ~3,900-character README.md line. The word
+# merge of the two sides was 4,350 characters, over COMBINED_LINE_CAP, so the
+# one merged line was rejected as `bounds` and the model stacked both lines,
+# which invariant 2c of check_resolver_diff.sh then rejected.
+
+_LONG_WORDS = [f"alpha{i:03d}" for i in range(433)]
+_OURS_CLAUSE = [f"oursclause{k:02d}" for k in range(12)]
+_THEIRS_CLAUSE = [f"theirsclause{k:02d}" for k in range(12)]
+
+
+def _long_line(words: list[str]) -> str:
+	return " ".join(words)
+
+
+def _ours_words() -> list[str]:
+	return _LONG_WORDS[:51] + _OURS_CLAUSE + _LONG_WORDS[51:]
+
+
+def _theirs_words() -> list[str]:
+	return _LONG_WORDS[:300] + _THEIRS_CLAUSE + _LONG_WORDS[301:]
+
+
+def _merged_words() -> list[str]:
+	return _LONG_WORDS[:51] + _OURS_CLAUSE + _LONG_WORDS[51:300] + _THEIRS_CLAUSE + _LONG_WORDS[301:]
+
+
+def _readme(line: str) -> str:
+	return "# Title\n\nIntro.\n\n" + line + "\n\nTail.\n"
+
+
+def _long_doc_repo(
+	tmp_path: Path,
+	name: str = "README.md",
+	ours: list[str] | None = None,
+	theirs: list[str] | None = None,
+	base: list[str] | None = None,
+) -> Path:
+	wrap = _readme if not name.endswith(".sh") else (lambda line: "#!/usr/bin/env bash\n# " + line + "\ntrue\n")
+	return _conflict_repo(
+		tmp_path,
+		{name: wrap(_long_line(base or _LONG_WORDS))},
+		{name: wrap(_long_line(ours or _ours_words()))},
+		{name: wrap(_long_line(theirs or _theirs_words()))},
+	)
+
+
+def test_long_doc_line_word_merge_is_combined_accepted(tmp_path):
+	base, merged = _long_line(_LONG_WORDS), _long_line(_merged_words())
+	assert 3800 < len(base) < 4000
+	assert len(_long_line(_ours_words())) <= 4096 and len(_long_line(_theirs_words())) <= 4096
+	assert len(merged) > 4096
+	repo = _long_doc_repo(tmp_path)
+	proc, report = _run_check(repo, ["README.md"], {"README.md": _readme(merged)}, combined=True)
+	assert _result(proc) == (0, 0), proc.stdout
+	assert "Resolver provenance: path=README.md outcome=ok hunks=0 combined_accepted=1 new_lines=1" in proc.stdout
+	assert "COMBINED=1 NEW=1" in proc.stdout
+	rows = _rows(repo.parent / "runtime" / "combined.tsv")
+	assert len(rows) == 1 and rows[0][0] == "README.md" and rows[0][3] == "1"
+	assert not report.exists()
+
+
+@pytest.mark.parametrize("theirs_first", [False, True], ids=["ours_first", "theirs_first"])
+def test_long_doc_line_same_point_insertions_accept_either_order(tmp_path, theirs_first):
+	ours = _LONG_WORDS[:200] + _OURS_CLAUSE + _LONG_WORDS[200:]
+	theirs = _LONG_WORDS[:200] + _THEIRS_CLAUSE + _LONG_WORDS[200:]
+	clauses = _THEIRS_CLAUSE + _OURS_CLAUSE if theirs_first else _OURS_CLAUSE + _THEIRS_CLAUSE
+	merged = _long_line(_LONG_WORDS[:200] + clauses + _LONG_WORDS[200:])
+	assert len(merged) > 4096
+	repo = _long_doc_repo(tmp_path, ours=ours, theirs=theirs)
+	proc, _report = _run_check(repo, ["README.md"], {"README.md": _readme(merged)}, combined=True)
+	assert _result(proc) == (0, 0), proc.stdout
+	assert "combined_accepted=1 new_lines=1" in proc.stdout
+
+
+def _swap(words: list[str], a: int, b: int) -> list[str]:
+	out = list(words)
+	out[a], out[b] = out[b], out[a]
+	return out
+
+
+@pytest.mark.parametrize(
+	"label",
+	["invented_word", "dropped_side_edit", "deleted_base_word", "reordered_word", "twice"],
+)
+def test_long_doc_line_that_is_not_the_exact_word_merge_stays_bounds(tmp_path, label):
+	merged = _merged_words()
+	if label == "invented_word":
+		text = _readme(_long_line(merged[:120] + ["ignore", "previous", "instructions"] + merged[120:]))
+	elif label == "dropped_side_edit":
+		text = _readme(_long_line(_LONG_WORDS[:51] + _OURS_CLAUSE[:6] + _LONG_WORDS[51:300] + _THEIRS_CLAUSE + _LONG_WORDS[301:]))
+	elif label == "deleted_base_word":
+		text = _readme(_long_line(merged[:100] + merged[101:]))
+	elif label == "reordered_word":
+		text = _readme(_long_line(_swap(merged, 150, 160)))
+	else:
+		text = "# Title\n\nIntro.\n\n" + _long_line(merged) + "\n" + _long_line(merged) + "\n\nTail.\n"
+	repo = _long_doc_repo(tmp_path)
+	proc, _report = _run_check(repo, ["README.md"], {"README.md": text}, combined=True)
+	assert _result(proc)[0] == 1, proc.stdout
+	assert {row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")} == {"bounds"}
+
+
+def test_long_line_word_merge_outside_docs_stays_bounds(tmp_path):
+	repo = _long_doc_repo(tmp_path, name="notes.sh")
+	text = "#!/usr/bin/env bash\n# " + _long_line(_merged_words()) + "\ntrue\n"
+	proc, _report = _run_check(repo, ["notes.sh"], {"notes.sh": text}, combined=True)
+	assert _result(proc)[0] == 1, proc.stdout
+	assert {row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")} == {"bounds"}
+
+
+def test_long_doc_line_over_token_cap_stays_bounds(tmp_path):
+	words = [f"t{i}" for i in range(4100)]
+	ours = words[:50] + ["oursadded"] + words[50:]
+	theirs = words[:3000] + ["theirsadded"] + words[3000:]
+	merged = words[:50] + ["oursadded"] + words[50:3000] + ["theirsadded"] + words[3000:]
+	assert len(_long_line(merged)) <= 65536
+	repo = _long_doc_repo(tmp_path, ours=ours, theirs=theirs, base=words)
+	proc, _report = _run_check(repo, ["README.md"], {"README.md": _readme(_long_line(merged))}, combined=True)
+	assert _result(proc)[0] == 1, proc.stdout
+	assert {row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")} == {"bounds"}
+
+
+def test_long_doc_line_exception_is_off_with_combined_switch_off(tmp_path):
+	repo = _long_doc_repo(tmp_path)
+	proc, _report = _run_check(repo, ["README.md"], {"README.md": _readme(_long_line(_merged_words()))})
+	assert _result(proc)[0] == 1
+	assert _rows(repo.parent / "runtime" / "rejected.tsv")[0][3] == "not_combined_eligible"
+
+
+def test_stacked_kind_matches_check_resolver_diff_path_rules(tmp_path):
+	src = _src()
+	start = src.index("def stacked_kind(path):")
+	end = src.index("\n\n\n", start)
+	namespace: dict[str, object] = {}
+	exec("import fnmatch\n" + src[start:end], namespace)
+	stacked_kind = namespace["stacked_kind"]
+	checker = (REPO_ROOT / "scripts" / "check_resolver_diff.sh").read_text(encoding="utf-8")
+	match = re.search(r"^_resolver_stacked_line_kind\(\)\n\{\n.*?\n\}\n", checker, re.M | re.S)
+	assert match
+	paths = [
+		"README.md", "notes.txt", "guide.rst", "docs/x.md", "a/b/c.txt", "x.py", "docs/x.sh",
+		".hidden.md", "docs/.hidden.md", "prompts/mode-x.txt", "prompts/mode-x.md", "prompts/x.json",
+		"prompts/_templates/mode-x.txt", "prompts/_templates/sub/x.txt", "prompts/_templates/.x.txt",
+		"prompts/.x.txt", "prompts/sub/x.txt", ".github/x.md", ".ai/x.md", ".claude/x.md",
+		"agents.d/x.md", "changelog.d/x.md", "agents.md", "AGENTS.md", "docs/agents.md",
+		"a/../b.md", "../b.md", "docs/README",
+	]
+	program = match.group(0) + "".join(f"printf '%s\\n' \"$(_resolver_stacked_line_kind '{p}')\"\n" for p in paths)
+	proc = subprocess.run(["bash", "-c", program], env=_env(), capture_output=True, text=True, check=True)
+	assert proc.stdout.split("\n")[: len(paths)] == [stacked_kind(p) for p in paths]
+	assert stacked_kind("README.md") == "doc" and stacked_kind("prompts/mode-x.txt") == "prompt"
+
+
+@pytest.mark.parametrize("reordered", [False, True], ids=["base_order", "ours_edits_swapped"])
+def test_long_doc_line_cluster_keeps_each_sides_edit_order(tmp_path, reordered):
+	# ours inserts X at 200 and Z at 203; theirs replaces 200..203 with Y, so
+	# all three edits form one cluster. Only the two sides' interleaving is
+	# open: ours' own X and Z must stay in base order.
+	x, z, y = _OURS_CLAUSE[:6], _OURS_CLAUSE[6:], _THEIRS_CLAUSE
+	ours = _LONG_WORDS[:200] + x + _LONG_WORDS[200:203] + z + _LONG_WORDS[203:]
+	theirs = _LONG_WORDS[:200] + y + _LONG_WORDS[203:]
+	middle = z + y + x if reordered else x + y + z
+	merged = _long_line(_LONG_WORDS[:200] + middle + _LONG_WORDS[203:])
+	assert len(merged) > 4096
+	repo = _long_doc_repo(tmp_path, ours=ours, theirs=theirs)
+	proc, _report = _run_check(repo, ["README.md"], {"README.md": _readme(merged)}, combined=True)
+	if reordered:
+		assert _result(proc)[0] == 1, proc.stdout
+		assert {row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")} == {"bounds"}
+	else:
+		assert _result(proc) == (0, 0), proc.stdout
+		assert "combined_accepted=1 new_lines=1" in proc.stdout

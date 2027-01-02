@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -379,6 +380,152 @@ def test_export_oversized_hard_cuts_single_long_line(repo, tmp_path):
 	chunks = json.loads((dest / "manifest.json").read_text())["scoped"][0]["chunks"]
 	assert [chunk["bytes"] for chunk in chunks] == [1024 * 1024, 1024 * 1024, 10]
 	assert all(chunk["start_line"] == chunk["end_line"] == 1 for chunk in chunks)
+
+
+NUMBERED_PREFIX_RE = re.compile(rb"(?m)^\d+\t")
+
+
+def _strip_numbered(data):
+	return NUMBERED_PREFIX_RE.sub(b"", data)
+
+
+def _chunk_lines(data):
+	return data.splitlines(keepends=True)
+
+
+def _numbered_export(repo, tmp_path, name, data, *extra):
+	(repo / name).write_bytes(data)
+	git(repo, "add", name)
+	scope = tmp_path / "scope.txt"
+	scope.write_text(f"{name}\n")
+	dest = tmp_path / "export"
+	# MAX_TOTAL leaves room for the prefixes; numbered output is bounded by it.
+	proc = run("export-oversized", repo, scope, dest, len(data), 67108864, "explicit", "numbered", *extra)
+	return proc, dest, json.loads((dest / "manifest.json").read_text())
+
+
+def test_export_oversized_numbered_chunks_map_to_original_lines(repo, tmp_path):
+	data = b"".join(f"row {index} value = compute({index})\n".encode() for index in range(1, 110001)) + b"tail without newline"
+	original_lines = _chunk_lines(data)
+	proc, dest, manifest = _numbered_export(repo, tmp_path, "large.py", data)
+	assert "format=numbered numbered_fallback=0" in proc.stderr
+	assert manifest["chunk_format"] == "line_numbered.v1"
+	item = manifest["scoped"][0]
+	assert item["line_numbered"] is True
+	assert item["size"] == len(data) and item["sha256"] == hashlib.sha256(data).hexdigest()
+	assert len(item["chunks"]) >= 3
+	joined = b""
+	for chunk in item["chunks"]:
+		body = (dest / chunk["file"]).read_bytes()
+		assert len(body) == chunk["bytes"] <= 1024 * 1024
+		numbers = []
+		for chunk_line in _chunk_lines(body):
+			prefix, _tab, text = chunk_line.partition(b"\t")
+			numbers.append(int(prefix))
+			assert text == original_lines[int(prefix) - 1]
+		assert numbers[0] == chunk["start_line"] and numbers[-1] == chunk["end_line"]
+		assert numbers == list(range(numbers[0], numbers[-1] + 1))
+		joined += _strip_numbered(body)
+	assert item["chunks"][1]["start_line"] > 1
+	assert joined == data
+	assert tree(dest) == sorted([chunk["file"] for chunk in item["chunks"]] + ["manifest.json"])
+
+
+def test_export_oversized_numbered_mid_line_split_keeps_line_number(repo, tmp_path):
+	sys.path.insert(0, str(MODULE.parent))
+	import codex_isolated_workspace as module
+
+	piece = module.NUMBERED_PIECE_BYTES
+	# Line 2 is exactly one piece long plus its newline (boundary case); line 3
+	# is longer than two chunks.
+	data = b"first\n" + b"y" * piece + b"\n" + b"x" * (5 * 1024 * 1024 // 2) + b"\n" + b"after\n" * 3
+	_proc, dest, manifest = _numbered_export(repo, tmp_path, "long.txt", data)
+	chunks = manifest["scoped"][0]["chunks"]
+	assert [(chunk["start_line"], chunk["end_line"]) for chunk in chunks] == [(1, 2), (2, 3), (3, 3), (3, 6)]
+	bodies = [(dest / chunk["file"]).read_bytes() for chunk in chunks]
+	assert bodies[0].startswith(b"1\tfirst\n2\tyyy")
+	assert bodies[1].startswith(b"2\t\n3\txxx")
+	assert bodies[2].startswith(b"3\txxx") and b"\n" not in bodies[2]
+	assert bodies[3].startswith(b"3\txxx") and bodies[3].endswith(b"\n4\tafter\n5\tafter\n6\tafter\n")
+	assert all(len(body) <= module.CHUNK for body in bodies)
+	assert b"".join(_strip_numbered(body) for body in bodies) == data
+
+
+def test_export_oversized_default_output_unchanged(repo, tmp_path):
+	data = (b"line one\n" * 300000) + b"last line"
+	(repo / "large.txt").write_bytes(data)
+	git(repo, "add", "large.txt")
+	scope = tmp_path / "scope.txt"
+	scope.write_text("large.txt\n")
+	default_dest = tmp_path / "default"
+	raw_dest = tmp_path / "raw"
+	default_proc = run("export-oversized", repo, scope, default_dest, len(data), len(data), "explicit")
+	raw_proc = run("export-oversized", repo, scope, raw_dest, len(data), len(data), "explicit", "raw")
+	assert default_proc.stderr == raw_proc.stderr and "format=" not in default_proc.stderr
+	assert tree(default_dest) == tree(raw_dest)
+	for name in tree(default_dest):
+		assert (default_dest / name).read_bytes() == (raw_dest / name).read_bytes()
+	manifest = json.loads((default_dest / "manifest.json").read_text())
+	assert "chunk_format" not in manifest
+	assert all("line_numbered" not in item for item in manifest["scoped"])
+	item = manifest["scoped"][0]
+	assert b"".join((default_dest / chunk["file"]).read_bytes() for chunk in item["chunks"]) == data
+
+
+def test_export_oversized_numbered_falls_back_to_raw_over_include_budget(repo, tmp_path, monkeypatch):
+	sys.path.insert(0, str(MODULE.parent))
+	import codex_isolated_workspace as module
+
+	monkeypatch.setattr(module, "MAX_INCLUDE_TOTAL", 8 * 1024 * 1024)
+	wide = (b"a" * 100 + b"\n") * 22000
+	narrow = b"b\n" * 1150000
+	(repo / "a.txt").write_bytes(wide)
+	(repo / "b.txt").write_bytes(narrow)
+	git(repo, "add", "a.txt", "b.txt")
+	scope = tmp_path / "scope.txt"
+	scope.write_text("a.txt\nb.txt\n")
+	dest = tmp_path / "export"
+	module.export_oversized(repo, scope, dest, 16777216, 8 * 1024 * 1024, "explicit", "numbered")
+	manifest = json.loads((dest / "manifest.json").read_text())
+	assert manifest["chunk_format"] == "line_numbered.v1"
+	by_path = {item["path"]: item for item in manifest["scoped"]}
+	assert sorted(by_path) == ["a.txt", "b.txt"]
+	assert by_path["a.txt"]["line_numbered"] is True
+	assert by_path["b.txt"]["line_numbered"] is False
+	first = (dest / by_path["a.txt"]["chunks"][0]["file"]).read_bytes()
+	assert first.startswith(b"1\taaa")
+	assert b"".join(_strip_numbered((dest / c["file"]).read_bytes()) for c in by_path["a.txt"]["chunks"]) == wide
+	assert b"".join((dest / c["file"]).read_bytes() for c in by_path["b.txt"]["chunks"]) == narrow
+	assert by_path["b.txt"]["sha256"] == hashlib.sha256(narrow).hexdigest()
+	listed = [c["file"] for item in manifest["scoped"] for c in item["chunks"]]
+	assert tree(dest) == sorted(listed + ["manifest.json"])
+
+
+def test_export_oversized_numbered_respects_export_total_cap(repo, tmp_path):
+	# The prefixes must not push the export past MAX_TOTAL: a file whose
+	# numbered chunks would exceed it is exported raw, never dropped.
+	data = b"z\n" * 1200000
+	(repo / "tight.txt").write_bytes(data)
+	git(repo, "add", "tight.txt")
+	scope = tmp_path / "scope.txt"
+	scope.write_text("tight.txt\n")
+	dest = tmp_path / "export"
+	proc = run("export-oversized", repo, scope, dest, len(data), len(data), "explicit", "numbered")
+	assert "numbered_fallback=1" in proc.stderr
+	manifest = json.loads((dest / "manifest.json").read_text())
+	item = manifest["scoped"][0]
+	assert item["line_numbered"] is False
+	assert sum(chunk["bytes"] for chunk in item["chunks"]) == len(data)
+	assert b"".join((dest / chunk["file"]).read_bytes() for chunk in item["chunks"]) == data
+
+
+def test_export_oversized_rejects_invalid_chunk_format(repo, tmp_path):
+	scope = tmp_path / "scope.txt"
+	scope.write_text("")
+	dest = tmp_path / "export"
+	proc = run("export-oversized", repo, scope, dest, 16777216, 67108864, "all", "other", check=False)
+	assert proc.returncode == 1 and "invalid oversized chunk format" in proc.stderr
+	assert not dest.exists()
 
 
 def test_export_oversized_rejects_unrepresentable_scope_path(repo, tmp_path):

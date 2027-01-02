@@ -547,3 +547,49 @@ def test_exact_copy_stacked_on_a_single_parent_copy_is_rejected(tmp_path: Path) 
 	result = _check(repo, work, "docs/x.md", _doc(LONG_OURS, LONG_OURS))
 	assert result.returncode == 1, result.stdout + result.stderr
 	assert "RESOLVER_STACKED_LINE reason=stacked_line file=docs/x.md line=3" in result.stderr
+
+
+def _check_sets(repo: Path, work: Path, conflicted: list[str], touched: list[str], *extra: str) -> subprocess.CompletedProcess[str]:
+	conflicted_file = work / "conflicted.txt"
+	touched_file = work / "touched.txt"
+	conflicted_file.write_text("".join(f"{rel}\n" for rel in conflicted), encoding="utf-8")
+	touched_file.write_text("".join(f"{rel}\n" for rel in touched), encoding="utf-8")
+	return subprocess.run(
+		["bash", str(CHECK_DIFF), *extra, "--conflicted-set", str(conflicted_file), "--touched-set", str(touched_file), "--repo-root", str(repo)],
+		env=_env(), text=True, capture_output=True,
+	)
+
+
+def test_stacked_lines_only_mode_runs_only_stacked_check(tmp_path: Path) -> None:
+	"""Issue #12912: the resolver loop runs 2c alone so a stacked pair is retried."""
+	repo, work = _setup(tmp_path / "stacked")
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	_write(repo, "docs/x.md", _doc(LONG_OURS, LONG_THEIRS))
+	default = _check_sets(repo, work, ["docs/x.md"], ["docs/x.md"])
+	only = _check_sets(repo, work, ["docs/x.md"], ["docs/x.md"], "--stacked-lines-only")
+	assert only.returncode == 1, only.stdout + only.stderr
+	assert default.returncode == 1
+	# Same verdict lines as the default run's invariant 2c.
+	assert only.stderr == default.stderr
+	assert "RESOLVER_STACKED_LINE reason=stacked_line file=docs/x.md line=3" in only.stderr
+	assert "::error::1 touched file(s) hold stacked near-identical long lines. Aborting." in only.stderr
+	assert "check_resolver_diff: OK" not in only.stdout
+	# A broken .sh and a touched path outside the conflicted set fail the
+	# default run but not the stacked-only mode.
+	repo, work = _setup(tmp_path / "other")
+	_merge(repo, "scripts/x.sh", base=SH_BASE, ours=SH_OURS, theirs=SH_THEIRS)
+	_write(repo, "scripts/x.sh", SH_OURS + "one() {\n\tif true; then\n}\n")
+	_write(repo, "docs/y.md", _doc(LONG_BOTH))
+	default = _check_sets(repo, work, ["scripts/x.sh"], ["docs/y.md", "scripts/x.sh"])
+	assert default.returncode == 1
+	assert "edited files outside the conflicted set" in default.stderr
+	only = _check_sets(repo, work, ["scripts/x.sh"], ["docs/y.md", "scripts/x.sh"], "--stacked-lines-only")
+	assert only.returncode == 0, only.stdout + only.stderr
+	assert "RESOLVER_STACKED_LINE" not in only.stderr
+	assert "bash -n failed" not in only.stderr
+	# One merged line passes in both modes.
+	repo, work = _setup(tmp_path / "merged")
+	_merge(repo, "docs/x.md", base=_doc(LONG_BASE), ours=_doc(LONG_OURS), theirs=_doc(LONG_THEIRS))
+	_write(repo, "docs/x.md", _doc(LONG_BOTH))
+	assert _check_sets(repo, work, ["docs/x.md"], ["docs/x.md"], "--stacked-lines-only").returncode == 0
+	assert _check_sets(repo, work, ["docs/x.md"], ["docs/x.md"]).returncode == 0
