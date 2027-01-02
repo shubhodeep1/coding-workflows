@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:4569-4571 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The IMPLEMENT_PLAN_REPLACED_MID_RUN jq predicate matches `/reclarify` only at the start of the body. clarify.yml also accepts `/reclarify` at the start of a later line when the body has no `<!-- ai:` marker and no \"To restart clarification reply:\" trailer (clarify.yml line 44, and the route step at lines 901-910).\n  WHY: A trusted comment such as \"Dropped rule X\\n/reclarify\" starts a forced reclarify that replaces the plan, but the running implement job does not see it and pushes ai/issue-<N> and opens a PR from the replaced plan (the 7406 / PR 7408 incident). Both reviewers rated this MAJOR. The comment at lines 4545-4547 and the agents.d fragment also wrongly say the check mirrors clarify's trigger.\n- .github/workflows/implement.yml:4598-4600 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: When the comments page holds 100 entries and none matches, the code logs `read_failed_fail_open` (reason=page_full) and pushes, so a trusted `/reclarify` beyond the first page is never examined.\n  WHY: A push from a replaced plan can follow, which makes the newer implement run skip the issue. Severity disagreement: openai_gpt-6-luna rated MAJOR (confidence 5), while anthropic_claude-opus-5_5 rated NIT (confidence 2) as a documented, spec-accepted limit (\"one GET ... with `since=` and `per_page=100`\", fail open). The highest (MAJOR) is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/implement.yml:4571 (comment at 4545-4547; agents.d/12944-implement-plan-replaced-mid-run.md) | severity=MAJOR | confidence=4\n  PROBLEM: The jq filter `and ((.body // \"\") | if type == \"string\" then (ascii_downcase | startswith(\"/reclarify\")) else false end)` matches only `/reclarify` at the start of the body. clarify.yml line 44 and lines 901-910 (issue #6630) also accept `/reclarify` at the start of a later line when the body has no `<!-- ai:` and no \"To restart clarification reply:\". So the \"mirrors clarify.yml's startsWith trigger\" comment is wrong.\n  WHY: A trusted OWNER comment \"...\\n/reclarify\" forces a reclarify that replaces the plan. The running implement job pushes and opens a PR from the replaced plan, and \"Safety check for existing PR\" then sets existing_pr=true for the newer run (the 7406 / PR 7408 incident). Suggested fix: add clarify's second clause to the select, and add a test with `/reclarify` on the second line. The existing test_push_continues_when_reclarify_is_only_quoted cases would still push.\n- .github/workflows/implement.yml:4598-4600 | severity=NIT | confidence=2\n  PROBLEM: When the page holds 100 comments and none matches, the check logs `outcome=read_failed_fail_open reason=page_full` and pushes. A `/reclarify` on page 2 is never read.\n  WHY: This needs 100 or more comments created or edited after the approval during one run. The issue specified one GET with `since=`/`per_page=100` and fail-open, and the case is logged, so the reviewer treats it as a documented, spec-accepted limit, not the MAJOR defect pass 1 rated it.\n- HARDENING (no severity): .github/workflows/implement.yml:4570-4576. The allowed-bot trust branch (github-actions[bot] / codex-bot[bot], user.type == \"Bot\") skips the push and PR on a `/reclarify` comment, but clarify.yml line 44 requires user.type == 'User'. No run takes over, so the issue is left for stall recovery. Fix: require `(.user.type // \"\") == \"User\"` for this match, or add a comment saying the difference is intended. Estimated 1-3 lines.\n- HARDENING (no severity): .github/workflows/implement.yml:4545-4547 comment and the agents.d/12944-implement-plan-replaced-mid-run.md fragment describe clarify's trigger wrongly. Update both to describe both trigger forms. Estimated 2 lines. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/implement.yml:4569 | severity=MAJOR | confidence=5\n  PROBLEM: The jq predicate accepts only bodies whose first characters are `/reclarify`. It misses the form clarify accepts: `/reclarify` on a later line when the comment has no `<!-- ai:` marker or \"To restart clarification reply:\" trailer.\n  WHY: A trusted comment `Dropped rule X\\n/reclarify` starts a clarify run, but the implement run does not treat it as a plan replacement and pushes the stale branch and opens a PR.\n- .github/workflows/implement.yml:4598-4600 | severity=MAJOR | confidence=5\n  PROBLEM: When the comments response has 100 entries and none matches, the code logs `read_failed_fail_open` and continues without setting the skip variable.\n  WHY: A trusted `/reclarify` after those 100 comments is never examined. The run pushes and can open a PR from the replaced plan, which can make the newer implement run skip the issue.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "edc201f785ec1176150618fd1b638e1865e52f50817292d6f138da577eec208d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12949,
+    "run_id": "53299872355",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53299872355",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102131505_33f7f1724a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12949,
+    "run_id": "53299872355"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T13:15:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
