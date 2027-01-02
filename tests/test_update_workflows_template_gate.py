@@ -1174,6 +1174,22 @@ def test_last_check_read_failure_is_reported(tmp_path: Path) -> None:
 	assert "outcome=failed reason=checks_read_failed attempts=3" in _direct_line(result)[0]
 
 
+def test_capture_unavailable_is_reported_without_a_direct_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# mktemp fails: the refusal text is not captured, so the race path is skipped.
+	stub_dir = tmp_path / "stub"
+	stub_dir.mkdir()
+	mktemp = stub_dir / "mktemp"
+	mktemp.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+	mktemp.chmod(mktemp.stat().st_mode | stat.S_IXUSR)
+	monkeypatch.setenv("PATH", f"{stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+	result, calls, outputs = _run_direct_merge(tmp_path / "run")
+	assert result.returncode == 0, result.stderr
+	assert len(_merge_calls(calls)) == 1
+	assert not _check_reads(calls)
+	assert outputs["auto_merge"] == "failed"
+	assert _direct_line(result) == [f"UPDATER_PR_VERIFY stage=direct_merge outcome=failed reason=capture_unavailable attempts=0 pr=77 head={PUSHED_SHA}"]
+
+
 def test_head_gate_skips_after_a_direct_merge(tmp_path: Path) -> None:
 	result, calls = _run_head_gate(tmp_path, PUBLISH_AUTO_MERGE="merged")
 	assert result.returncode == 0, result.stderr
