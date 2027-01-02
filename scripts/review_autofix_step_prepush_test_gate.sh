@@ -102,6 +102,15 @@
 # or `outcome=donecheck_only state=none reason=merge_base_unresolved|no_done_check_tests`.
 # Every other round with no edit logs `outcome=skipped reason=no_changes`.
 #
+# Scoped run2 (issue #12947): without the repair loop, when run1 hit its
+# timeout (a numeric not_run above 0, or run1_secs >= the timeout), the run
+# after a kept repair runs only run1's PR-caused failing files and its
+# reason=timeout unverified items (wrapper --tests-only; list in
+# ${RUNTIME_DIR}/prepush_gate/run2_tests.txt). Unknown counts, a non-file
+# unit, an empty or oversized list, or a run1 that finished in time keep the
+# full run2. Logs `outcome=rerun_scope rerun_scope=full|failed_and_not_run listed=<n>`
+# before the final line, whose fields are unchanged.
+#
 # Never blocks the push: the sourced step ends with status 0 on every path.
 # Log prefix: PREPUSH_TEST_GATE phase=review|resolver|heal|integration.
 #
@@ -538,6 +547,47 @@ def main(argv):
 		# The top-level reason of a (synthetic) result, e.g. container_oom.
 		reason = load(argv[2]).get("reason")
 		print(reason if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,64}", reason) else "none")
+	elif mode == "rerun_list":
+		# Issue #12947: the run2 list after a timed-out run1 (RESULT OUT): the
+		# PR-caused failing files plus the reason=timeout unverified items, one
+		# path per line, deduplicated in order; prints the count. result.json
+		# comes from the container, so any entry that is not a whole test file
+		# (lint, registry or command unit, bad path) fails the whole list and
+		# writes nothing: the caller then runs the full selection.
+		result = load(argv[2])
+		rerun_path_re = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,1023}$")
+		raw_failures = result.get("failures")
+		if raw_failures is not None and not isinstance(raw_failures, list):
+			return 1
+		rerun_items = []
+		for entry in raw_failures or []:
+			if not isinstance(entry, dict) or entry.get("file") != entry.get("test"):
+				return 1
+			rerun_items.append(entry.get("file"))
+		for entry in entries(result, "unverified"):
+			if entry.get("reason") == "timeout":
+				rerun_items.append(entry.get("item"))
+		rerun_out = []
+		for value in rerun_items:
+			if not isinstance(value, str) or not rerun_path_re.fullmatch(value) or "::" in value:
+				return 1
+			if any(part in ("", ".", "..") or part.startswith("-") for part in value.split("/")):
+				return 1
+			if value.startswith((".claude/", ".github/ai/", ".git/")):
+				return 1
+			if value not in rerun_out:
+				rerun_out.append(value)
+		rerun_text = "".join(value + "\n" for value in rerun_out)
+		if not rerun_out or len(rerun_out) > 500 or len(rerun_text.encode("utf-8")) > 262144:
+			return 1
+		rerun_target = Path(argv[3])
+		if rerun_target.is_symlink():
+			return 1
+		try:
+			rerun_target.write_text(rerun_text, encoding="utf-8")
+		except OSError:
+			return 1
+		print(len(rerun_out))
 	return 0
 
 
@@ -1588,6 +1638,7 @@ review_prepush_test_gate_main()
 	local rpg_gate_counts rpg_count_selected rpg_count_ran rpg_count_not_run
 	local rpg_started="${SECONDS}" rpg_step_budget=3300 rpg_editor_reserve=900 rpg_run_wall
 	local rpg_run1_secs=0 rpg_repair_secs=0 rpg_run2_secs=0 rpg_timing_mark=0
+	local rpg_rerun_scope=full rpg_rerun_listed=0 rpg_rerun_list="" rpg_run1_counts rpg_run1_not_run
 	rpg_phase=review
 	rpg_repair="not needed"
 	review_prepush_test_gate_mode
@@ -1695,8 +1746,37 @@ review_prepush_test_gate_main()
 				rpg_repair="ran (re-run skipped: step time budget)"
 			elif [ "${rpg_repair}" = ran ]; then
 				run2="${RUNTIME_DIR}/prepush_gate/run2"
+				# Issue #12947: after a run1 that hit its timeout (numeric
+				# not_run > 0, or run1_secs >= timeout), run2 runs only run1's
+				# PR-caused failing files and its not-finished tests (wrapper
+				# --tests-only through rpg_acceptance_tests/rpg_donecheck_only).
+				# Unknown counts, an unbuildable or empty list, or a run1 that
+				# finished in time keep the full run2. The list lives outside
+				# run2/ (run_once empties that directory).
+				rpg_rerun_scope=full rpg_rerun_listed=0 rpg_rerun_list="${RUNTIME_DIR}/prepush_gate/run2_tests.txt"
+				rm -f -- "${rpg_rerun_list}"
+				rpg_run1_counts="$(review_prepush_test_gate_py gate_counts "${run1}/result.json")" || rpg_run1_counts=""
+				[[ "${rpg_run1_counts}" =~ ^[0-9]+\ [0-9]+\ ([0-9]+|unknown)$ ]] || rpg_run1_counts="unknown unknown unknown"
+				rpg_run1_not_run="${rpg_run1_counts##* }"
+				if [[ "${rpg_run1_not_run}" =~ ^[0-9]+$ ]] && { [[ "${rpg_run1_not_run}" =~ ^[1-9] ]] || [ "${rpg_run1_secs}" -ge $(( rpg_timeout * 60 )) ]; } \
+					&& [ -z "${rpg_acceptance_tests:-}" ] && [ -z "${rpg_acceptance_baseline:-}" ]; then
+					rpg_rerun_listed="$(review_prepush_test_gate_py rerun_list "${run1}/result.json" "${rpg_rerun_list}")" || rpg_rerun_listed=""
+					if [[ "${rpg_rerun_listed}" =~ ^[1-9][0-9]{0,2}$ ]] && [ -f "${rpg_rerun_list}" ] && [ ! -L "${rpg_rerun_list}" ]; then
+						rpg_rerun_scope=failed_and_not_run
+					else
+						rpg_rerun_listed=0
+					fi
+				fi
+				[ "${rpg_rerun_scope}" = failed_and_not_run ] || rm -f -- "${rpg_rerun_list}"
+				review_prepush_test_gate_log "outcome=rerun_scope rerun_scope=${rpg_rerun_scope} listed=${rpg_rerun_listed}"
+				if [ "${rpg_rerun_scope}" = failed_and_not_run ]; then
+					rpg_acceptance_tests="${rpg_rerun_list}" rpg_donecheck_only=true
+				fi
 				rpg_timing_mark="${SECONDS}"
 				review_prepush_test_gate_run_once "${run2}"
+				if [ "${rpg_rerun_scope}" = failed_and_not_run ]; then
+					rpg_acceptance_tests="" rpg_donecheck_only=""
+				fi
 				rpg_run2_secs=$(( SECONDS - rpg_timing_mark ))
 				final="${run2}/result.json"
 			fi
