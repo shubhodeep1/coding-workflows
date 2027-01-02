@@ -457,7 +457,7 @@ ci_final_merge_ref_fetch_error_line()
 	local el_line=""
 	if [ -n "${1:-}" ] && [ -r "$1" ]; then
 		el_line="$(tr '\r' '\n' < "$1" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177' \
-			| sed -E 's#(://)[^/@[:space:]]*@#\1#g' | tr -s ':' | awk 'NF { l = $0 } END { print l }' 2>/dev/null || true)"
+			| sed -E 's#(://)[^/[:space:]]*@#\1#g' | tr -s ':' | awk 'NF { l = $0 } END { print l }' 2>/dev/null || true)"
 	fi
 	el_line="${el_line:0:200}"
 	printf '%s\n' "${el_line:-none}"
@@ -471,7 +471,7 @@ ci_final_merge_ref_fetch_error_line()
 ci_final_merge_ref_merge_locally()
 {
 	local merge_into="$1" merge_depth="$2" merge_tree_out="" merge_tree_rc=0 local_tree="" local_commit=""
-	local mf_attempts=1 mf_attempt=0 mf_rc=0 mf_err_file="" mf_ok=false mf_use_timeout=false
+	local mf_attempts=1 mf_attempt=0 mf_rc=0 mf_err_file="" mf_ok=false mf_use_timeout=false mf_git_dir=""
 	CI_FINAL_MERGE_REF_LOCAL_COMMIT=""
 	CI_FINAL_MERGE_REF_LOCAL_TREE=""
 	CI_FINAL_MERGE_REF_LOCAL_REASON=""
@@ -496,6 +496,12 @@ ci_final_merge_ref_merge_locally()
 		fi
 		echo "CI_FINAL_MERGE_REF_FETCH_RETRY pr=${FINAL_CI_PR_NUMBER:-?} attempt=${mf_attempt} rc=${mf_rc} error=$(ci_final_merge_ref_fetch_error_line "${mf_err_file}")"
 		if [ "${mf_attempt}" -lt "${mf_attempts}" ]; then
+			# rc 137: `timeout -k` killed this step's own depth-limited fetch, so
+			# git left its shallow.lock behind; drop it so the retry meets the
+			# network, not the stale lock. No other git runs in this step.
+			if [ "${mf_rc}" -eq 137 ] && mf_git_dir="$(git rev-parse --git-dir 2>/dev/null)" && [ -n "${mf_git_dir}" ]; then
+				rm -f -- "${mf_git_dir}/shallow.lock"
+			fi
 			sleep "${CI_FINAL_MERGE_REF_MERGE_FETCH_WAITS[mf_attempt - 1]:-0}"
 		fi
 	done

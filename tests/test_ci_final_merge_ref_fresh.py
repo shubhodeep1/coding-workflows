@@ -514,6 +514,30 @@ def test_merge_fetch_that_keeps_failing_fails_as_stale_after_three_attempts(worl
 	assert result.exported == []
 
 
+def test_merge_fetch_with_no_earlier_fetch_is_tried_once_and_fails_open(world, tmp_path: Path) -> None:
+	"""No fetch of the step worked before the local merge: one attempt, no waits, then fetch_unavailable as before.
+
+	GitHub reports a conflict past the pin on its first answer (deferred to the
+	pin before any refresh fetch), and the origin's objects are visible as
+	alternates, so the pin is read without a fetch. The merge fetch then fails.
+	"""
+	env, counter = _merge_fetch_shim(tmp_path, world, 99)
+	env.update({
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(world["origin"] / "objects"),
+		"FAKE_GH_MOVE_MAIN_TO": world["later_base"],
+		"FAKE_GH_MERGEABLE": "false",
+	})
+	result, tested, _ = world["run"](env=env, zero_waits=True)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "past this run's base" in result.stdout
+	assert "outcome=skipped reason=fetch_unavailable" in result.stdout
+	assert counter.read_text(encoding="utf-8").strip() == "1"
+	lines = _retry_lines(result.stdout)
+	assert len(lines) == 1, result.stdout
+	assert lines[0].startswith("CI_FINAL_MERGE_REF_FETCH_RETRY pr=7 attempt=1 rc=128 error=")
+	assert tested == world["old_merge"]
+
+
 def test_fetch_error_line_is_sanitized(tmp_path: Path) -> None:
 	err = tmp_path / "err"
 	tail = "x" * 300
