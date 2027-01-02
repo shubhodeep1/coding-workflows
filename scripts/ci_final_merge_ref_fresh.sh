@@ -495,13 +495,15 @@ ci_final_merge_ref_merge_locally()
 			break
 		fi
 		echo "CI_FINAL_MERGE_REF_FETCH_RETRY pr=${FINAL_CI_PR_NUMBER:-?} attempt=${mf_attempt} rc=${mf_rc} error=$(ci_final_merge_ref_fetch_error_line "${mf_err_file}")"
+		# rc 137: `timeout -k` killed this step's own depth-limited fetch, so
+		# git left its shallow.lock behind; drop it after every such attempt
+		# (the last one too), so neither a retry nor a later fetch of this job
+		# (the definition check, the shallow-checkout steps) meets the stale
+		# lock. No other git runs in this step.
+		if [ "${mf_rc}" -eq 137 ] && mf_git_dir="$(git rev-parse --git-dir 2>/dev/null)" && [ -n "${mf_git_dir}" ]; then
+			rm -f -- "${mf_git_dir}/shallow.lock"
+		fi
 		if [ "${mf_attempt}" -lt "${mf_attempts}" ]; then
-			# rc 137: `timeout -k` killed this step's own depth-limited fetch, so
-			# git left its shallow.lock behind; drop it so the retry meets the
-			# network, not the stale lock. No other git runs in this step.
-			if [ "${mf_rc}" -eq 137 ] && mf_git_dir="$(git rev-parse --git-dir 2>/dev/null)" && [ -n "${mf_git_dir}" ]; then
-				rm -f -- "${mf_git_dir}/shallow.lock"
-			fi
 			sleep "${CI_FINAL_MERGE_REF_MERGE_FETCH_WAITS[mf_attempt - 1]:-0}"
 		fi
 	done
