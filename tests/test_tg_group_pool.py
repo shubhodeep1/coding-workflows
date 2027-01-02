@@ -8,6 +8,7 @@ with a stub ai_engine.sh whose claude_run_selected returns canned replies.
 
 from __future__ import annotations
 
+import copy
 import http.server
 import json
 import os
@@ -40,11 +41,43 @@ def _item(kind: str = "activity_nudge", **data: object) -> dict[str, object]:
 	return {"kind": kind, "data": data or {"text": "Spin the FUN wheel today."}}
 
 
+# Issue #12915: the exact shapes tele-funtoken-msg-scoring accepts.
+def _profile(user_id: object = 7, **over: object) -> dict[str, object]:
+	data: dict[str, object] = {
+		"telegram_user_id": user_id,
+		"genuine_score": 0.82,
+		"components": {"organic_ratio": 0.9, "uniqueness": 0.75, "play_activity": 0, "months_active": 7, "replies_to_others": 31, "helpful_answers": 4, "moderation_flags": 0},
+		"reasons": ["Mostly organic messages."],
+	}
+	data.update(over)
+	return {"kind": "user_profile_update", "data": data}
+
+
+def _trivia(question: str = "What is the name of the FT.Games token?", **over: object) -> dict[str, object]:
+	data: dict[str, object] = {"question": question, "answers": ["FUN"], "topic": "ft_games"}
+	data.update(over)
+	return {"kind": "trivia_fact", "data": data}
+
+
+def _audit(**over: object) -> dict[str, object]:
+	data: dict[str, object] = {"chat_id": -1001234567890, "message_id": 1, "issue": "missed", "suggested_action": "delete", "reason": "Repeated referral link."}
+	data.update(over)
+	return {"kind": "moderation_audit", "data": data}
+
+
+def _prize(candidates: list[object], day: object = "2027-01-02") -> dict[str, object]:
+	return {"kind": "prize_candidates", "data": {"day": day, "candidates": candidates}}
+
+
+def _ambassadors(ids: list[object], week: object = "2027-W01") -> dict[str, object]:
+	return {"kind": "ambassador_shortlist", "data": {"week": week, "candidates": [{"telegram_user_id": uid, "reasons": ["Helpful."]} for uid in ids]}}
+
+
 # --- validation -----------------------------------------------------------------------
 
 
 def test_valid_items_get_deterministic_ids() -> None:
-	items = [_item("trivia_fact", text="FUN launched in 2024.", source="docs"), _item(), _item("trivia_fact", text="FUN fact two.", source="docs")]
+	items = [_trivia(), _item(), _trivia("Which game gives FUN for a daily spin?")]
 	first, dropped = tg.validate_proposals(items, "hourly", "run.1:2")
 	second, _ = tg.validate_proposals(items, "hourly", "run.1:2")
 	assert dropped == 0 and first == second and len(first) == 3
@@ -93,7 +126,7 @@ def test_depth_limit_counts_data_as_level_one() -> None:
 
 
 def test_floats_and_nan_in_the_reply_drop_only_their_item() -> None:
-	reply = '{"proposals":[{"kind":"trivia_fact","data":{"text":"a"}},{"kind":"trivia_fact","data":{"x":1.5}},{"kind":"trivia_fact","data":{"x":NaN}},{"kind":"trivia_fact","data":{"x":1e3}}]}'
+	reply = '{"proposals":[{"kind":"activity_nudge","data":{"text":"a"}},{"kind":"activity_nudge","data":{"x":1.5}},{"kind":"activity_nudge","data":{"x":NaN}},{"kind":"activity_nudge","data":{"x":1e3}}]}'
 	value = tg.extract_reply(reply)
 	assert value is not None
 	kept, dropped = tg.validate_proposals(value["proposals"], "hourly", "r1")
@@ -101,7 +134,7 @@ def test_floats_and_nan_in_the_reply_drop_only_their_item() -> None:
 
 
 def test_oversized_int_drops_only_its_item() -> None:
-	reply = '{"proposals":[{"kind":"trivia_fact","data":{"text":"a"}},{"kind":"trivia_fact","data":{"n":' + "9" * 5000 + '}}]}'
+	reply = '{"proposals":[{"kind":"activity_nudge","data":{"text":"a"}},{"kind":"activity_nudge","data":{"n":' + "9" * 5000 + '}}]}'
 	value = tg.extract_reply(reply)
 	assert value is not None
 	assert tg.validate_item(value["proposals"][1], "hourly") == "int_range"
@@ -157,7 +190,7 @@ def test_scan_attempt_cap_fails_closed() -> None:
 
 
 def test_floats_and_nan_in_a_wrapped_reply_drop_only_their_item() -> None:
-	reply = 'My proposals:\n{"proposals":[{"kind":"trivia_fact","data":{"text":"a"}},{"kind":"trivia_fact","data":{"x":1.5}},{"kind":"trivia_fact","data":{"x":NaN}},{"kind":"trivia_fact","data":{"n":' + "9" * 40 + '}}]}\nThanks.'
+	reply = 'My proposals:\n{"proposals":[{"kind":"activity_nudge","data":{"text":"a"}},{"kind":"activity_nudge","data":{"x":1.5}},{"kind":"activity_nudge","data":{"x":NaN}},{"kind":"activity_nudge","data":{"n":' + "9" * 40 + '}}]}\nThanks.'
 	value = tg.extract_reply(reply)
 	assert value is not None
 	kept, dropped = tg.validate_proposals(value["proposals"], "hourly", "r1")
@@ -210,7 +243,7 @@ def test_hourly_reply_drops_promo_copy(tmp_path: Path) -> None:
 	# Issue #11180: no cadence produces promo_copy; validate drops it and keeps the rest.
 	reply_text = json.dumps({"proposals": [
 		{"kind": "promo_copy", "data": {"text": "Spin the FUN wheel today."}},
-		{"kind": "trivia_fact", "data": {"text": "FUN fact", "source": "docs"}},
+		_trivia(),
 		{"kind": "promo_copy", "data": {"text": "Another card."}},
 		{"kind": "activity_nudge", "data": {"text": "gm"}},
 	]})
@@ -228,16 +261,16 @@ def test_hourly_reply_drops_promo_copy(tmp_path: Path) -> None:
 
 
 def test_caps_keep_the_first_items() -> None:
-	kept, dropped = tg.validate_proposals([_item("trivia_fact", text=str(i), source="docs") for i in range(6)], "hourly", "r1")
-	assert [item["data"]["text"] for item in kept] == ["0", "1", "2", "3", "4"] and dropped == 1
-	many = [_item("user_profile_update", user_id=i) for i in range(60)]
+	kept, dropped = tg.validate_proposals([_trivia(f"Trivia question number {i}?") for i in range(6)], "hourly", "r1")
+	assert [item["data"]["question"] for item in kept] == [f"Trivia question number {i}?" for i in range(5)] and dropped == 1
+	many = [_profile(i + 1) for i in range(60)]
 	kept, dropped = tg.validate_proposals(many, "daily", "r1")
 	assert len(kept) == 50 and dropped == 10
 	assert tg.validate_proposals("not a list", "daily", "r1") == ([], 0)
 
 
 def test_evidence_kinds_need_a_bridge_read() -> None:
-	items = [_item(), _item("trivia_fact", text="FUN fact", source="docs"), _item("moderation_audit", message_id=1)]
+	items = [_item(), _trivia(), _audit()]
 	kept, dropped = tg.validate_proposals(items, "hourly", "r1", bridge_evidence=False)
 	assert [item["kind"] for item in kept] == ["activity_nudge"] and dropped == 2
 	assert len(tg.validate_proposals(items, "hourly", "r1")[0]) == 3
@@ -258,18 +291,18 @@ def test_excluded_user_ids_from_successful_bridge_results(tmp_path: Path) -> Non
 		(round_dir / f"{stem}.body").write_text(body, encoding="utf-8")
 	excluded = tg.excluded_user_ids(tmp_path / "results")
 	assert excluded == frozenset({7, 8})
-	items = [_item("user_profile_update", user_id=7), _item("prize_candidates", user_id="8", reason="r"), _item("user_profile_update", user_id=9)]
+	items = [_profile(7), _prize([8]), _profile(9)]
 	kept, dropped = tg.validate_proposals(items, "daily", "r1", excluded=excluded)
-	assert [item["data"]["user_id"] for item in kept] == [9] and dropped == 2
+	assert [item["data"]["telegram_user_id"] for item in kept] == [9] and dropped == 2
 	reply = tmp_path / "reply.txt"
 	reply.write_text(json.dumps({"proposals": items}), encoding="utf-8")
 	result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "validate", "--cadence", "daily", "--run-id", "r1", "--reply", str(reply), "--results-dir", str(tmp_path / "results")], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
-	assert [item["data"]["user_id"] for item in json.loads(result.stdout)] == [9]
+	assert [item["data"]["telegram_user_id"] for item in json.loads(result.stdout)] == [9]
 	assert tg.excluded_user_ids(None) == frozenset()
 	assert tg.exclusion_scan(tmp_path / "results") == (frozenset({7, 8}), True)
 	# Hourly moderation audits about excluded users are kept.
-	audit = _item("moderation_audit", message_id=1, user_id=7)
+	audit = _audit(message_id=7)
 	assert tg.validate_proposals([audit], "hourly", "r1", excluded=excluded)[0][0]["data"] == audit["data"]
 	# Without an exclusion list read, --require-exclusion-list fails closed with exit 3.
 	empty = tmp_path / "empty"
@@ -295,16 +328,207 @@ def test_excluded_user_ids_from_successful_bridge_results(tmp_path: Path) -> Non
 
 
 def test_exclusion_kinds_need_a_user_id() -> None:
+	no_id = _profile()
+	del no_id["data"]["telegram_user_id"]
 	items = [
-		_item("prize_candidates", userId=9, reason="r"),
-		_item("prize_candidates", reason="r"),
-		_item("user_profile_update", user_id="abc"),
-		_item("user_profile_update", user={"id": 9}),
-		_item("prize_candidates", user_id=5, reason="r"),
+		_prize([9, "abc"]),
+		no_id,
+		_profile("abc"),
+		_profile(user={"id": 9}),
+		_prize([5]),
 	]
 	kept, dropped = tg.validate_proposals(items, "daily", "r1", excluded=frozenset({9}))
-	assert [item["data"]["user_id"] for item in kept] == [5] and dropped == 4
+	assert [item["data"]["candidates"] for item in kept] == [[5]] and dropped == 4
 	assert tg.validate_proposals(items, "daily", "r1")[1] == 4
+
+
+# --- receiver shapes (issue #12915) -----------------------------------------------------
+
+
+def _mutated(item: dict[str, object], change) -> dict[str, object]:
+	out = copy.deepcopy(item)
+	change(out["data"])
+	return out
+
+
+def _set(key: str, value: object):
+	def change(data: dict[str, object]) -> None:
+		data[key] = value
+	return change
+
+
+def _set_component(key: str, value: object):
+	def change(data: dict[str, object]) -> None:
+		data["components"][key] = value  # type: ignore[index]
+	return change
+
+
+def _drop(key: str):
+	def change(data: dict[str, object]) -> None:
+		del data[key]
+	return change
+
+
+SHAPE_CASES: list[tuple[str, dict[str, object], dict[str, object], bool]] = [
+	("profile ok", _profile(), {}, True),
+	("profile int scores", _mutated(_profile(), _set("genuine_score", 1)), {}, True),
+	("profile extra key", _mutated(_profile(), _set("user_id", 7)), {}, False),
+	("profile missing key", _mutated(_profile(), _drop("reasons")), {}, False),
+	("profile old shape", _item("user_profile_update", user_id=7, genuine_score="0.82", signals={}), {}, False),
+	("profile decimal string", _mutated(_profile(), _set("genuine_score", "0.82")), {}, False),
+	("profile score above one", _mutated(_profile(), _set("genuine_score", 1.5)), {}, False),
+	("profile int score two", _mutated(_profile(), _set("genuine_score", 2)), {}, False),
+	("profile negative ratio", _mutated(_profile(), _set_component("uniqueness", -0.1)), {}, False),
+	("profile float count", _mutated(_profile(), _set_component("months_active", 1.0)), {}, False),
+	("profile negative count", _mutated(_profile(), _set_component("moderation_flags", -1)), {}, False),
+	("profile extra component", _mutated(_profile(), _set_component("spam", 0)), {}, False),
+	("profile bool id", _profile(True), {}, False),
+	("profile string id", _profile("7"), {}, False),
+	("profile six reasons", _mutated(_profile(), _set("reasons", ["r"] * 6)), {}, False),
+	("profile long reason", _mutated(_profile(), _set("reasons", ["r" * 201])), {}, False),
+	("profile blank reason", _mutated(_profile(), _set("reasons", [" "])), {}, False),
+	("prize ok", _prize([1, 2, 3]), {}, True),
+	("prize old shape", _item("prize_candidates", user_id=7, reason="r"), {}, False),
+	("prize duplicate", _prize([1, 1]), {}, False),
+	("prize empty", _prize([]), {}, False),
+	("prize 51 ids", _prize(list(range(1, 52))), {}, False),
+	("prize string id", _prize(["1"]), {}, False),
+	("prize bad day", _prize([1], day="2027-02-30"), {}, False),
+	("prize day format", _prize([1], day="2027-1-2"), {}, False),
+	("prize extra key", _mutated(_prize([1]), _set("amount", "1")), {}, False),
+	("ambassador ok", _ambassadors([1, 2]), {}, True),
+	("ambassador old shape", _item("ambassador_shortlist", user_id=1, rank=1, reason="r"), {}, False),
+	("ambassador 21", _ambassadors(list(range(1, 22))), {}, False),
+	("ambassador duplicate", _ambassadors([1, 1]), {}, False),
+	("ambassador empty", _ambassadors([]), {}, False),
+	("ambassador bad week", _ambassadors([1], week="2027-W54"), {}, False),
+	("ambassador week format", _ambassadors([1], week="2027-01"), {}, False),
+	("ambassador rank key", _mutated(_ambassadors([1]), lambda d: d["candidates"][0].update(rank=1)), {}, False),
+	("trivia ok", _trivia(), {}, True),
+	("trivia old shape", _item("trivia_fact", text="FUN fact", source="docs"), {}, False),
+	("trivia short question", _trivia("Too short"), {}, False),
+	("trivia long question", _trivia("q" * 301), {}, False),
+	("trivia link", _trivia("Where is https://example.com hosted?"), {}, False),
+	("trivia t.me link", _trivia("Which channel is t.me/ftgames about?"), {}, False),
+	("trivia mention", _trivia("Which admin is @ft_admin in the group?"), {}, False),
+	("trivia no answers", _trivia(answers=[]), {}, False),
+	("trivia eleven answers", _trivia(answers=["a"] * 11), {}, False),
+	("trivia bad topic", _trivia(topic="FT Games"), {}, False),
+	("audit ok", _audit(), {}, True),
+	("audit wrong issue", _audit(issue="wrong"), {}, True),
+	("audit old shape", _item("moderation_audit", message_id=1, chat_id=-1, user_id=7, current_verdict="none", suggested_verdict="ban", reason="r"), {}, False),
+	("audit other issue", _audit(issue="other"), {}, False),
+	("audit uppercase action", _audit(suggested_action="DELETE"), {}, False),
+	("audit zero chat", _audit(chat_id=0), {}, False),
+	("audit zero message", _audit(message_id=0), {}, False),
+	("audit empty reason", _audit(reason=""), {}, False),
+]
+
+
+@pytest.mark.parametrize(("name", "item", "_unused", "accepted"), SHAPE_CASES, ids=[case[0] for case in SHAPE_CASES])
+def test_kind_shapes_accept_and_reject(name: str, item: dict[str, object], _unused: dict[str, object], accepted: bool) -> None:
+	kind = str(item["kind"])
+	cadence = next(cadence for cadence, kinds in tg.CADENCE_KINDS.items() if kind in kinds)
+	# The same item through a JSON reply: floats reach validate as parsed text.
+	value = tg.extract_reply(json.dumps({"proposals": [item]}))
+	assert value is not None
+	kept, dropped, detail = tg.validate_proposals_detail(value["proposals"], cadence, "r1")
+	assert (len(kept), dropped) == ((1, 0) if accepted else (0, 1)), name
+	if accepted:
+		assert kept[0]["data"] == item["data"]
+	assert tg.shape_ok(kind, item["data"]) is accepted or tg.validate_item(item, cadence) != ""
+	# Content-free drop lines only.
+	for line in tg.drop_log_lines(detail):
+		assert re.fullmatch(r"TG_GROUP_POOL_DROP kind=[a-z_]+ reason=(shape_mismatch|excluded_entry) count=[0-9]+ seen=[0-9]+", line), line
+
+
+def test_unit_numbers_are_the_only_floats_allowed() -> None:
+	reply = '{"proposals":[' + ",".join([
+		json.dumps(_profile(1)),
+		json.dumps(_profile(2, genuine_score=1.5)),
+		json.dumps(_profile(3)).replace('"genuine_score": 0.82', '"genuine_score": NaN'),
+		json.dumps(_profile(4)).replace('"genuine_score": 0.82', '"genuine_score": -0.0'),
+		json.dumps(_profile(5)).replace('"genuine_score": 0.82', '"genuine_score": 8.2e-1'),
+		json.dumps(_profile(6, extra_score=0.5)),
+	]) + "]}"
+	value = tg.extract_reply(reply)
+	assert value is not None
+	kept, dropped = tg.validate_proposals(value["proposals"], "daily", "r1")
+	assert [(item["data"]["telegram_user_id"], item["data"]["genuine_score"]) for item in kept] == [(1, 0.82), (4, 0.0), (5, 0.82)]
+	assert dropped == 3
+	assert tg.compact(kept).count("0.82") == 2
+	# A float anywhere else, and in any other kind, is still refused.
+	assert tg.validate_item(_item(score=0.5), "hourly") == "float"
+	assert tg.validate_item(_profile(1, reasons=[0.5]), "daily") == "float"
+
+
+PROMPT_JSON_RE = re.compile(r"```json\n(.*?)\n\s*```", re.S)
+
+
+def test_prompt_examples_pass_the_validator() -> None:
+	for cadence, kinds in tg.CADENCE_KINDS.items():
+		text = (TEMPLATES / f"tg_group_pool_{cadence}.md").read_text(encoding="utf-8")
+		examples = [tg._loads(block) for block in PROMPT_JSON_RE.findall(text)]
+		assert {example["kind"] for example in examples} == set(kinds), cadence
+		for example in examples:
+			item = tg.prepare_item(example)
+			assert tg.validate_item(item, cadence) == "", (cadence, example["kind"])
+			assert tg.shape_ok(item["kind"], item["data"]), (cadence, example["kind"])
+		kept, dropped = tg.validate_proposals(examples, cadence, "r1")
+		assert len(kept) == len(examples) and dropped == 0, cadence
+
+
+def test_exclusion_reads_telegram_user_id_and_candidates(tmp_path: Path) -> None:
+	excluded = frozenset({7, 8})
+	items = [_profile(7), _profile(9), _prize([7, 3, 8, 4]), _ambassadors([8, 5, 6])]
+	kept, dropped, detail = tg.validate_proposals_detail(items, "daily", "r1", excluded=excluded)
+	assert [item["data"]["telegram_user_id"] for item in kept if item["kind"] == "user_profile_update"] == [9]
+	assert [item["data"]["candidates"] for item in kept if item["kind"] == "prize_candidates"] == [[3, 4]]
+	assert dropped == 2  # the excluded profile and the weekly kind on a daily run
+	assert detail["excluded_entry"] == {"user_profile_update": 1, "prize_candidates": 2}
+	kept, dropped = tg.validate_proposals([_ambassadors([8, 5, 6])], "weekly", "r1", excluded=excluded)
+	assert [entry["telegram_user_id"] for entry in kept[0]["data"]["candidates"]] == [5, 6] and dropped == 0
+	# A list whose every id is excluded is dropped.
+	assert tg.validate_proposals([_prize([7, 8])], "daily", "r1", excluded=excluded) == ([], 1)
+	assert tg.validate_proposals([_ambassadors([7])], "weekly", "r1", excluded=excluded) == ([], 1)
+	# The input is not changed.
+	prize = _prize([7, 3])
+	tg.validate_proposals([prize], "daily", "r1", excluded=excluded)
+	assert prize["data"]["candidates"] == [7, 3]
+	# Fail closed on an unreadable id, even for data that skipped the shape check.
+	assert tg._exclusion_filter("prize_candidates", {"day": "2027-01-02", "candidates": [3, "x"]}, excluded) == (None, 0, "exclusion_unreadable")
+	assert tg._exclusion_filter("ambassador_shortlist", {"week": "2027-W01", "candidates": [{"reasons": []}]}, excluded)[0] is None
+	assert tg._exclusion_filter("user_profile_update", {"reasons": []}, excluded) == (None, 0, "exclusion_unreadable")
+	assert tg._exclusion_filter("prize_candidates", {"day": "2027-01-02"}, excluded)[0] is None
+	assert tg._exclusion_filter("prize_candidates", {"day": "2027-01-02", "candidates": ["8", 3]}, excluded) == ({"day": "2027-01-02", "candidates": [3]}, 1, "")
+	# The CLI: no excluded id in the output, and the excluded_entry line after the counts line.
+	results = tmp_path / "results" / "round-0"
+	results.mkdir(parents=True)
+	(results / "req-0.json").write_text('{"target":"fun-tele-msg-scoring-mongo","collection":"tg_group_settings"}\n', encoding="utf-8")
+	(results / "req-0.rc").write_text("0\n", encoding="utf-8")
+	(results / "req-0.body").write_text('{"rows":[{"excluded_user_ids":[7,8]}]}', encoding="utf-8")
+	reply = tmp_path / "reply.txt"
+	reply.write_text(json.dumps({"proposals": [_profile(7), _profile(9), _prize([7, 3, 8, 4])]}), encoding="utf-8")
+	result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "validate", "--cadence", "daily", "--run-id", "r1", "--reply", str(reply), "--results-dir", str(tmp_path / "results"), "--require-exclusion-list"], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	out = json.loads(result.stdout)
+	ids = [item["data"].get("telegram_user_id") for item in out] + [uid for item in out for uid in item["data"].get("candidates", [])]
+	assert sorted(i for i in ids if i is not None) == [3, 4, 9]
+	lines = result.stderr.splitlines()
+	assert lines[0] == "kept=2 dropped=1"
+	assert lines[1:] == [
+		"TG_GROUP_POOL_DROP kind=user_profile_update reason=excluded_entry count=1 seen=2",
+		"TG_GROUP_POOL_DROP kind=prize_candidates reason=excluded_entry count=2 seen=1",
+	]
+
+
+def test_list_kind_caps_keep_the_first_entries() -> None:
+	kept, dropped = tg.validate_proposals([_prize(list(range(1, 16))), _prize([20])], "daily", "r1")
+	assert [item["data"]["candidates"] for item in kept] == [list(range(1, 11))] and dropped == 1
+	assert tg.KIND_CAPS["prize_candidates"] == 10 and tg.KIND_CAPS["ambassador_shortlist"] == 20
+	kept, dropped = tg.validate_proposals([_ambassadors(list(range(1, 21))), _ambassadors([30])], "weekly", "r1")
+	assert len(kept) == 1 and len(kept[0]["data"]["candidates"]) == 20 and dropped == 1
+	assert kept[0]["proposal_id"].startswith("ambassador_shortlist-00-")
 
 
 @pytest.mark.parametrize(
@@ -589,7 +813,7 @@ SETTINGS_REQUESTS = json.dumps({"bridge_requests": [
 	{"target": TARGET, "collection": "tg_group_settings", "projection": {"excluded_user_ids": 1}},
 	{"target": TARGET, "collection": "group_messages", "filter": {"chat_id": 1}},
 ]})
-PROPOSALS = json.dumps({"proposals": [_item(), _item("trivia_fact", text="FUN fact", source="group_messages"), _item("user_profile_update", user_id=7)]})
+PROPOSALS = json.dumps({"proposals": [_item(), _trivia(), _profile(7)]})
 
 
 @needs_curl
@@ -685,7 +909,7 @@ def test_hourly_evidence_kinds_dropped_without_a_bridge_read(tmp_path: Path) -> 
 
 
 def test_daily_proposals_need_a_successful_bridge_read(tmp_path: Path) -> None:
-	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7)]})
+	reply = json.dumps({"proposals": [_profile(7)]})
 	result, output, _ = _drive(tmp_path, None, [reply], {"TG_POOL_CADENCE": "daily"})
 	assert result.returncode == 0, result.stderr
 	assert _output(output) == []
@@ -695,16 +919,20 @@ def test_daily_proposals_need_a_successful_bridge_read(tmp_path: Path) -> None:
 @needs_curl
 def test_daily_proposals_after_a_bridge_read(stub: _Stub, tmp_path: Path) -> None:
 	stub.body = b'{"rows":[{"_id":"settings","excluded_user_ids":[9]}]}'
-	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7), _item("prize_candidates", user_id=9, reason="r")]})
+	reply = json.dumps({"proposals": [_profile(7), _prize([9])]})
 	result, output, _ = _drive(tmp_path, stub, [SETTINGS_REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
 	assert result.returncode == 0, result.stderr
-	assert [(item["kind"], item["data"]["user_id"]) for item in _output(output)] == [("user_profile_update", 7)]
+	assert [(item["kind"], item["data"]["telegram_user_id"]) for item in _output(output)] == [("user_profile_update", 7)]
+	# The float scores (issue #12915) survive the reply parser and reach the output.
+	assert _output(output)[0]["data"]["genuine_score"] == 0.82
 	assert "outcome=proposals reason=valid kept=1 dropped=1" in result.stdout
+	assert "TG_GROUP_POOL_DROP kind=prize_candidates reason=excluded_entry count=1 seen=1" in result.stdout
+	assert "::warning::" not in result.stdout
 
 
 @needs_curl
 def test_daily_proposals_need_the_exclusion_list(stub: _Stub, tmp_path: Path) -> None:
-	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7)]})
+	reply = json.dumps({"proposals": [_profile(7)]})
 	result, output, _ = _drive(tmp_path, stub, [REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
 	assert result.returncode == 0, result.stderr
 	assert _output(output) == []
@@ -714,7 +942,7 @@ def test_daily_proposals_need_the_exclusion_list(stub: _Stub, tmp_path: Path) ->
 @needs_curl
 def test_exclusion_list_from_another_collection_does_not_count(stub: _Stub, tmp_path: Path) -> None:
 	stub.body = b'{"rows":[{"user_id":7,"excluded_user_ids":[]}]}'
-	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7)]})
+	reply = json.dumps({"proposals": [_profile(7)]})
 	result, output, _ = _drive(tmp_path, stub, [REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
 	assert result.returncode == 0, result.stderr
 	assert _output(output) == []
@@ -872,6 +1100,28 @@ def test_all_items_invalid_emits_an_empty_array(tmp_path: Path) -> None:
 	assert "value too great for base" not in result.stderr
 	assert _output(output) == []
 	assert "outcome=empty reason=valid kept=0 dropped=1" in result.stdout
+
+
+def test_all_of_a_kind_dropped_for_shape_warns(tmp_path: Path) -> None:
+	# Issue #12915: an hourly run without a bridge read; the shape check runs first.
+	old = _item("trivia_fact", text="FUN fact", source="docs")
+	warning = "::warning::tg_group_pool: every trivia_fact item (n=2) was dropped because its data did not match the receiver shape."
+	for name, items, warned, dropped in (
+		("mixed", [old, _trivia(), _item()], False, 2),
+		("all_old", [old, old, _item()], True, 2),
+	):
+		case_dir = tmp_path / name
+		case_dir.mkdir()
+		result, output, _ = _drive(case_dir, None, [json.dumps({"proposals": items})])
+		assert result.returncode == 0, result.stderr
+		assert [item["kind"] for item in _output(output)] == ["activity_nudge"]
+		assert f"outcome=proposals reason=valid kept=1 dropped={dropped}" in result.stdout
+		shape_line = "TG_GROUP_POOL_DROP kind=trivia_fact reason=shape_mismatch count={} seen=2".format(2 if warned else 1)
+		assert shape_line in result.stdout
+		assert (warning in result.stdout) is warned
+		summary = (case_dir / "summary.md").read_text(encoding="utf-8")
+		assert ("- shape: every trivia_fact item (n=2)" in summary) is warned
+		assert "FUN fact" not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(
