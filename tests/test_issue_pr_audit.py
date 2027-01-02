@@ -290,6 +290,100 @@ def test_merged_checks_failing_signal() -> None:
 	assert "merged_checks_failing" in ipa.waste_signals(pr("ai/issue-10679"), red, [], settings)
 
 
+
+def _copilot_run(conclusion: str = "FAILURE", name: str = "copilot-pull-request-reviewer", status: str = "COMPLETED") -> dict:
+	return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
+
+
+_NO_CONTEXTS = object()
+
+
+def _rollup_pr_node(state: str, contexts) -> dict:
+	rollup: dict = {"state": state}
+	if contexts is not _NO_CONTEXTS:
+		rollup["contexts"] = contexts
+	return {"__typename": "PullRequest", "statusRollup": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}}
+
+
+
+def _contexts(nodes: list, has_next: bool = False) -> dict:
+	return {"pageInfo": {"hasNextPage": has_next}, "nodes": nodes}
+
+
+def test_parse_detail_node_effective_rollup() -> None:
+	"""#12896 (AUD-002): a red rollup caused only by a completed Copilot review check counts as SUCCESS."""
+	green = [
+		{"__typename": "CheckRun", "name": "ruff", "status": "COMPLETED", "conclusion": "SUCCESS"},
+		{"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "NEUTRAL"},
+		{"__typename": "CheckRun", "name": "optional", "status": "COMPLETED", "conclusion": "SKIPPED"},
+		{"__typename": "StatusContext", "context": "ci/final", "state": "SUCCESS"},
+	]
+
+	def parsed(state: str, contexts=_NO_CONTEXTS) -> dict:
+		detail = ipa.parse_detail_node(_rollup_pr_node(state, contexts))
+		assert detail is not None
+		return detail
+
+	only_copilot = parsed("FAILURE", _contexts(green + [_copilot_run()]))
+	assert only_copilot["rollup"] == "FAILURE"
+	assert only_copilot["rollup_effective"] == "SUCCESS"
+	for conclusion in ("TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"):
+		assert parsed("FAILURE", _contexts(green + [_copilot_run(conclusion)]))["rollup_effective"] == "SUCCESS", conclusion
+	assert parsed("ERROR", _contexts(green + [_copilot_run()]))["rollup_effective"] == "SUCCESS"
+	# Another failing check keeps the flag.
+	ruff_red = {"__typename": "CheckRun", "name": "ruff", "status": "COMPLETED", "conclusion": "FAILURE"}
+	assert parsed("FAILURE", _contexts(green + [_copilot_run(), ruff_red]))["rollup_effective"] == "FAILURE"
+	# Exact, case-sensitive name only.
+	for name in ("copilot-pull-request-reviewer-extra", "Copilot-Pull-Request-Reviewer", "xcopilot-pull-request-reviewer"):
+		assert parsed("FAILURE", _contexts(green + [_copilot_run(name=name)]))["rollup_effective"] == "FAILURE", name
+	# A status context named like Copilot is never exempt.
+	status_copilot = {"__typename": "StatusContext", "context": "copilot-pull-request-reviewer", "state": "FAILURE"}
+	assert parsed("FAILURE", _contexts(green + [status_copilot]))["rollup_effective"] == "FAILURE"
+	# A Copilot run that is not completed is not exempt.
+	assert parsed("FAILURE", _contexts(green + [_copilot_run(status="IN_PROGRESS", conclusion="")]))["rollup_effective"] == "FAILURE"
+	# Any other pending check keeps the raw state.
+	pending_run = {"__typename": "CheckRun", "name": "tests", "status": "IN_PROGRESS", "conclusion": None}
+	assert parsed("FAILURE", _contexts(green + [_copilot_run(), pending_run]))["rollup_effective"] == "FAILURE"
+	pending_status = {"__typename": "StatusContext", "context": "ci/x", "state": "PENDING"}
+	assert parsed("FAILURE", _contexts(green + [_copilot_run(), pending_status]))["rollup_effective"] == "FAILURE"
+	# A cut-short, missing, null or unreadable context list fails closed.
+	assert parsed("FAILURE", _contexts(green + [_copilot_run()], has_next=True))["rollup_effective"] == "FAILURE"
+	assert parsed("FAILURE", {"nodes": green + [_copilot_run()]})["rollup_effective"] == "FAILURE"
+	assert parsed("FAILURE")["rollup_effective"] == "FAILURE"
+	assert parsed("FAILURE", None)["rollup_effective"] == "FAILURE"
+	untyped = [{"name": "copilot-pull-request-reviewer", "status": "COMPLETED", "conclusion": "FAILURE"}]
+	assert parsed("FAILURE", _contexts(untyped))["rollup_effective"] == "FAILURE"
+	assert parsed("FAILURE", _contexts([None, _copilot_run()]))["rollup_effective"] == "FAILURE"
+	assert parsed("FAILURE", _contexts([{"__typename": "Other"}, _copilot_run()]))["rollup_effective"] == "FAILURE"
+	assert parsed("FAILURE", _contexts(green))["rollup_effective"] == "FAILURE"
+	# Non-red states pass through unchanged.
+	for state in ("SUCCESS", "PENDING", "EXPECTED"):
+		assert parsed(state, _contexts(green + [_copilot_run()]))["rollup_effective"] == state
+	empty = ipa.parse_detail_node({"__typename": "PullRequest"})
+	assert empty["rollup"] == "" and empty["rollup_effective"] == ""
+	assert ipa.effective_rollup(None) == ""
+	assert ipa.effective_rollup("FAILURE") == ""
+
+
+def test_merged_checks_failing_ignores_failed_copilot_review() -> None:
+	"""#12896 (AUD-002): the three rollup readers use the Copilot-cleared rollup."""
+	settings = _settings(pipeline_login="pipeline-bot")
+	merged = _item(number=12810, pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1))
+	cleared = {"rollup": "FAILURE", "rollup_effective": "SUCCESS"}
+	red = {"rollup": "FAILURE", "rollup_effective": "FAILURE"}
+	assert "merged_checks_failing" not in ipa.waste_signals(merged, cleared, [], settings)
+	assert "merged_checks_failing" in ipa.waste_signals(merged, red, [], settings)
+	# Without the key the raw rollup still decides.
+	assert "merged_checks_failing" in ipa.waste_signals(merged, {"rollup": "FAILURE"}, [], settings)
+	stale = _item(pr=True, updated_at=_iso(30))
+	assert ipa.blocked_latch(stale, cleared, NOW, settings) != "stalled_pr:checks_failing"
+	assert ipa.blocked_latch(stale, red, NOW, settings) == "stalled_pr:checks_failing"
+	unmet = _merged_unmet_pr()
+	assert ipa._acceptance_unmet_exempt(unmet, cleared, _settings()) is True
+	assert ipa._acceptance_unmet_exempt(unmet, red, _settings()) is False
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(unmet, cleared, [], _settings())
+
+
 def test_automation_issue_noop_and_fast_close() -> None:
 	settings = _settings()
 	issue = _item(state="closed", state_reason="completed", created_at=_iso(2), closed_at=_iso(1.8), labels=["ai:workflow-heal"])
@@ -1802,6 +1896,11 @@ def test_detail_query_selects_fields_only_inside_type_fragments() -> None:
 			break
 	# Only __typename and the two type fragments sit directly on the union.
 	assert top_level == ["__typename", "... on PullRequest {", "... on Issue {"]
+	# #12896: the rollup's contexts are read in the existing query, with a cut-short signal.
+	assert "contexts(first: 100)" in query
+	assert "pageInfo { hasNextPage }" in query
+	assert "... on CheckRun { name status conclusion }" in query
+	assert "... on StatusContext { context state }" in query
 	issue_part = body.split("... on Issue {", 1)[1]
 	assert "MERGED_EVENT" not in issue_part and "MergedEvent" not in issue_part
 	node = {"__typename": "Issue", "issueTimelineItems": {"nodes": [{"__typename": "ReopenedEvent", "createdAt": _iso(1)}]}, "comments": {"nodes": []}}

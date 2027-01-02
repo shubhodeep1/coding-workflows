@@ -122,6 +122,15 @@ REPORT_GLOB = "issue-pr-audit-*.md"
 REPORT_NAME_RE = re.compile(r"^issue-pr-audit-([0-9]{4}-[0-9]{2}-[0-9]{2})(-[0-9]+)?\.md$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 GRAPHQL_BATCH = 25
+# GitHub's advisory Copilot reviewer check (#12896, AUD-002). Since 2027-01-01
+# it fails on every PR (HTTP 422 custom_instructions_too_large), so a rollup can
+# be red while every real check passed. scripts/pr_checks_lib.sh already leaves
+# out a completed check run with exactly this name (#12823); effective_rollup
+# applies the same exact-name, completed-only rule to the audit.
+COPILOT_REVIEW_CHECK_NAME = "copilot-pull-request-reviewer"
+# Check-run conclusions and status-context states that count as green when
+# effective_rollup clears a Copilot-only red rollup. Anything else is not green.
+_ROLLUP_GREEN_CHECK_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 HEAL_LIST_MAX_PAGES = 5
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 # Copied byte for byte from scripts/partial_delivery.py PR_MARKER_RE (AUD-003,
@@ -928,7 +937,7 @@ _DETAIL_FIELDS = """
         changedFiles additions deletions mergeable headRefName
         commits { totalCount }
         reviews { totalCount }
-        statusRollup: commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        statusRollup: commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
         closingIssuesReferences(first: 5) { nodes { number } }
         timelineItems(last: 40, itemTypes: [REOPENED_EVENT, CLOSED_EVENT, MERGED_EVENT, LABELED_EVENT, UNLABELED_EVENT, CROSS_REFERENCED_EVENT]) {
           nodes {
@@ -978,14 +987,77 @@ def build_detail_query(keys: list[str]) -> str:
 	return "query {\n" + "\n".join(parts) + "\n}"
 
 
+def effective_rollup(rollup_node: Any) -> str:
+	"""The check-rollup state the audit acts on (#12896, AUD-002).
+
+	Returns ``SUCCESS`` only when all hold: the raw state is ``FAILURE`` or
+	``ERROR``; the ``contexts`` list was read in full (``hasNextPage`` is
+	false); at least one context fails and every failing context is a
+	completed ``CheckRun`` named exactly ``COPILOT_REVIEW_CHECK_NAME``; and
+	every other context is green (a completed check run concluding
+	``SUCCESS``/``NEUTRAL``/``SKIPPED``, or a ``SUCCESS`` status context).
+	Otherwise it returns the raw state: a pending check, an unknown node type,
+	missing fields or a cut-short list fail closed to today's flag. Pure and
+	never raises.
+	"""
+	if not isinstance(rollup_node, dict):
+		return ""
+	raw = rollup_node.get("state")
+	raw = raw if isinstance(raw, str) else ""
+	if raw not in ("FAILURE", "ERROR"):
+		return raw
+	contexts = rollup_node.get("contexts")
+	if not isinstance(contexts, dict):
+		return raw
+	page_info = contexts.get("pageInfo")
+	if not isinstance(page_info, dict) or page_info.get("hasNextPage") is not False:
+		return raw
+	nodes = contexts.get("nodes")
+	if not isinstance(nodes, list):
+		return raw
+	copilot_failures = 0
+	for context in nodes:
+		if not isinstance(context, dict):
+			return raw
+		kind = context.get("__typename")
+		if kind == "CheckRun":
+			if context.get("status") != "COMPLETED":
+				return raw
+			conclusion = context.get("conclusion")
+			if not isinstance(conclusion, str) or not conclusion:
+				return raw
+			if conclusion in _ROLLUP_GREEN_CHECK_CONCLUSIONS:
+				continue
+			if context.get("name") == COPILOT_REVIEW_CHECK_NAME:
+				copilot_failures += 1
+				continue
+			return raw
+		if kind == "StatusContext":
+			if context.get("state") == "SUCCESS":
+				continue
+			return raw
+		return raw
+	return "SUCCESS" if copilot_failures else raw
+
+
+def _rollup_for_signals(detail: dict[str, Any] | None) -> str:
+	"""The rollup the signals read: ``rollup_effective`` when parsed, else the raw ``rollup`` (#12896)."""
+	detail = detail or {}
+	if "rollup_effective" in detail:
+		return detail.get("rollup_effective") or ""
+	return detail.get("rollup") or ""
+
+
 def parse_detail_node(node: Any) -> dict[str, Any] | None:
 	if not isinstance(node, dict):
 		return None
 	detail: dict[str, Any] = {"type": node.get("__typename") or ""}
 	if detail["type"] == "PullRequest":
 		rollup = None
+		rollup_node: Any = None
 		for commit_node in ((node.get("statusRollup") or {}).get("nodes") or []):
-			rollup = (((commit_node or {}).get("commit") or {}).get("statusCheckRollup") or {}).get("state")
+			rollup_node = ((commit_node or {}).get("commit") or {}).get("statusCheckRollup") or {}
+			rollup = rollup_node.get("state")
 		detail.update({
 			"changed_files": node.get("changedFiles") if isinstance(node.get("changedFiles"), int) else None,
 			"additions": node.get("additions"),
@@ -994,6 +1066,7 @@ def parse_detail_node(node: Any) -> dict[str, Any] | None:
 			"reviews": ((node.get("reviews") or {}).get("totalCount")),
 			"mergeable": node.get("mergeable") or "",
 			"rollup": rollup or "",
+			"rollup_effective": effective_rollup(rollup_node) or "",
 			"head_ref": node.get("headRefName") or "",
 			"closing_issues": [n.get("number") for n in ((node.get("closingIssuesReferences") or {}).get("nodes") or []) if isinstance(n, dict)],
 		})
@@ -1484,14 +1557,16 @@ def _acceptance_unmet_exempt(item: dict[str, Any], detail: dict[str, Any] | None
 	body is author-controlled, so anyone could type the gate line); the check
 	rollup is exactly ``SUCCESS``; and the pre-push gate's caused-failure count
 	is ``0``. The rollup is the last commit's, read at audit time like
-	``merged_checks_failing`` (AUD-003), not at merge time. A missing or unparsable line, any other rollup, or a missing
+	``merged_checks_failing`` (AUD-003), not at merge time. A rollup red only
+	because of a completed ``copilot-pull-request-reviewer`` check run, with every
+	other context green, counts as ``SUCCESS`` (``effective_rollup``, #12896). A missing or unparsable line, any other rollup, or a missing
 	detail keeps the flag.
 	"""
 	if settings.get("redacted_repo"):
 		return False
 	if not is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or ""):
 		return False
-	if (detail or {}).get("rollup") != "SUCCESS":
+	if _rollup_for_signals(detail) != "SUCCESS":
 		return False
 	if "prepush_caused_failures" in item:
 		count = item.get("prepush_caused_failures")
@@ -1638,7 +1713,9 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	# failure left on that commit while `ci/final` passed is a false positive the deep review clears. Trusted
 	# orchestrator integration PRs are exempt, reusing the AUD-004 (#12102) rule above. SUCCESS, PENDING, EXPECTED
 	# and an empty (unknown) rollup are never flagged. No new API call: the field is already in the detail.
-	if item["is_pr"] and merged_at is not None and detail.get("rollup") in ("FAILURE", "ERROR") and not trusted_integration_pr:
+	# #12896 (AUD-002): a rollup red only because of a completed `copilot-pull-request-reviewer` check run, with
+	# every other context green and the context list complete, is not flagged (`effective_rollup`).
+	if item["is_pr"] and merged_at is not None and _rollup_for_signals(detail) in ("FAILURE", "ERROR") and not trusted_integration_pr:
 		signals.append("merged_checks_failing")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
@@ -1833,7 +1910,7 @@ def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.d
 	detail = detail or {}
 	if item["is_pr"] and detail.get("mergeable") == "CONFLICTING":
 		return "stalled_pr:conflict"
-	if item["is_pr"] and detail.get("rollup") in ("FAILURE", "ERROR"):
+	if item["is_pr"] and _rollup_for_signals(detail) in ("FAILURE", "ERROR"):
 		return "stalled_pr:checks_failing"
 	pipeline = sorted(label for label in labels if label.startswith("ai:"))
 	if not pipeline:
@@ -2627,7 +2704,7 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		"merged_at": item.get("merged_at"),
 		"labels": item.get("labels") or [],
 		"head_ref": detail.get("head_ref") or item.get("head_ref") or "",
-		"stats": {key: detail.get(key) for key in ("changed_files", "additions", "deletions", "commits", "reviews", "mergeable", "rollup") if key in detail},
+		"stats": {key: detail.get(key) for key in ("changed_files", "additions", "deletions", "commits", "reviews", "mergeable", "rollup", "rollup_effective") if key in detail},
 		"trusted_author": trusted,
 		"body": (item.get("body") or "")[:BODY_MAX] if trusted else "",
 		"comments": comments,

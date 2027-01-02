@@ -214,5 +214,6 @@ def test_both_wait_sites_mark_and_set_the_head_ref_fallback() -> None:
 		before = text[:wait]
 		assert before.rindex('RB_MERGE_STATUS="checks_not_ready"') > before.rindex("_pr_wait_for_required_checks")
 		assert text.index(f"rb_judge_route_red_checks {kind} || true", wait) > wait
-	# The waits keep FINAL_CI_MERGE_RESUME_ENABLED=false (gates first).
-	assert text.count('FINAL_CI_MERGE_RESUME_ENABLED=false _pr_wait_for_required_checks') == 2
+	# The waits keep FINAL_CI_MERGE_RESUME_ENABLED=false (gates first): the two
+	# `merge` waits plus the merge_with_followup wait (issue #12886).
+	assert text.count('FINAL_CI_MERGE_RESUME_ENABLED=false _pr_wait_for_required_checks') == 3

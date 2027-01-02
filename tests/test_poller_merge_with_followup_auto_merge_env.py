@@ -9,6 +9,7 @@ Runs 52385119358, 52386192091 and 52388565939 stopped with
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -125,3 +126,107 @@ def test_merge_with_followup_chain_under_nounset(tmp_path: Path, auto_merge: str
 	else:
 		assert "pr merge 7 --repo o/r --squash --match-head-commit abc" in calls
 		assert "MERGE_CONFIRMED=true" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Issue #12886: a sync-merge deferral on `ci/final (missing)` starts final CI
+# once for the head and leaves the final-CI wait mark; no wait in the tick.
+# ---------------------------------------------------------------------------
+
+HEAD = "a" * 40
+KICK_CALL = '{ declare -F _rb_mwf_final_ci_kick >/dev/null 2>&1 && _rb_mwf_final_ci_kick "${RB_PR}" "${_rb_mwf_sha}" "${_rb_mwf_base}" "${_rb_mwf_json}"; } || true'
+
+
+def _kick_function() -> str:
+	text = POLLER.read_text(encoding="utf-8")
+	start = text.index("_rb_mwf_final_ci_kick()\n{")
+	return text[start:text.index("\n}\n", start) + 3]
+
+
+def _kick(tmp_path: Path, *, blockers: str = "ci/final (missing)", state: str = "blocked", workflow: str = "ci.yml",
+		head_repo: str = "o/r", outcome: str = "dispatched:", ticks: int = 1) -> dict:
+	log = tmp_path / f"kick{len(list(tmp_path.glob('kick*')))}.log"
+	log.write_text("", encoding="utf-8")
+	stubs = "\n".join([
+		"_pr_ensure_final_ci()",
+		"{",
+		'  echo "ENSURE wf=${REVIEW_FINAL_CI_WORKFLOW:-} base=${PR_FINAL_CI_BASE_REF:-} repo=${PR_CHECKS_REPOSITORY:-} args=$*" >> "${KICK_LOG}"',
+		'  if [ -s "${KICK_LOG}.dispatched" ]; then PR_FINAL_CI_OUTCOME=exists; PR_FINAL_CI_REASON=in_flight; return 0; fi',
+		'  PR_FINAL_CI_OUTCOME="${FAKE_OUTCOME%%:*}"; PR_FINAL_CI_REASON="${FAKE_OUTCOME#*:}"',
+		'  [ "${PR_FINAL_CI_OUTCOME}" != "dispatched" ] || echo 1 > "${KICK_LOG}.dispatched"',
+		"}",
+		'_pr_judge_merge_pending_mark() { echo "MARK repo=${PR_CHECKS_REPOSITORY:-} args=$*" >> "${KICK_LOG}"; PR_JUDGE_MERGE_PENDING_OUTCOME=marked; }',
+	])
+	pr_json = json.dumps({"head": {"ref": "ai/issue-1", "sha": HEAD, "repo": {"full_name": head_repo}}})
+	tick = '_rb_mwf_final_ci_kick 7 "${HEAD_SHA}" main "${PR_JSON}"\n'
+	script = "set -euo pipefail\n" + stubs + "\n" + _kick_function() + "\n" + tick * ticks
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "LC_ALL": "C.UTF-8",
+		"PYTHONDONTWRITEBYTECODE": "1", "KICK_LOG": str(log), "GITHUB_REPOSITORY": "o/r", "HEAD_SHA": HEAD,
+		"PR_JSON": pr_json, "SYNC_MERGE_BLOCKED_GUARD_STATE": state, "SYNC_MERGE_BLOCKED_GUARD_BLOCKERS": blockers,
+		"_OPP_STALL_MERGE_FINAL_CI_WORKFLOW": workflow, "FAKE_OUTCOME": outcome,
+	}
+	result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+	assert result.returncode == 0, result.stderr
+	lines = log.read_text(encoding="utf-8").splitlines()
+	return {
+		"stdout": result.stdout,
+		"ensure": [line for line in lines if line.startswith("ENSURE ")],
+		"marks": [line for line in lines if line.startswith("MARK ")],
+	}
+
+
+def test_kick_dispatches_once_and_marks_once_across_two_ticks(tmp_path: Path) -> None:
+	run = _kick(tmp_path, blockers="lint (missing), ci/final (missing)", ticks=2)
+	assert run["ensure"] == [f"ENSURE wf=ci.yml base=main repo=o/r args=o/r 7 {HEAD} ai/issue-1"] * 2
+	assert run["marks"] == [f"MARK repo=o/r args=7 {HEAD} merge_with_followup  final_ci"]
+	assert f"RB_JUDGE_MERGE_WAIT pr=7 head={HEAD} reason=final_ci_dispatched source=poller outcome=marked" in run["stdout"]
+	assert run["stdout"].count("RB_JUDGE_MERGE_WAIT") == 1
+
+
+@pytest.mark.parametrize("outcome,reason", [
+	("deferred:ci_wiring_behind", "final_ci_wiring_behind"),
+	("deferred:release_gate_active", "final_ci_release_gate"),
+])
+def test_kick_marks_a_deferred_dispatch(tmp_path: Path, outcome: str, reason: str) -> None:
+	run = _kick(tmp_path, outcome=outcome)
+	assert len(run["marks"]) == 1
+	assert f"reason={reason} source=poller outcome=marked" in run["stdout"]
+
+
+@pytest.mark.parametrize("outcome", ["exists:in_flight", "dispatch_failed:dispatch_refused", "disabled:", "invalid_input:"])
+def test_kick_leaves_no_mark_without_a_dispatch(tmp_path: Path, outcome: str) -> None:
+	run = _kick(tmp_path, outcome=outcome)
+	assert len(run["ensure"]) == 1
+	assert run["marks"] == []
+	assert "RB_JUDGE_MERGE_WAIT" not in run["stdout"]
+
+
+def test_kick_skips_fork_heads_and_final_ci_off(tmp_path: Path) -> None:
+	run = _kick(tmp_path, head_repo="fork/r")
+	assert run["ensure"] == [] and run["marks"] == []
+	assert "reason=fork_head source=poller outcome=skipped" in run["stdout"]
+	run = _kick(tmp_path, workflow="")
+	assert run["ensure"] == [] and run["marks"] == []
+	assert "reason=final_ci_off source=poller outcome=skipped" in run["stdout"]
+
+
+@pytest.mark.parametrize("state,blockers", [
+	("blocked", "lint (missing)"),
+	("blocked", "ci/final (failure)"),
+	("blocked", "xci/final (missing)"),
+	("unknown", "ci/final (missing)"),
+	("blocked", "unknown"),
+])
+def test_kick_does_nothing_for_other_blockers(tmp_path: Path, state: str, blockers: str) -> None:
+	run = _kick(tmp_path, state=state, blockers=blockers)
+	assert run["ensure"] == [] and run["marks"] == []
+	assert run["stdout"] == ""
+
+
+def test_deferral_arm_calls_the_kick_and_chain_start_is_unchanged() -> None:
+	chain = _merge_with_followup_chain()
+	deferral = chain.index("sync merge deferred: GitHub reports mergeable_state=")
+	merge = chain.index('elif gh pr merge "${RB_PR}"')
+	assert chain.index(KICK_CALL, deferral) < merge
+	assert chain.splitlines()[0].strip() == CHAIN_START
