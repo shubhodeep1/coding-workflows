@@ -79,22 +79,33 @@ if ! type rb_security_disable_auto_merge >/dev/null 2>&1; then
   rb_security_disable_auto_merge() { return 1; }
 fi
 # Issue #10057: a security finding on a path the review editor may not change
-# (review ledger STATUS: unreachable with UNREACHABLE_SECURITY: true, written
-# by scripts/review_issue_ledger.sh) keeps the PR blocked for the judge too.
-# Every judge merge path (merge, merge_with_followup, a final-attempt fix, a
-# fix that staged no change) goes through rb_security_merge_gate, so the
-# check wraps that gate: on a hold it returns 1 with
-# RB_SECURITY_HOLD_REASON=unreachable_security_hold and the existing hold
-# branches skip the merge. A missing ledger means no hold was recorded;
-# REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns the check off (it turns
-# off the #12533 must-fix hold below too).
+# keeps the PR blocked for the judge too. Every judge merge path (merge,
+# merge_with_followup, a final-attempt fix, a fix that staged no change) goes
+# through rb_security_merge_gate, so the check wraps that gate: on a hold it
+# returns 1 with RB_SECURITY_HOLD_REASON=unreachable_security_hold and the
+# existing hold branches skip the merge. Issue #12765: the one reader
+# _pr_unreachable_security_hold (scripts/pr_checks_lib.sh) decides for the
+# judged head from the durable PR-comment records, the follow-up state and
+# the release markers (a ledger security entry with no record holds too);
+# held, unreadable and a missing library hold (fail closed).
+# REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns the check off (it turns off
+# the #12533 must-fix hold below too).
 rb_unreachable_security_hold_active() {
-  local rb_hold_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${PR_NUMBER:-0}.txt}"
   case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
     false|0|no|off) return 1 ;;
   esac
-  [ -f "${rb_hold_ledger}" ] || return 1
-  awk '/^=== ENTRY / { st = 0; sec = 0 } /^STATUS: unreachable$/ { st = 1 } /^UNREACHABLE_SECURITY: true$/ { sec = 1 } /^=== END ENTRY ===$/ { if (st && sec) found = 1 } END { exit !found }' "${rb_hold_ledger}" 2>/dev/null
+  if ! type _pr_unreachable_security_hold >/dev/null 2>&1; then
+    echo "::warning::pr_checks_lib.sh is not loaded; the judge holds the merge of PR #${PR_NUMBER:-?} for the security hold (fail closed)."
+    return 0
+  fi
+  _pr_unreachable_security_hold "${REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" "${RB_JUDGED_HEAD_SHA:-}" >/dev/null || true
+  # Issue #12765: a local security entry with no durable record holds and
+  # this run writes the missing record (judge-only runs skip the editor flow
+  # that normally writes it). The hold stands either way.
+  if [ "${PR_UNREACHABLE_SECURITY_HOLD_REASON:-}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+    _pr_security_hold_record_missing_post "${REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" >/dev/null 2>&1 || true
+  fi
+  [ "${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}" != "clear" ]
 }
 # Issue #12533 (Q254 A): a must-fix finding whose follow-up issue is routed
 # to this PR's head branch holds every judge merge path while that issue is

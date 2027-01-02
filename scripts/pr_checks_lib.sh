@@ -3084,6 +3084,26 @@ _pr_wait_for_required_checks()
 #       unknown proceeded, so a failed compare or PR-files read let a PR
 #       merge without re-validating the combined tree).
 #       MERGE_BASE_FRESHNESS_ENABLED=false remains the kill switch.
+#       Issue #12869: a caller may opt in to waiting and reading again after
+#       an `unknown` outcome whose reason is compare_failed, pr_files_failed
+#       or unresolved_head_or_base, through the call-scoped env var
+#       PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS (seconds, space separated,
+#       1 to 4 whole numbers of 0..600; default empty = no wait, the
+#       behaviour before; anything else is ignored with a warning). Every
+#       other outcome leaves the loop at once. The release-gate hold, the
+#       merge lease and the branch update run only after the last read, so
+#       no lease is taken and no update is asked for during a wait. Only the
+#       two review-job merge scripts set it (to `30 120 420`); the poller,
+#       merge train and merge controller loop over many PRs and leave it
+#       unset. After the last try `unknown` still defers.
+#
+# Read failure class (issue #12869): when the compare read or the PR-files
+# read leaves the outcome `unknown`, _pr_base_freshness logs one stderr line
+# (stdout stays one word): `MERGE_BASE_FRESHNESS_READ pr=<n>
+# read=compare|files attempt=<k> class=rate_limited|http_<code>|network|
+# parse|unknown|cache_or_read` (cache_or_read: the run-local cached files
+# read, whose stderr is not kept). Only the fixed class token is logged;
+# the read's stderr and response text never are.
 #
 # API budget (§15): one `compare/{head}...{base}` call plus one paginated
 # `pulls/{n}/files` listing per gated merge, one `pulls/{n}` read when the
@@ -3134,6 +3154,76 @@ _pr_wait_for_required_checks()
 # test_files=<n> no_patch=<n>`. It reads the two documents already loaded
 # (no extra API call) and runs after the MERGE_BASE_FRESHNESS_ENABLED check,
 # so the kill switch turns it off too.
+#
+# Issue #12869: the checked PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS, printed
+# on one line, or nothing (empty or invalid). An invalid value logs one
+# warning to stderr (the raw value is never printed) and acts as empty.
+_pr_base_freshness_unknown_retry_delays()
+{
+	local freshness_delays_raw="${PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS:-}" freshness_delays_tok
+	local -a freshness_delays_toks=()
+	[ -n "${freshness_delays_raw}" ] || return 0
+	if [[ "${freshness_delays_raw}" =~ ^[0-9\ ]+$ ]]; then
+		IFS=' ' read -r -a freshness_delays_toks <<<"${freshness_delays_raw}"
+	fi
+	if [ "${#freshness_delays_toks[@]}" -lt 1 ] || [ "${#freshness_delays_toks[@]}" -gt 4 ]; then
+		echo "::warning::[base-freshness] PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS ignored (invalid value); not waiting" >&2
+		return 0
+	fi
+	for freshness_delays_tok in "${freshness_delays_toks[@]}"; do
+		if ! [[ "${freshness_delays_tok}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || [ "${freshness_delays_tok}" -gt 600 ]; then
+			echo "::warning::[base-freshness] PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS ignored (invalid value); not waiting" >&2
+			return 0
+		fi
+	done
+	printf '%s\n' "${freshness_delays_toks[*]}"
+}
+
+# Issue #12869: one fixed class token for a failed freshness read.
+# $1 the read's exit code, $2 the file holding its stderr (may be empty or
+# /dev/null). Prints nothing taken from the stderr itself.
+_pr_base_freshness_read_class()
+{
+	local freshness_class_rc="${1:-1}" freshness_class_err_file="${2:-}" freshness_class_err=""
+	if [ "${freshness_class_rc}" = "0" ]; then
+		echo "parse"
+		return 0
+	fi
+	if [ -n "${freshness_class_err_file}" ] && [ -f "${freshness_class_err_file}" ]; then
+		freshness_class_err="$(head -c 65536 "${freshness_class_err_file}" 2>/dev/null || true)"
+	fi
+	if [ "${freshness_class_rc}" = "75" ]; then
+		echo "rate_limited"
+		return 0
+	fi
+	if declare -F _is_gh_rate_limit >/dev/null 2>&1; then
+		if _is_gh_rate_limit "${freshness_class_err}"; then
+			echo "rate_limited"
+			return 0
+		fi
+	elif grep -qiE 'rate limit|abuse detection|secondary rate|HTTP 429' <<<"${freshness_class_err}"; then
+		echo "rate_limited"
+		return 0
+	fi
+	if [[ "${freshness_class_err}" =~ HTTP\ ([0-9]{3}) ]]; then
+		echo "http_${BASH_REMATCH[1]}"
+		return 0
+	fi
+	if grep -qiE 'could not resolve|connection (reset|refused)|timed? ?out|i/o timeout|TLS|EOF|network is unreachable' <<<"${freshness_class_err}"; then
+		echo "network"
+		return 0
+	fi
+	echo "unknown"
+}
+
+# Issue #12869: the MERGE_BASE_FRESHNESS_READ line (stderr, so the stdout of
+# _pr_base_freshness stays one word). $1 pr, $2 compare|files, $3 attempt,
+# $4 class token.
+_pr_base_freshness_read_log()
+{
+	echo "MERGE_BASE_FRESHNESS_READ pr=${1:-unknown} read=${2:-unknown} attempt=${3:-1} class=${4:-unknown}" >&2
+}
+
 _pr_base_freshness()
 {
 	local pr_number="$1"
@@ -3195,14 +3285,24 @@ _pr_base_freshness()
 	# extent is unknown and counts as overlap (re-validate rather than
 	# merge blind).
 	local compare_json ahead_by base_files_count
-	compare_json="$(gh_retry _safe_gh_jq "repos/${repo}/compare/${head_sha}...${base_ref}" 2>/dev/null || echo "")"
+	# Issue #12869: keep the read's stderr (never logged) and exit code for
+	# the MERGE_BASE_FRESHNESS_READ class; /dev/null when mktemp fails.
+	local freshness_read_attempt="${PR_BASE_FRESHNESS_READ_ATTEMPT:-1}" freshness_read_err="" freshness_read_rc=0
+	[[ "${freshness_read_attempt}" =~ ^[1-9][0-9]{0,2}$ ]] || freshness_read_attempt=1
+	freshness_read_err="$(mktemp "${TMPDIR:-/tmp}/pr_base_read_err.XXXXXX" 2>/dev/null)" || freshness_read_err=""
+	compare_json="$(gh_retry _safe_gh_jq "repos/${repo}/compare/${head_sha}...${base_ref}" 2>"${freshness_read_err:-/dev/null}")" || freshness_read_rc=$?
 	ahead_by="$(printf '%s' "${compare_json}" | jq -r 'if (type == "object" and (.ahead_by | type) == "number") then .ahead_by else empty end' 2>/dev/null | tail -n1)"
 	if ! [[ "${ahead_by}" =~ ^[0-9]+$ ]]; then
+		_pr_base_freshness_read_log "${pr_number}" compare "${freshness_read_attempt}" \
+			"$(_pr_base_freshness_read_class "${freshness_read_rc}" "${freshness_read_err}")"
+		[ -z "${freshness_read_err}" ] || rm -f "${freshness_read_err}"
 		PR_BASE_FRESHNESS_LAST_REASON="compare_failed"
 		PR_BASE_FRESHNESS_OUTCOME="unknown"
 		echo "unknown"
 		return 0
 	fi
+	[ -z "${freshness_read_err}" ] || rm -f "${freshness_read_err}"
+	freshness_read_err=""
 	PR_BASE_FRESHNESS_BEHIND_BY="${ahead_by}"
 	# The base tip the compare saw: the last listed commit, but only when the
 	# list is complete (GitHub lists at most 250 commits). Used to bind the
@@ -3219,6 +3319,7 @@ _pr_base_freshness()
 	fi
 	base_files_count="$(printf '%s' "${compare_json}" | jq -r 'if (type == "object") then ((.files // []) | length) else empty end' 2>/dev/null | tail -n1)"
 	if ! [[ "${base_files_count}" =~ ^[0-9]+$ ]]; then
+		_pr_base_freshness_read_log "${pr_number}" compare "${freshness_read_attempt}" parse
 		PR_BASE_FRESHNESS_LAST_REASON="compare_failed"
 		PR_BASE_FRESHNESS_OUTCOME="unknown"
 		echo "unknown"
@@ -3244,10 +3345,23 @@ _pr_base_freshness()
 	local freshness_test_reads="" freshness_test_files="0" freshness_test_no_patch="0" freshness_test_scan="failed"
 	# Issue #9928: in the review job (GH_PR_READ_CACHE_JOB set) the files list
 	# comes from the run-local PR read cache, one flat array keyed by head.
+	# Issue #12869: the class a pr_files_failed exit logs. The cached read
+	# runs gh_retry_to_file in a subshell, so its stderr is not kept there.
+	local freshness_files_class="parse"
 	if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
 		pr_files_json="$(gh_pr_cached_read files "${repo}" "${pr_number}" "${head_sha}" 2>/dev/null || echo "{}")"
+		freshness_files_class="cache_or_read"
 	else
-		pr_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${repo}/pulls/${pr_number}/files?per_page=100" 2>/dev/null || echo "{}")"
+		freshness_read_rc=0
+		freshness_read_err="$(mktemp "${TMPDIR:-/tmp}/pr_base_read_err.XXXXXX" 2>/dev/null)" || freshness_read_err=""
+		pr_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${repo}/pulls/${pr_number}/files?per_page=100" 2>"${freshness_read_err:-/dev/null}")" || freshness_read_rc=$?
+		if [ "${freshness_read_rc}" != "0" ]; then
+			# Same document as the `|| echo "{}"` form before: stdout, then {}.
+			pr_files_json="${pr_files_json}"$'\n''{}'
+		fi
+		[ "${freshness_read_rc}" = "0" ] || freshness_files_class="$(_pr_base_freshness_read_class "${freshness_read_rc}" "${freshness_read_err}")"
+		[ -z "${freshness_read_err}" ] || rm -f "${freshness_read_err}"
+		freshness_read_err=""
 	fi
 	# Issue #10980: the files list was read for this PR; an unreadable list
 	# (or an early return below) leaves the scan unknown, so the lease wait
@@ -3268,7 +3382,11 @@ _pr_base_freshness()
 	fi
 	printf '%s' "${compare_json}" > "${tmp_compare}"
 	printf '%s' "${pr_files_json}" > "${tmp_pr_files}"
-	overlap="$(jq -n -r --slurpfile compare "${tmp_compare}" --slurpfile pr_files "${tmp_pr_files}" '
+	# Issue #12869: keep jq's exit status (a pipe into `tail` hid it). A
+	# files body that does not parse is `__invalid__` (pr_files_failed,
+	# retried and logged), never an empty overlap that reads as clean.
+	local freshness_overlap_out=""
+	if freshness_overlap_out="$(jq -n -r --slurpfile compare "${tmp_compare}" --slurpfile pr_files "${tmp_pr_files}" '
 		def names: [ .[]? | select(type == "object") | (.filename // empty), (.previous_filename // empty) ];
 		(($compare[0].files // []) | names) as $base_paths
 		| ($pr_files[0]
@@ -3277,7 +3395,11 @@ _pr_base_freshness()
 		| if $pr_paths == null then "__invalid__"
 		  elif ($pr_files[0] | [ .[]? | if type == "array" then .[] else . end ] | length) >= 3000 then "__capped__"
 		  else ([ $base_paths[] | select(. as $p | $pr_paths | index($p)) ] | unique | join(",")) end
-	' 2>/dev/null | tail -n1)"
+	' 2>/dev/null)"; then
+		overlap="$(tail -n1 <<<"${freshness_overlap_out}")"
+	else
+		overlap="__invalid__"
+	fi
 	if [ "${overlap}" != "__invalid__" ] && [ "${overlap}" != "__capped__" ]; then
 		# Phase 4: with the soft class on, a path holding CR/LF (or a name
 		# that is not a string) makes the cached list `*` (overlaps every
@@ -3358,6 +3480,7 @@ _pr_base_freshness()
 	fi
 	rm -f "${tmp_compare}" "${tmp_pr_files}"
 	if [ "${overlap}" = "__invalid__" ] || [ -z "${overlap+x}" ]; then
+		_pr_base_freshness_read_log "${pr_number}" files "${freshness_read_attempt}" "${freshness_files_class}"
 		PR_BASE_FRESHNESS_LAST_REASON="pr_files_failed"
 		PR_BASE_FRESHNESS_OUTCOME="unknown"
 		echo "unknown"
@@ -4142,7 +4265,32 @@ _pr_base_fresh_for_merge()
 	PR_BASE_FRESH_UPDATE_OUTCOME=""
 	# Run in this shell (no command substitution) so the side-channel
 	# variables survive for the log line and the update call.
+	# Issue #12869: a caller that sets PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS
+	# waits and reads again after an `unknown` outcome from a failed read
+	# (compare_failed, pr_files_failed, unresolved_head_or_base). Every other
+	# outcome leaves the loop at once. The release-gate hold, the lease gate
+	# and the branch update below run only after the last read.
+	local freshness_retry_text="" freshness_retry_index=0 freshness_retry_total freshness_retry_delay
+	local -a freshness_retry_list=()
+	freshness_retry_text="$(_pr_base_freshness_unknown_retry_delays)"
+	[ -z "${freshness_retry_text}" ] || IFS=' ' read -r -a freshness_retry_list <<<"${freshness_retry_text}"
+	freshness_retry_total=$(( ${#freshness_retry_list[@]} + 1 ))
+	# Function-local (dynamic scope reaches _pr_base_freshness), so it
+	# never leaks to or overwrites a value in the calling shell.
+	local PR_BASE_FRESHNESS_READ_ATTEMPT=1
 	_pr_base_freshness "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null
+	while [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "unknown" ] && [ "${freshness_retry_index}" -lt "${#freshness_retry_list[@]}" ]; do
+		case "${PR_BASE_FRESHNESS_LAST_REASON:-}" in
+			compare_failed|pr_files_failed|unresolved_head_or_base) ;;
+			*) break ;;
+		esac
+		freshness_retry_delay="${freshness_retry_list[${freshness_retry_index}]}"
+		freshness_retry_index=$(( freshness_retry_index + 1 ))
+		echo "  [base-freshness] PR #${pr_number}: could not verify the base (${PR_BASE_FRESHNESS_LAST_REASON}); checking again in ${freshness_retry_delay}s (attempt $(( freshness_retry_index + 1 )) of ${freshness_retry_total})."
+		sleep "${freshness_retry_delay}" || true
+		PR_BASE_FRESHNESS_READ_ATTEMPT=$(( freshness_retry_index + 1 ))
+		_pr_base_freshness "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null
+	done
 	# Release-gate merge hold (issue #10344): before any branch update or
 	# lease call, so a held PR gets neither while the gate runs.
 	if _pr_release_gate_merge_hold "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${pr_number}" \
@@ -11535,4 +11683,651 @@ _pr_must_fix_hold_marker_post()
 		gh_pr_cache_evict "${mp_repo}" "${mp_pr}" issue_comments >/dev/null 2>&1 || true
 	fi
 	return 0
+}
+
+# Issue #12765: durable record of an unreachable security finding (#10057).
+#
+# The review ledger lives in the Actions cache, which is scoped by ref, so a
+# workflow_dispatch run restores an older ledger than a pull_request run
+# (PR #12745). The hold is therefore also written as pipeline-authored PR
+# comments, which every run reads:
+#   <!-- ai:security-hold:v1 pr=<pr> entry=<iss_id> path=<16hex> followup=<n|0> tracker=<n|0> -->
+#   <!-- ai:security-hold-release:v1 pr=<pr> entry=<iss_id> head=<sha40> run=<id> -->
+# path= is the first 16 hex of sha256(<file path>). followup= is the
+# follow-up issue; tracker= is the operator-step tracker issue for a
+# live-copy finding (#11917). Only full lines outside code fences count.
+# Records (which only add a hold) are trusted from the pipeline login or
+# github-actions[bot]; releases (which remove one) only from the pipeline
+# login, or from a bot comment whose signature comment_signature.py verifies
+# (it then reads as the pipeline login). The newest record line per entry
+# wins, and a record line revokes every earlier release of its entry: a
+# review that raises the finding again after a release re-posts the record
+# (_pr_security_hold_record_post, rows with raised=1), so a release never
+# outlives a later re-raise on the same head.
+#
+# The hold of an entry ends only when (1) its follow-up is CLOSED with
+# stateReason COMPLETED (or its operator-step entry
+# `review-live-copy-<pr>` is done) and (2) a trusted release marker names the
+# PR's exact current head. A release is written only by a full review of that
+# head, started after the close, whose fresh ledger raised no security
+# finding on the same path (review_security_hold_release_decide in
+# scripts/review_apply_fixes.sh). A local ledger / runtime TSV security entry
+# with no record holds (reason=record_missing) and the review writes the
+# record; fewer entries in a restored ledger never release anything.
+
+# Prints the 16-hex path hash the markers carry.
+_pr_security_hold_path_hash()
+{
+	printf '%s' "${1:-}" | sha256sum 2>/dev/null | cut -c1-16
+}
+
+# Reads the PR comment JSON (REST, flat or --slurp pages) on stdin. Args:
+# <pr> <pipeline login, lowercase, may be empty> <ledger path|""> <tsv
+# path|""> <comment_signature.py path|"">. Prints
+#   REC\t<entry>\t<path hash>\t<followup>\t<tracker>   newest trusted record per entry
+#   REL\t<entry>\t<head>                              trusted release
+#   MISS\t<entry>\t<path hash>\t<followup>\t<tracker>  local security entry with no record
+# Exit 3 on unusable input (fail closed).
+_pr_security_hold_parse()
+{
+	PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import hashlib, json, os, re, sys
+pr, login, ledger, tsv, sig_py = (sys.argv[1:6] + [""] * 5)[:5]
+raw = sys.stdin.read()
+if not raw.strip():
+	sys.exit(3)
+try:
+	data = json.loads(raw)
+except ValueError:
+	sys.exit(3)
+if not isinstance(data, list):
+	sys.exit(3)
+comments = []
+for item in data:
+	if isinstance(item, list):
+		comments.extend(c for c in item if isinstance(c, dict))
+	elif isinstance(item, dict):
+		comments.append(item)
+	else:
+		sys.exit(3)
+secret = os.environ.get("AI_COMMENT_SIGNING_SECRET", "")
+if secret and sig_py and os.path.isfile(sig_py):
+	try:
+		import importlib.util
+		spec = importlib.util.spec_from_file_location("_sec_hold_comment_signature", sig_py)
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		comments = [module.normalize_comment(c, secret) for c in comments]
+	except Exception:
+		pass
+def order(c):
+	cid = c.get("id")
+	return (str(c.get("created_at") or ""), cid if isinstance(cid, int) else 0)
+comments.sort(key=order)
+ENTRY = r"iss_[0-9a-f]{16}(?::[0-9]{1,4})?"
+NUM = r"(0|[1-9][0-9]{0,9})"
+rec_re = re.compile(r"<!-- ai:security-hold:v1 pr=" + re.escape(pr) + r" entry=(" + ENTRY + r") path=([0-9a-f]{16}) followup=" + NUM + r" tracker=" + NUM + r" -->")
+rel_re = re.compile(r"<!-- ai:security-hold-release:v1 pr=" + re.escape(pr) + r" entry=(" + ENTRY + r") head=([0-9a-f]{40}) run=([0-9]{1,20}) -->")
+fence_re = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+def outside_fence_lines(text):
+	fence = None
+	for line in text.splitlines():
+		match = fence_re.match(line)
+		if fence is None:
+			if match:
+				fence = match.group(1)
+				continue
+			yield line.strip()
+		elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not match.group(2).strip():
+			fence = None
+records = {}
+releases = []
+for c in comments:
+	user = c.get("user") if isinstance(c.get("user"), dict) else {}
+	author = str(user.get("login") or "").lower()
+	body = c.get("body")
+	if not author or not isinstance(body, str):
+		continue
+	pipeline = bool(login) and author == login
+	if not pipeline and author != "github-actions[bot]":
+		continue
+	for line in outside_fence_lines(body):
+		match = rec_re.fullmatch(line)
+		if match:
+			records[match.group(1)] = (match.group(2), match.group(3), match.group(4))
+			# A newer record revokes the earlier releases of its entry.
+			releases = [rel for rel in releases if rel[0] != match.group(1)]
+			continue
+		match = rel_re.fullmatch(line)
+		if match and pipeline and (match.group(1), match.group(2)) not in releases:
+			releases.append((match.group(1), match.group(2)))
+def path_hash(path):
+	return hashlib.sha256(path.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+local = {}
+if tsv and os.path.isfile(tsv):
+	with open(tsv, encoding="utf-8", errors="replace") as fh:
+		for line in fh:
+			cols = line.rstrip("\n").split("\t")
+			if len(cols) >= 5 and cols[4] == "true" and re.fullmatch(ENTRY, cols[0]):
+				local[cols[0]] = cols[1]
+if ledger and os.path.isfile(ledger):
+	entry = None
+	fields = {}
+	with open(ledger, encoding="utf-8", errors="replace") as fh:
+		for line in fh:
+			line = line.rstrip("\n")
+			if line.startswith("=== ENTRY ") and line.endswith(" ==="):
+				entry = line[10:-4]
+				fields = {}
+			elif line == "=== END ENTRY ===":
+				if entry and fields.get("STATUS") == "unreachable" and fields.get("UNREACHABLE_SECURITY") == "true" and re.fullmatch(ENTRY, entry):
+					local.setdefault(entry, fields.get("FILE", ""))
+				entry = None
+			elif entry is not None and ": " in line:
+				key, value = line.split(": ", 1)
+				if key in ("FILE", "STATUS", "UNREACHABLE_SECURITY"):
+					fields[key] = value
+for entry in sorted(records):
+	print("REC\t%s\t%s\t%s\t%s" % ((entry,) + records[entry]))
+for entry, head in releases:
+	print("REL\t%s\t%s" % (entry, head))
+for entry in sorted(local):
+	if entry not in records:
+		print("MISS\t%s\t%s\t0\t0" % (entry, path_hash(local[entry])))
+' "$@"
+}
+
+# Reads an operator-step tracker comment JSON on stdin. Args: <pr> <pipeline
+# login, lowercase> [comment_signature.py]. Prints `done <updated_at>` when
+# the newest pipeline-authored comment whose first line is
+#   <!-- ai:operator-step:entry key=review-live-copy-<pr> -->
+# has a done / resolved line or no `- [ ]` row (the rules of
+# scripts/operator_step_issue.py), else `open` (also when no such entry).
+# Exit 3 on unusable input.
+_pr_security_hold_tracker_state()
+{
+	PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import json, os, re, sys
+pr, login, sig_py = (sys.argv[1:4] + [""] * 3)[:3]
+raw = sys.stdin.read()
+if not raw.strip():
+	sys.exit(3)
+try:
+	data = json.loads(raw)
+except ValueError:
+	sys.exit(3)
+if not isinstance(data, list):
+	sys.exit(3)
+comments = []
+for item in data:
+	if isinstance(item, list):
+		comments.extend(c for c in item if isinstance(c, dict))
+	elif isinstance(item, dict):
+		comments.append(item)
+secret = os.environ.get("AI_COMMENT_SIGNING_SECRET", "")
+if secret and sig_py and os.path.isfile(sig_py):
+	try:
+		import importlib.util
+		spec = importlib.util.spec_from_file_location("_sec_hold_comment_signature", sig_py)
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		comments = [module.normalize_comment(c, secret) for c in comments]
+	except Exception:
+		pass
+DONE_RE = re.compile(r"^<!-- ai:operator-step:done stable=([0-9a-f]{40}) -->$")
+DONE_HEAD_RE = re.compile(r"^<!-- ai:operator-step:done head=([0-9a-f]{40}) reason=([a-z][a-z0-9_]{0,63}) -->$")
+RESOLVED_RE = re.compile(r"^<!-- ai:operator-step:resolved release=stable status=(ahead|identical) -->$")
+first = "<!-- ai:operator-step:entry key=review-live-copy-" + pr + " -->"
+best = None
+for c in comments:
+	user = c.get("user") if isinstance(c.get("user"), dict) else {}
+	body = c.get("body")
+	cid = c.get("id")
+	if not login or str(user.get("login") or "").lower() != login or not isinstance(body, str) or not isinstance(cid, int):
+		continue
+	raw_lines = body.replace("\r\n", "\n").split("\n")
+	if raw_lines[0].strip() != first:
+		continue
+	if best is None or cid > best.get("id"):
+		best = c
+if best is None:
+	print("open")
+	sys.exit(0)
+raw_lines = best["body"].replace("\r\n", "\n").split("\n")
+lines = [line.strip() for line in raw_lines]
+if any(DONE_RE.match(l) or DONE_HEAD_RE.match(l) or RESOLVED_RE.match(l) for l in lines) or not any(l.startswith("- [ ]") for l in raw_lines):
+	print("done " + str(best.get("updated_at") or best.get("created_at") or ""))
+else:
+	print("open")
+' "$@"
+}
+
+# Reads the PR comments for the security hold: the job cache when it is on,
+# else one paginated read. Prints the JSON; returns 1 on a failed read.
+_pr_security_hold_comments()
+{
+	local sc_repo="$1" sc_pr="$2" sc_out=""
+	if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
+		sc_out="$(gh_pr_cached_read issue_comments "${sc_repo}" "${sc_pr}" 2>/dev/null)" || return 1
+	else
+		sc_out="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${sc_repo}/issues/${sc_pr}/comments?per_page=100" 2>/dev/null)" || return 1
+	fi
+	[ -n "${sc_out}" ] || return 1
+	printf '%s' "${sc_out}"
+}
+
+# _pr_unreachable_security_hold <repo> <pr> <head_sha> [pipeline login]
+# The one reader of the #10057 security hold for every merge path. Prints
+# `held <reason>`, `clear` or `unreadable`, and sets
+# PR_UNREACHABLE_SECURITY_HOLD_RESULT (held|clear|unreadable),
+# PR_UNREACHABLE_SECURITY_HOLD_REASON, PR_UNREACHABLE_SECURITY_HOLD_FOLLOWUP
+# and PR_UNREACHABLE_SECURITY_HOLD_TRACKER (0 unless a held entry names one).
+# Callers treat anything but `clear` as held (unreadable fails closed).
+# Reasons: disabled, invalid_input, record_write_failed, read_failed,
+# identity_failed, none, record_missing, head_unavailable,
+# followup_read_failed, followup_pending, followup_open,
+# followup_not_completed, release_missing, released.
+# Cost: one PR comment read (gh_pr_cached_read issue_comments when the job
+# cache is on); one `GET user` only when a marker is present (shared cache
+# with the must-fix hold); one aliased GraphQL state read for every distinct
+# follow-up, and one paginated comment read per distinct tracker, only when
+# records exist. No existing call returns the follow-up state or the PR
+# comments at these call sites, which is why the reads are made here (§14).
+# held/clear are cached per <repo>#<pr>#<head> for the shell; unreadable
+# never is. With PR_UNREACHABLE_SECURITY_HOLD_DETAIL_FILE set (no cache),
+# one row per record is written there:
+#   entry\tpath\tfollowup\ttracker\tcompleted(0|1)\tclosed_at\treleased(0|1)
+# REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false|0|no|off returns clear (no call).
+# Logs one UNREACHABLE_SECURITY_HOLD line to stderr; no body text.
+_pr_unreachable_security_hold()
+{
+	local sh_repo="${1:-}" sh_pr="${2:-}" sh_head="${3:-}" sh_login="${4:-}"
+	local sh_key="" sh_json="" sh_rows="" sh_sig_py="" sh_ledger="" sh_tsv="" sh_reason="none" sh_state=""
+	local sh_records=0 sh_released=0 sh_fu=0 sh_tr=0 sh_query="" sh_aliases="" sh_states="" sh_n=""
+	local sh_kind="" sh_entry="" sh_path="" sh_f="" sh_t="" sh_completed=0 sh_closed="" sh_rel=0 sh_st="" sh_sr="" sh_ca=""
+	local sh_tracker_json="" sh_tracker_state="" sh_detail="${PR_UNREACHABLE_SECURITY_HOLD_DETAIL_FILE:-}"
+	local -A sh_fstate=() sh_tstate=()
+	PR_UNREACHABLE_SECURITY_HOLD_RESULT="unreadable"
+	PR_UNREACHABLE_SECURITY_HOLD_REASON="unknown"
+	PR_UNREACHABLE_SECURITY_HOLD_FOLLOWUP="0"
+	PR_UNREACHABLE_SECURITY_HOLD_TRACKER="0"
+	sh_head="$(printf '%s' "${sh_head}" | tr 'A-F' 'a-f')"
+	_pr_security_hold_result()
+	{
+		PR_UNREACHABLE_SECURITY_HOLD_RESULT="$1"
+		PR_UNREACHABLE_SECURITY_HOLD_REASON="$2"
+		echo "UNREACHABLE_SECURITY_HOLD pr=${sh_pr:-?} head=${sh_head:-unknown} state=$1 records=${sh_records} released=${sh_released} followup=${PR_UNREACHABLE_SECURITY_HOLD_FOLLOWUP} tracker=${PR_UNREACHABLE_SECURITY_HOLD_TRACKER} source=$3 reason=$2" >&2
+		case "$1" in
+			held) echo "held $2" ;;
+			*) echo "$1" ;;
+		esac
+	}
+	case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		false|0|no|off)
+			_pr_security_hold_result clear disabled read
+			return 0
+			;;
+	esac
+	if ! [[ "${sh_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! [[ "${sh_pr}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+		sh_pr="unknown"
+		_pr_security_hold_result unreadable invalid_input read
+		return 0
+	fi
+	[[ "${sh_head}" =~ ^[0-9a-f]{40}$ ]] || sh_head="unknown"
+	if [ -n "${RUNTIME_DIR:-}" ] && [ -e "${RUNTIME_DIR}/review_security_hold_record_failed" ]; then
+		_pr_security_hold_result unreadable record_write_failed read
+		return 0
+	fi
+	sh_key="${sh_repo}#${sh_pr}#${sh_head}"
+	if [ -z "${sh_detail}" ] && [ "${PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY:-}" = "${sh_key}" ]; then
+		case "${PR_UNREACHABLE_SECURITY_HOLD_CACHE_VALUE:-}" in
+			clear\ *)
+				_pr_security_hold_result clear "${PR_UNREACHABLE_SECURITY_HOLD_CACHE_VALUE#clear }" cache
+				return 0
+				;;
+			held\ *)
+				_pr_security_hold_result held "${PR_UNREACHABLE_SECURITY_HOLD_CACHE_VALUE#held }" cache
+				return 0
+				;;
+		esac
+	fi
+	if ! sh_json="$(_pr_security_hold_comments "${sh_repo}" "${sh_pr}")"; then
+		_pr_security_hold_result unreadable read_failed read
+		return 0
+	fi
+	if [ -z "${sh_login}" ] && grep -q 'ai:security-hold' <<<"${sh_json}"; then
+		if _pr_must_fix_hold_self_login; then
+			sh_login="${PR_MUST_FIX_HOLD_SELF_LOGIN}"
+		else
+			_pr_security_hold_result unreadable identity_failed read
+			return 0
+		fi
+	fi
+	sh_login="$(printf '%s' "${sh_login}" | tr '[:upper:]' '[:lower:]')"
+	sh_sig_py="${BASH_SOURCE[0]%/*}/comment_signature.py"
+	sh_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${sh_pr}.txt}"
+	[ -n "${RUNTIME_DIR:-}" ] && sh_tsv="${RUNTIME_DIR}/review_unreachable_all.tsv"
+	if ! sh_rows="$(printf '%s' "${sh_json}" | _pr_security_hold_parse "${sh_pr}" "${sh_login}" "${sh_ledger}" "${sh_tsv}" "${sh_sig_py}")"; then
+		_pr_security_hold_result unreadable read_failed read
+		return 0
+	fi
+	sh_records="$(printf '%s\n' "${sh_rows}" | grep -c '^REC' || true)"
+	if grep -q '^MISS' <<<"${sh_rows}"; then
+		PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY="${sh_key}"
+		PR_UNREACHABLE_SECURITY_HOLD_CACHE_VALUE="held record_missing"
+		_pr_security_hold_result held record_missing read
+		return 0
+	fi
+	if [ "${sh_records}" -eq 0 ]; then
+		PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY="${sh_key}"
+		PR_UNREACHABLE_SECURITY_HOLD_CACHE_VALUE="clear none"
+		_pr_security_hold_result clear none read
+		return 0
+	fi
+	if [ "${sh_head}" = "unknown" ]; then
+		_pr_security_hold_result unreadable head_unavailable read
+		return 0
+	fi
+	# Follow-up states: one aliased GraphQL call for every distinct number.
+	sh_aliases="$(printf '%s\n' "${sh_rows}" | awk -F '\t' '$1 == "REC" && $4 != "0" { print $4 }' | LC_ALL=C sort -un | awk '{ printf "i%s: issue(number:%s){state stateReason closedAt} ", $1, $1 }')"
+	if [ -n "${sh_aliases}" ]; then
+		sh_query="query(\$owner:String!,\$name:String!){repository(owner:\$owner,name:\$name){ ${sh_aliases}}}"
+		if ! sh_states="$(gh_retry _safe_gh_jq graphql -f "query=${sh_query}" -f "owner=${sh_repo%%/*}" -f "name=${sh_repo#*/}" 2>/dev/null \
+			| jq -r 'if (.data.repository | type) == "object" then (.data.repository | to_entries[] | select(.key | test("^i[0-9]+$")) | select(.value | type == "object") | [(.key | ltrimstr("i")), (.value.state // ""), (.value.stateReason // ""), (.value.closedAt // "")] | @tsv) else error("no repository") end' 2>/dev/null)"; then
+			_pr_security_hold_result unreadable followup_read_failed read
+			return 0
+		fi
+		while IFS=$'\t' read -r sh_n sh_st sh_sr sh_ca; do
+			[[ "${sh_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+			sh_fstate["${sh_n}"]="${sh_st}|${sh_sr}|${sh_ca}"
+		done <<< "${sh_states}"
+		for sh_n in $(printf '%s\n' "${sh_rows}" | awk -F '\t' '$1 == "REC" && $4 != "0" { print $4 }' | LC_ALL=C sort -un); do
+			if [ -z "${sh_fstate["${sh_n}"]:-}" ]; then
+				_pr_security_hold_result unreadable followup_read_failed read
+				return 0
+			fi
+		done
+	fi
+	# Operator-step trackers (live-copy findings): one read per tracker.
+	for sh_n in $(printf '%s\n' "${sh_rows}" | awk -F '\t' '$1 == "REC" && $4 == "0" && $5 != "0" { print $5 }' | LC_ALL=C sort -un); do
+		if ! sh_tracker_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${sh_repo}/issues/${sh_n}/comments?per_page=100" 2>/dev/null)" \
+			|| [ -z "${sh_login}" ] \
+			|| ! sh_tracker_state="$(printf '%s' "${sh_tracker_json}" | _pr_security_hold_tracker_state "${sh_pr}" "${sh_login}" "${sh_sig_py}")"; then
+			_pr_security_hold_result unreadable followup_read_failed read
+			return 0
+		fi
+		sh_tstate["${sh_n}"]="${sh_tracker_state}"
+	done
+	[ -n "${sh_detail}" ] && : > "${sh_detail}"
+	sh_state="clear"
+	sh_reason="released"
+	while IFS=$'\t' read -r sh_kind sh_entry sh_path sh_f sh_t; do
+		[ "${sh_kind}" = "REC" ] || continue
+		sh_completed=0
+		sh_closed=""
+		sh_rel=0
+		sh_n=""
+		if [ "${sh_f}" != "0" ]; then
+			IFS='|' read -r sh_st sh_sr sh_ca <<< "${sh_fstate["${sh_f}"]}"
+			if [ "${sh_st}" = "CLOSED" ] && [ "${sh_sr}" = "COMPLETED" ]; then
+				sh_completed=1
+				sh_closed="${sh_ca}"
+			elif [ "${sh_st}" = "OPEN" ]; then
+				sh_n="followup_open"
+			else
+				sh_n="followup_not_completed"
+			fi
+		elif [ "${sh_t}" != "0" ]; then
+			case "${sh_tstate["${sh_t}"]:-open}" in
+				done\ *)
+					sh_completed=1
+					sh_closed="${sh_tstate["${sh_t}"]#done }"
+					;;
+				*) sh_n="followup_open" ;;
+			esac
+		else
+			sh_n="followup_pending"
+		fi
+		if [ "${sh_completed}" = "1" ]; then
+			if grep -qxF -- "REL"$'\t'"${sh_entry}"$'\t'"${sh_head}" <<<"${sh_rows}"; then
+				sh_rel=1
+				sh_released=$((sh_released + 1))
+			else
+				sh_n="release_missing"
+			fi
+		fi
+		[ -n "${sh_detail}" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${sh_entry}" "${sh_path}" "${sh_f}" "${sh_t}" "${sh_completed}" "${sh_closed:--}" "${sh_rel}" >> "${sh_detail}"
+		if [ -n "${sh_n}" ] && [ "${sh_state}" = "clear" ]; then
+			sh_state="held"
+			sh_reason="${sh_n}"
+			sh_fu="${sh_f}"
+			sh_tr="${sh_t}"
+		fi
+	done <<< "${sh_rows}"
+	PR_UNREACHABLE_SECURITY_HOLD_FOLLOWUP="${sh_fu}"
+	PR_UNREACHABLE_SECURITY_HOLD_TRACKER="${sh_tr}"
+	if [ -z "${sh_detail}" ]; then
+		PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY="${sh_key}"
+		PR_UNREACHABLE_SECURITY_HOLD_CACHE_VALUE="${sh_state} ${sh_reason}"
+	fi
+	_pr_security_hold_result "${sh_state}" "${sh_reason}" read
+	return 0
+}
+
+# _pr_security_hold_record_post <repo> <pr> <rows_file>
+# Rows: entry\tfile path\tfollowup\ttracker[\traised] (0 when unknown).
+# Posts one PR comment holding an ai:security-hold:v1 line for every row whose
+# record is missing or changed (dedupe against trusted records from one
+# comment read; a known follow-up is never replaced by 0/0). A row with
+# raised=1 (this round raised a security finding on the file) whose entry has
+# a live release is re-posted with the known numbers, which revokes the
+# release (see _pr_security_hold_parse). The comment names each path in
+# prose; the marker carries only its hash. One single-attempt POST (a retried
+# POST whose response was lost would duplicate it), then the issue_comments
+# job cache entry is evicted. On a failed POST, or a missing rows file, it
+# touches ${RUNTIME_DIR}/review_security_hold_record_failed (every merge path
+# of the job then reads unreadable) and returns 1; posted/exists clear that
+# flag. A failed POST also writes the body to
+# ${RUNTIME_DIR}/review_security_hold_record_pending.md, which the
+# editor-summary comment carries, so runs without this job's flag (the
+# poller's final merge) still read the hold. Logs UNREACHABLE_SECURITY_HOLD op=record pr= entries= outcome=posted|exists|failed|skipped.
+_pr_security_hold_record_post()
+{
+	local rp_repo="${1:-}" rp_pr="${2:-}" rp_rows="${3:-}" rp_json="" rp_login="" rp_body="" rp_count=0
+	if ! [[ "${rp_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! [[ "${rp_pr}" =~ ^[1-9][0-9]{0,9}$ ]] \
+		|| [ -z "${rp_rows}" ] || [ ! -f "${rp_rows}" ]; then
+		echo "UNREACHABLE_SECURITY_HOLD op=record pr=${rp_pr:-?} entries=0 outcome=skipped"
+		[ -n "${RUNTIME_DIR:-}" ] && : > "${RUNTIME_DIR}/review_security_hold_record_failed"
+		return 1
+	fi
+	if _pr_must_fix_hold_self_login; then
+		rp_login="$(printf '%s' "${PR_MUST_FIX_HOLD_SELF_LOGIN}" | tr '[:upper:]' '[:lower:]')"
+	fi
+	# A failed read dedupes against nothing: a duplicate record is harmless
+	# (same values, newest wins), a missing one is not.
+	rp_json="$(_pr_security_hold_comments "${rp_repo}" "${rp_pr}")" || rp_json="[]"
+	rp_body="$(printf '%s' "${rp_json}" | PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import hashlib, json, re, subprocess, sys
+pr, login, rows_path, parse_out = sys.argv[1:5]
+existing = {}
+released = set()
+for line in parse_out.splitlines():
+	cols = line.split("\t")
+	if len(cols) == 5 and cols[0] == "REC":
+		existing[cols[1]] = (cols[2], cols[3], cols[4])
+	elif len(cols) == 3 and cols[0] == "REL":
+		released.add(cols[1])
+ENTRY = re.compile(r"iss_[0-9a-f]{16}(?::[0-9]{1,4})?")
+NUM = re.compile(r"0|[1-9][0-9]{0,9}")
+def clean(text):
+	text = re.sub(r"[\x00-\x1f\x7f`<>@\[\]()]", "", text)
+	return text[:200] or "(unnamed file)"
+bullets = []
+markers = []
+seen = set()
+with open(rows_path, encoding="utf-8", errors="surrogateescape") as fh:
+	for line in fh:
+		cols = line.rstrip("\n").split("\t")
+		if len(cols) < 4 or not ENTRY.fullmatch(cols[0]) or cols[0] in seen:
+			continue
+		seen.add(cols[0])
+		followup = cols[2] if NUM.fullmatch(cols[2]) else "0"
+		tracker = cols[3] if NUM.fullmatch(cols[3]) else "0"
+		digest = hashlib.sha256(cols[1].encode("utf-8", "surrogateescape")).hexdigest()[:16]
+		have = existing.get(cols[0])
+		raised = len(cols) >= 5 and cols[4] == "1"
+		if raised and have and cols[0] in released:
+			# Raised again after a release: re-post to revoke it.
+			if followup == "0" and tracker == "0":
+				followup, tracker = have[1], have[2]
+		elif have == (digest, followup, tracker):
+			continue
+		elif have and have[0] == digest and followup == "0" and tracker == "0" and (have[1] != "0" or have[2] != "0"):
+			continue
+		if followup != "0":
+			where = "follow-up issue #" + followup
+		elif tracker != "0":
+			where = "operator-step entry on tracker issue #" + tracker
+		else:
+			where = "follow-up issue not filed yet"
+		bullets.append("- `" + clean(cols[1]) + "` (" + where + ")")
+		markers.append("<!-- ai:security-hold:v1 pr=%s entry=%s path=%s followup=%s tracker=%s -->" % (pr, cols[0], digest, followup, tracker))
+if markers:
+	print("**Merge held: security finding on a file the review editor may not change.**\n")
+	print("The merge of this PR stays held until the follow-up below is closed as completed (or its operator-step entry is done) and a full review of the PR'"'"'s current head, started after that, no longer raises a security finding on the file. A person can still merge by hand.\n")
+	print("\n".join(bullets))
+	print("")
+	print("\n".join(markers))
+' "${rp_pr}" "${rp_login}" "${rp_rows}" "$(printf '%s' "${rp_json}" | _pr_security_hold_parse "${rp_pr}" "${rp_login}" "" "" "${BASH_SOURCE[0]%/*}/comment_signature.py" 2>/dev/null || true)")" || rp_body=""
+	rp_count="$(printf '%s\n' "${rp_body}" | grep -c '^<!-- ai:security-hold:v1 ' || true)"
+	if [ "${rp_count}" -eq 0 ]; then
+		echo "UNREACHABLE_SECURITY_HOLD op=record pr=${rp_pr} entries=0 outcome=exists"
+		[ -n "${RUNTIME_DIR:-}" ] && rm -f "${RUNTIME_DIR}/review_security_hold_record_failed" "${RUNTIME_DIR}/review_security_hold_record_pending.md"
+		return 0
+	fi
+	if _safe_gh_jq -X POST "repos/${rp_repo}/issues/${rp_pr}/comments" -f "body=${rp_body}" >/dev/null 2>&1; then
+		echo "UNREACHABLE_SECURITY_HOLD op=record pr=${rp_pr} entries=${rp_count} outcome=posted"
+		[ -n "${RUNTIME_DIR:-}" ] && rm -f "${RUNTIME_DIR}/review_security_hold_record_failed" "${RUNTIME_DIR}/review_security_hold_record_pending.md"
+		if type gh_pr_cache_evict >/dev/null 2>&1; then
+			gh_pr_cache_evict "${rp_repo}" "${rp_pr}" issue_comments >/dev/null 2>&1 || true
+		fi
+		PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY=""
+		return 0
+	fi
+	echo "UNREACHABLE_SECURITY_HOLD op=record pr=${rp_pr} entries=${rp_count} outcome=failed"
+	if [ -n "${RUNTIME_DIR:-}" ]; then
+		: > "${RUNTIME_DIR}/review_security_hold_record_failed"
+		# The local flag holds only this job's merge paths. Keep the record
+		# body so the editor-summary comment (posted later with retries,
+		# scripts/review_autofix_step_post_editor_summary.sh) carries the
+		# marker lines, and the poller and later runs read the hold too.
+		printf '%s\n' "${rp_body}" > "${RUNTIME_DIR}/review_security_hold_record_pending.md" 2>/dev/null || true
+	fi
+	PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY=""
+	return 1
+}
+
+# _pr_security_hold_release_post <repo> <pr> <head> <run_id> <entries_file>
+# Entries: entry\thead, written by review_security_hold_release_decide. Posts
+# one PR comment with an ai:security-hold-release:v1 line for every entry of
+# <head> that has no trusted release for that head yet. One single-attempt
+# POST, then the issue_comments cache entry is evicted. Returns 1 on a failed
+# POST (the PR stays held; the next full review of the head writes it again).
+# Logs UNREACHABLE_SECURITY_HOLD op=release pr= head= entries= outcome=posted|exists|failed|skipped.
+_pr_security_hold_release_post()
+{
+	local lp_repo="${1:-}" lp_pr="${2:-}" lp_head="${3:-}" lp_run="${4:-}" lp_file="${5:-}" lp_json="" lp_login="" lp_parsed="" lp_body="" lp_count=0
+	lp_head="$(printf '%s' "${lp_head}" | tr 'A-F' 'a-f')"
+	if ! [[ "${lp_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! [[ "${lp_pr}" =~ ^[1-9][0-9]{0,9}$ ]] \
+		|| ! [[ "${lp_head}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${lp_run}" =~ ^[0-9]{1,20}$ ]] || [ -z "${lp_file}" ] || [ ! -s "${lp_file}" ]; then
+		echo "UNREACHABLE_SECURITY_HOLD op=release pr=${lp_pr:-?} head=${lp_head:-?} entries=0 outcome=skipped"
+		return 0
+	fi
+	if _pr_must_fix_hold_self_login; then
+		lp_login="$(printf '%s' "${PR_MUST_FIX_HOLD_SELF_LOGIN}" | tr '[:upper:]' '[:lower:]')"
+	fi
+	if lp_json="$(_pr_security_hold_comments "${lp_repo}" "${lp_pr}")"; then
+		lp_parsed="$(printf '%s' "${lp_json}" | _pr_security_hold_parse "${lp_pr}" "${lp_login}" "" "" "${BASH_SOURCE[0]%/*}/comment_signature.py" 2>/dev/null || true)"
+	fi
+	lp_body="$(LP_PARSED="${lp_parsed}" awk -F '\t' -v head="${lp_head}" -v pr="${lp_pr}" -v run="${lp_run}" '
+		BEGIN {
+			k = split(ENVIRON["LP_PARSED"], parsed, "\n")
+			for (i = 1; i <= k; i++) {
+				if (split(parsed[i], cols, "\t") == 3 && cols[1] == "REL") have[cols[2] "\t" cols[3]] = 1
+			}
+		}
+		$2 == head && $1 ~ /^iss_[0-9a-f]{16}(:[0-9]{1,4})?$/ && !(($1 "\t" head) in have) && !($1 in seen) {
+			seen[$1] = 1
+			lines[++n] = "<!-- ai:security-hold-release:v1 pr=" pr " entry=" $1 " head=" head " run=" run " -->"
+		}
+		END {
+			if (n == 0) exit
+			print "**Security hold released for `" head "`.** The follow-up of each finding below is closed as completed, and a full review of this exact head, started after that, raised no security finding on the same file. A new commit needs its own full review."
+			print ""
+			for (i = 1; i <= n; i++) print lines[i]
+		}
+	' "${lp_file}" 2>/dev/null)" || lp_body=""
+	lp_count="$(printf '%s\n' "${lp_body}" | grep -c '^<!-- ai:security-hold-release:v1 ' || true)"
+	if [ "${lp_count}" -eq 0 ]; then
+		echo "UNREACHABLE_SECURITY_HOLD op=release pr=${lp_pr} head=${lp_head} entries=0 outcome=exists"
+		return 0
+	fi
+	if _safe_gh_jq -X POST "repos/${lp_repo}/issues/${lp_pr}/comments" -f "body=${lp_body}" >/dev/null 2>&1; then
+		echo "UNREACHABLE_SECURITY_HOLD op=release pr=${lp_pr} head=${lp_head} entries=${lp_count} outcome=posted"
+		if type gh_pr_cache_evict >/dev/null 2>&1; then
+			gh_pr_cache_evict "${lp_repo}" "${lp_pr}" issue_comments >/dev/null 2>&1 || true
+		fi
+		PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY=""
+		return 0
+	fi
+	echo "UNREACHABLE_SECURITY_HOLD op=release pr=${lp_pr} head=${lp_head} entries=${lp_count} outcome=failed"
+	return 1
+}
+
+# _pr_security_hold_record_missing_post <repo> <pr>
+# Issue #12765: writes the durable record for every local security entry
+# (ledger STATUS: unreachable + UNREACHABLE_SECURITY: true, or a runtime TSV
+# row with column 5 `true`) so a merge path that read `held record_missing`
+# outside the editor flow (the judge, auto-merge) makes the hold durable
+# before a restored ledger can lose it. Follow-up / tracker numbers come from
+# the runtime TSV column 7 (`#N`) or the ledger's UNREACHABLE_FOLLOWUP, split
+# as review_security_hold_record_sync does; a `pending` follow-up records 0/0
+# (held as followup_pending until the next review's record sync fills it in;
+# a known record is never replaced by 0/0). Delegates to _pr_security_hold_record_post
+# (one comment read, at most one POST; a failed write fails closed through
+# ${RUNTIME_DIR}/review_security_hold_record_failed). Returns its status.
+_pr_security_hold_record_missing_post()
+{
+	local mp_repo="${1:-}" mp_pr="${2:-}" mp_rows="" mp_ledger="" mp_tsv="" mp_rc=0 mp_header=""
+	[[ "${mp_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	mp_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${mp_pr}.txt}"
+	[ -n "${RUNTIME_DIR:-}" ] && mp_tsv="${RUNTIME_DIR}/review_unreachable_all.tsv"
+	# The follow-up / tracker split of review_security_hold_record_sync
+	# (scripts/review_apply_fixes.sh): in the workflow source repo a
+	# live_safety_hook "#N" that is not the ledger header's follow-up issue is
+	# the operator-step tracker; any other "#N" is the follow-up. A record
+	# with real numbers lets the sweep resume it (0/0 is never resumed).
+	[ -f "${mp_ledger}" ] && mp_header="$(sed -n -E 's/^UNREACHABLE_FOLLOWUP_ISSUE: ([1-9][0-9]{0,9})$/\1/p' "${mp_ledger}" 2>/dev/null | head -n 1)"
+	mp_rows="$(mktemp "${TMPDIR:-/tmp}/security_hold_missing_rows.XXXXXX")" || return 1
+	{
+		if [ -n "${mp_tsv}" ] && [ -f "${mp_tsv}" ]; then
+			awk -F '\t' -v header="${mp_header}" -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" 'NF >= 5 && $5 == "true" {
+				f = 0; t = 0
+				if ($7 ~ /^#[1-9][0-9]*$/) { n = substr($7, 2); if (src == "true" && $6 == "live_safety_hook" && n != header) t = n; else f = n }
+				print $1 "\t" $2 "\t" f "\t" t }' "${mp_tsv}" 2>/dev/null
+		fi
+		if [ -f "${mp_ledger}" ]; then
+			awk -v header="${mp_header}" -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" '/^=== ENTRY .* ===$/ { id = substr($0, 11, length($0) - 14); file = ""; st = 0; sec = 0; fu = ""; rs = ""; next }
+				/^FILE: / { file = substr($0, 7) } /^STATUS: unreachable$/ { st = 1 } /^UNREACHABLE_SECURITY: true$/ { sec = 1 }
+				/^UNREACHABLE_FOLLOWUP: #[1-9][0-9]*$/ { fu = substr($0, 24) } /^UNREACHABLE_REASON: / { rs = substr($0, 21) }
+				/^=== END ENTRY ===$/ { if (st && sec && id != "") { f = 0; t = 0; if (fu != "") { if (src == "true" && rs == "live_safety_hook" && fu != header) t = fu; else f = fu }; print id "\t" file "\t" f "\t" t }; id = "" }' "${mp_ledger}" 2>/dev/null
+		fi
+	} > "${mp_rows}"
+	if [ ! -s "${mp_rows}" ]; then
+		rm -f "${mp_rows}"
+		return 0
+	fi
+	_pr_security_hold_record_post "${mp_repo}" "${mp_pr}" "${mp_rows}" || mp_rc=$?
+	rm -f "${mp_rows}"
+	return "${mp_rc}"
 }

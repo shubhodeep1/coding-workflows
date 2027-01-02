@@ -3380,6 +3380,7 @@ assemble_judge_static_context() {
   local judge_readme_context=""
   local judge_static_agents_requested="" judge_static_agents_effective=""
   local judge_static_agents_fallback="" judge_static_agents_absent=false
+  local judge_static_agents_trim_state=""
   local judge_static_agents_index_tmp="" judge_static_agents_indexed=false
   local judge_static_size_line="" judge_static_size_bytes=""
 
@@ -3406,7 +3407,7 @@ assemble_judge_static_context() {
     echo "=== AI PIPELINE ==="
     cat ai_pipeline.md
     echo
-    local judge_agents_file="" judge_agents_render=""
+    local judge_agents_file="" judge_agents_render="" judge_agents_bytes="" judge_agents_trim_tmp=""
     # A symlinked agents file reads as absent (issue #8269): the inline
     # fallback below must never cat through a link the checkout controls.
     if [ -f AGENTS.md ] && [ ! -L AGENTS.md ]; then
@@ -3452,8 +3453,20 @@ assemble_judge_static_context() {
     fi
     if [ -n "${judge_agents_file}" ] && [ "${judge_static_agents_indexed}" != true ] && [ "${judge_static_bounded}" != true ]; then
       echo "=== AGENTS.MD ==="
+      # Issue #12874: a file over 262144 bytes is trimmed (agents-trim), never inlined whole.
+      judge_agents_bytes="$(wc -c < "${judge_agents_file}" 2>/dev/null | tr -d '[:space:]')" || judge_agents_bytes=""
+      if [[ "${judge_agents_bytes}" =~ ^[0-9]+$ ]] && [ "${judge_agents_bytes}" -gt 262144 ]; then
+        judge_agents_trim_tmp="$(mktemp "${RUNTIME_DIR:-/tmp}/judge-agents-trim.XXXXXX" 2>/dev/null)" || judge_agents_trim_tmp=""
+        if [ -n "${judge_agents_trim_tmp}" ] && STATIC_CONTEXT_AGENTS_TRIM_LABEL=prompt_fallback bash scripts/build_static_context.sh agents-trim "${judge_agents_trim_tmp}" "${judge_agents_file}" 262144 && [ -s "${judge_agents_trim_tmp}" ]; then
+          cat "${judge_agents_trim_tmp}"
+          judge_static_agents_trim_state=trimmed
+        else
+          echo "::warning::Static context agents file over 262144 bytes and trim unavailable; omitted." >&2
+          judge_static_agents_trim_state=omitted
+        fi
+        [ -z "${judge_agents_trim_tmp}" ] || rm -f "${judge_agents_trim_tmp}"
       # CLAUDE.md §30: fold pending agents.d/ fragments in; plain file on any failure.
-      if [ -d agents.d ] && [ ! -L agents.d ] && judge_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B scripts/assemble_agents.py render --repo-root . --agents-file "${judge_agents_file}" 2>/dev/null)"; then
+      elif [ -d agents.d ] && [ ! -L agents.d ] && judge_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B scripts/assemble_agents.py render --repo-root . --agents-file "${judge_agents_file}" 2>/dev/null)"; then
         printf '%s\n' "${judge_agents_render}"
       else
         cat "${judge_agents_file}"
@@ -3486,6 +3499,9 @@ assemble_judge_static_context() {
   fi
   if [ "${judge_static_agents_absent}" = true ]; then
     judge_static_size_line="${judge_static_size_line} agents=absent"
+  fi
+  if [ -n "${judge_static_agents_trim_state}" ]; then
+    judge_static_size_line="${judge_static_size_line} agents=${judge_static_agents_trim_state}"
   fi
   echo "${judge_static_size_line}" >&2
 }
@@ -21431,6 +21447,12 @@ Unable to create or locate the final integration PR from \`${integration_branch}
 
   # Plan security gate (issue #10944): hold before the draft promotion.
   if [ "${pr_state}" = "open" ] && ! plan_security_gate_before_final_merge "${final_pr}" "${pr_draft}"; then
+    return 1
+  fi
+  # Issue #12765: an unreachable security finding holds the final merge
+  # until its follow-up is closed as completed and a full review of the
+  # current head released it. Before the must-fix gate.
+  if [ "${pr_state}" = "open" ] && ! final_merge_unreachable_security_gate "${final_pr}" "${pr_json}"; then
     return 1
   fi
   # Issue #12533: a routed must-fix follow-up holds the final merge too.
@@ -40596,6 +40618,82 @@ final_merge_unreachable_must_fix_gate() {
   if [ -f "${STATE_FILE:-}" ]; then
     _plan_drift_state_update '.unreachable_must_fix_hold = ((.unreachable_must_fix_hold // {}) + {status: "held", comment_key: $k, issue: $i, checked_ts: $now})' \
       --arg k "${fm_prev_key}" --arg i "${fm_issue}" --argjson now "$(date -u +%s)" || true
+  fi
+  return 1
+}
+
+# Issue #12765: the poller merges the final project PR itself and does not
+# read the head gate, so it checks the #10057 security hold through the one
+# reader _pr_unreachable_security_hold (scripts/pr_checks_lib.sh): durable
+# PR-comment records, the follow-up state and the release marker for the
+# PR's current head. Called right before final_merge_unreachable_must_fix_gate.
+# Args: <final_pr> <pr_json>. Returns 1 to hold. held, unreadable and a
+# missing library hold (fail closed); the poller re-checks every tick (live
+# read, the shell cache is dropped first). One PR comment per
+# <head>:<reason>, deduped through .unreachable_security_hold.comment_key in
+# STATE_FILE. No ai:force-merge bypass; a person can still merge by hand.
+# Cost: one PR comment read per tick on which the PR is otherwise ready, plus
+# the follow-up state read only when records exist, plus the cached poller
+# identity (unblock_trusted_login).
+final_merge_unreachable_security_gate() {
+  local fs_pr="$1" fs_pr_json="${2:-}" fs_state="unreadable" fs_reason="library_unavailable" fs_head="" fs_key="" fs_prev_key="" fs_login="" fs_body=""
+  case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) return 0 ;;
+  esac
+  fs_head="$(_jq_field "${fs_pr_json}" '.head.sha' '[0-9a-f]{40}' 2>/dev/null || true)"
+  [[ "${fs_head}" =~ ^[0-9a-f]{40}$ ]] || fs_head="unknown"
+  if type _pr_unreachable_security_hold >/dev/null 2>&1; then
+    unblock_trusted_login >/dev/null 2>&1 || true
+    fs_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+    # A live read every tick: drop a result cached earlier in this run.
+    PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY=""
+    _pr_unreachable_security_hold "${GITHUB_REPOSITORY}" "${fs_pr}" "${fs_head}" "${fs_login}" >/dev/null || true
+    fs_state="${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}"
+    fs_reason="${PR_UNREACHABLE_SECURITY_HOLD_REASON:-unknown}"
+    # A local security entry with no durable record holds, and this run writes
+    # the missing record (issue #12765). The poller has no review ledger or
+    # runtime TSV today, so the writer finds no rows and posts nothing.
+    if [ "${fs_reason}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+      _pr_security_hold_record_missing_post "${GITHUB_REPOSITORY}" "${fs_pr}" >/dev/null 2>&1 || true
+    fi
+  fi
+  [[ "${fs_reason}" =~ ^[a-z_]{1,40}$ ]] || fs_reason="unknown"
+  if [ "${fs_state}" = "clear" ]; then
+    if [ -f "${STATE_FILE:-}" ] && [ "$(jq -r '.unreachable_security_hold.status // ""' "${STATE_FILE}" 2>/dev/null)" = "held" ]; then
+      _plan_drift_state_update '.unreachable_security_hold = ((.unreachable_security_hold // {}) + {status: "clear", reason: $r, checked_ts: $now})' --arg r "${fs_reason}" --argjson now "$(date -u +%s)" || true
+      echo "UNREACHABLE_SECURITY_HOLD op=final_merge tracking=${TRACKING_NUM:-?} pr=${fs_pr} head=${fs_head} outcome=clear reason=${fs_reason}"
+    fi
+    return 0
+  fi
+  FINAL_MERGE_BUDGET_ELIGIBLE="0"
+  echo "UNREACHABLE_SECURITY_HOLD op=final_merge tracking=${TRACKING_NUM:-?} pr=${fs_pr} head=${fs_head} outcome=hold reason=${fs_reason}"
+  fs_key="${fs_head}:${fs_reason}"
+  # Unreadable reasons change between ticks on transient API failures: one
+  # comment per head for the unreadable state (the log line keeps the reason).
+  [ "${fs_state}" = "held" ] || fs_key="${fs_head}:unreadable"
+  if [ -f "${STATE_FILE:-}" ]; then
+    fs_prev_key="$(jq -r '.unreachable_security_hold.comment_key // ""' "${STATE_FILE}" 2>/dev/null || true)"
+  fi
+  if [ "${fs_key}" != "${fs_prev_key}" ] && [ "${fs_head}" != "unknown" ]; then
+    if [ "${fs_state}" = "held" ]; then
+      fs_body="**Final merge held.** A security finding on a file the review editor may not change holds this PR (reason \`${fs_reason}\`). The hold ends when its follow-up is closed as completed and a full review of the current head, started after that, no longer raises it; the orchestrator merges on the first tick after that."
+    else
+      fs_body="**Final merge held.** The orchestrator could not read the security-hold state of this PR (reason \`${fs_reason}\`), so the merge is held (fail closed) and re-checked on every tick."
+    fi
+    fs_body="${fs_body}
+
+<!-- ai:final-merge-security-hold:v1 pr=${fs_pr} head=${fs_head} reason=${fs_reason} -->"
+    # One attempt; the key is recorded only on success, so a failed post is
+    # retried on the next tick.
+    if _safe_gh_jq -X POST "repos/${GITHUB_REPOSITORY}/issues/${fs_pr}/comments" -f "body=${fs_body}" >/dev/null 2>&1; then
+      fs_prev_key="${fs_key}"
+    else
+      echo "::warning::UNREACHABLE_SECURITY_HOLD op=final_merge pr=${fs_pr} outcome=comment_failed"
+    fi
+  fi
+  if [ -f "${STATE_FILE:-}" ]; then
+    _plan_drift_state_update '.unreachable_security_hold = ((.unreachable_security_hold // {}) + {status: "held", comment_key: $k, reason: $r, checked_ts: $now})' \
+      --arg k "${fs_prev_key}" --arg r "${fs_reason}" --argjson now "$(date -u +%s)" || true
   fi
   return 1
 }

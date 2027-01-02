@@ -6924,7 +6924,7 @@ _TERMINAL_REARM_ARTIFACTS = {
 }
 
 
-@pytest.mark.parametrize("rearm_reason", ["force_review", "final_ci_failed", "stall_retrigger"])
+@pytest.mark.parametrize("rearm_reason", ["force_review", "final_ci_failed", "stall_retrigger", "security_hold_resume"])
 def test_same_head_partial_resume_rearm_starts_fresh_round_for_terminal_state(rearm_reason: str) -> None:
 	markers = [
 		_terminal_rearm_marker(1, head_sha="other-head", resumable=False),
@@ -7259,6 +7259,10 @@ def test_gate_terminal_rearm_reason_helper() -> None:
 		(("false", "true", "true", "true"), ""),
 		(("false", "false", "false", "false"), ""),
 		(("false", "", "", ""), ""),
+		# Issue #12765: the security-hold sweep's dispatch comes last.
+		(("false", "false", "false", "false", "true"), "security_hold_resume"),
+		(("false", "false", "false", "true", "true"), "stall_retrigger"),
+		(("false", "true", "false", "false", "true"), ""),
 	]
 	for args, expected in cases:
 		result = subprocess.run(
@@ -7272,7 +7276,7 @@ def test_gate_terminal_rearm_reason_helper() -> None:
 	gate_text = (REPO_ROOT / "scripts" / "review_autofix_step_evaluate_gate.sh").read_text(encoding="utf-8")
 	force_branch = gate_text.index("reason=force_review_marker")
 	assert gate_text.index('TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason true "" "" "")"', force_branch) < gate_text.index("elif [ \"${pr_mergeable}\" != \"true\" ]; then", force_branch)
-	assert 'TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}")"' in gate_text
+	assert 'TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}" "${terminal_security_hold_resume}")"' in gate_text
 	assert gate_text.index('TERMINAL_REARM_REASON=""\n') < gate_text.index("# ----- Terminal same-head skip (workflow_dispatch only) -----")
 	output_line = 'echo "terminal_rearm_reason=${TERMINAL_REARM_REASON}" >> "${GITHUB_OUTPUT}"'
 	clear_block = 'if [ "${SHOULD_RUN}" != "true" ]; then\n  TERMINAL_REARM_REASON=""\nfi\n'
@@ -7526,6 +7530,8 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 			f'  *compare/*) printf \'{{"ahead_by":0,"files":[]}}\' ;;\n'
 			# Issue #12533: the must-fix hold lists open issues; none match here.
 			'  "issue list"*) printf \'[]\' ;;\n'
+			# Issue #12765: the security hold reads the PR comments; no record here.
+			'  *issues/42/comments*) printf \'[[]]\' ;;\n'
 			# Open-PR guard (#10260): the PR read also carries an open, ready state.
 			f'  *pulls/42*) printf \'{{"state":"open","draft":false,"head":{{"sha":"{head_sha}"}},"base":{{"ref":"main"}}}}\' ;;\nesac\n',
 			encoding="utf-8",
@@ -8402,6 +8408,10 @@ def _run_auto_merge_helper_with_fake_gh(
 			    if "/labels" in path:
 			        sys.stdout.write("")
 			        sys.exit(0)
+			    # Security hold (#12765) reads the PR comments; no record here.
+			    if "/issues/42/comments" in path:
+			        sys.stdout.write("[[]]")
+			        sys.exit(0)
 			    if path.endswith("/pulls/42"):
 			        # Open-PR guard (#10260): an open, ready PR at the reviewed head.
 			        sys.stdout.write(json.dumps({{"state": "open", "draft": False, "head": {{"ref": {head_ref!r}, "sha": {expected_head_sha!r}}}, "base": {{"ref": "main"}}, "body": ""}}))
@@ -8785,9 +8795,12 @@ def test_editor_preflight_step_wiring() -> None:
 	editor_env = _step_explicit_env_names("Apply fixes with editor model")
 	# GH_READ_TOKEN is the read-only job-token value for polling reads (#9888).
 	# REVIEW_CONVERGENCE_AUTOFIX_COUNT carries the review round for the convergence rule (#10056).
-	assert editor_env == ["GH_READ_TOKEN", "GH_TOKEN", "REPOSITORY", "TOOL_CALL_BUDGET_JUDGE", "REVIEW_CONVERGENCE_AUTOFIX_COUNT"], editor_env
+	# REVIEW_SECURITY_HOLD_REVIEW_SCOPE tells the security-hold release decision
+	# whether this review is full, delta or remerge (#12765); the preflight does
+	# not need it.
+	assert editor_env == ["GH_READ_TOKEN", "GH_TOKEN", "REPOSITORY", "TOOL_CALL_BUDGET_JUDGE", "REVIEW_CONVERGENCE_AUTOFIX_COUNT", "REVIEW_SECURITY_HOLD_REVIEW_SCOPE"], editor_env
 	editor = _step_block("Apply fixes with editor model")
-	for name in editor_env:
+	for name in (n for n in editor_env if n != "REVIEW_SECURITY_HOLD_REVIEW_SCOPE"):
 		line = next(line.strip() for line in editor.splitlines() if line.strip().startswith(f"{name}:"))
 		assert line in preflight, name
 	assert "REVIEW_EDITOR_PREFLIGHT_ENABLED: ${{ vars.REVIEW_EDITOR_PREFLIGHT_ENABLED || 'true' }}" in preflight

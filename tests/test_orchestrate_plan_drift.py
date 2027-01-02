@@ -972,3 +972,72 @@ def test_final_merge_must_fix_gate_runs_after_plan_security_gate() -> None:
 	security = body.index('! plan_security_gate_before_final_merge "${final_pr}" "${pr_draft}"; then\n    return 1')
 	must_fix = body.index('! final_merge_unreachable_must_fix_gate "${final_pr}" "${pr_json}"; then')
 	assert security < must_fix < body.index('gh pr ready "${final_pr}" --repo')
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: the final project merge waits for the durable security hold
+# ---------------------------------------------------------------------------
+
+def _run_security_final_gate(tmp_path: Path, state: str, reason: str = "release_missing", head: str = "d" * 40, define_reader: bool = True) -> subprocess.CompletedProcess[str]:
+	state_file = tmp_path / "state.json"
+	if not state_file.exists():
+		state_file.write_text("{}", encoding="utf-8")
+	posts = tmp_path / "posts.log"
+	reader = (
+		"_pr_unreachable_security_hold() { echo \"$1 $2 $3 $4 cache=${PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY:-}\" >> \"" + str(tmp_path / "reads.log") + "\"; PR_UNREACHABLE_SECURITY_HOLD_RESULT=\"${SH_STATE}\"; PR_UNREACHABLE_SECURITY_HOLD_REASON=\"${SH_REASON}\"; echo x; }\n"
+		if define_reader else ""
+	)
+	driver = tmp_path / "security_final_gate_driver.sh"
+	driver.write_text(
+		"set -uo pipefail\n"
+		"UNBLOCK_TRUSTED_LOGIN=pipeline-bot\n"
+		"unblock_trusted_login() { printf '%s' \"${UNBLOCK_TRUSTED_LOGIN}\"; }\n"
+		"PR_UNREACHABLE_SECURITY_HOLD_CACHE_KEY=stale\n"
+		+ reader
+		+ "_safe_gh_jq() { printf '%s\\n---\\n' \"$*\" >> \"" + str(posts) + "\"; }\n"
+		+ _poller_function("_jq_field")
+		+ _poller_function("_plan_drift_state_update")
+		+ _poller_function("final_merge_unreachable_security_gate")
+		+ 'if final_merge_unreachable_security_gate 77 "$PR_JSON"; then echo PASS; else echo "HOLD budget=${FINAL_MERGE_BUDGET_ELIGIBLE:-unset}"; fi\n',
+		encoding="utf-8",
+	)
+	env = {
+		**os.environ, "STATE_FILE": str(state_file), "GITHUB_REPOSITORY": "o/r", "TRACKING_NUM": "70",
+		"SH_STATE": state, "SH_REASON": reason, "PR_JSON": json.dumps({"head": {"sha": head}}), "FINAL_MERGE_BUDGET_ELIGIBLE": "1",
+	}
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	return subprocess.run(["bash", str(driver)], cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
+
+
+def test_final_merge_held_by_security_hold_one_comment_per_head_and_reason(tmp_path: Path) -> None:
+	head = "d" * 40
+	first = _run_security_final_gate(tmp_path, "held")
+	assert "HOLD budget=0" in first.stdout
+	assert f"UNREACHABLE_SECURITY_HOLD op=final_merge tracking=70 pr=77 head={head} outcome=hold reason=release_missing" in first.stdout
+	reads = (tmp_path / "reads.log").read_text(encoding="utf-8")
+	# Live read with the head and the poller identity; the shell cache is dropped.
+	assert f"o/r 77 {head} pipeline-bot cache=" in reads and "cache=stale" not in reads
+	_run_security_final_gate(tmp_path, "held")
+	posts = (tmp_path / "posts.log").read_text(encoding="utf-8")
+	assert posts.count("-X POST repos/o/r/issues/77/comments") == 1
+	assert f"<!-- ai:final-merge-security-hold:v1 pr=77 head={head} reason=release_missing -->" in posts
+	# A new reason gets its own comment; unreadable holds too.
+	unreadable = _run_security_final_gate(tmp_path, "unreadable", "read_failed")
+	assert "HOLD budget=0" in unreadable.stdout
+	assert (tmp_path / "posts.log").read_text(encoding="utf-8").count("-X POST") == 2
+	cleared = _run_security_final_gate(tmp_path, "clear", "released")
+	assert "PASS" in cleared.stdout and "outcome=clear" in cleared.stdout
+	assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["unreachable_security_hold"]["status"] == "clear"
+
+
+def test_final_merge_security_gate_missing_library_holds(tmp_path: Path) -> None:
+	res = _run_security_final_gate(tmp_path, "clear", define_reader=False)
+	assert "HOLD budget=0" in res.stdout and "reason=library_unavailable" in res.stdout
+
+
+def test_final_merge_security_gate_runs_before_must_fix_gate() -> None:
+	body = _poller_function("finalize_integration_merge_if_needed")
+	security = body.index('! final_merge_unreachable_security_gate "${final_pr}" "${pr_json}"; then')
+	must_fix = body.index('! final_merge_unreachable_must_fix_gate "${final_pr}" "${pr_json}"; then')
+	plan_gate = body.index('! plan_security_gate_before_final_merge "${final_pr}" "${pr_draft}"; then\n    return 1')
+	assert plan_gate < security < must_fix < body.index('gh pr ready "${final_pr}" --repo')

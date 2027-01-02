@@ -299,7 +299,28 @@ jobs:
           resolver_clone_log="${resolver_stage_root}/clone.log"
           resolver_git_auth_header="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
           resolver_git() {
-            git -c "http.extraHeader=Authorization: Basic ${resolver_git_auth_header}" "$@"
+            timeout 60 git -c "http.extraHeader=Authorization: Basic ${resolver_git_auth_header}" "$@"
+          }
+          # Issue #12861: one dropped connection to GitHub no longer fails the run.
+          # Retries the same command (never another ref) up to 3 times, 5 s then 15 s
+          # apart; each try is bounded by resolver_git's timeout 60 (timeout cannot
+          # run a shell function, so it sits in front of git) and appends its stderr
+          # to resolver_clone_log. $1 = op label, $2 = clone target to remove before
+          # a retry ("-" for none), because git refuses a non-empty clone target.
+          resolver_git_attempts() {
+            local rga_op="$1" rga_clean="$2" rga_attempt=1 rga_rc=0
+            local -a rga_waits=(5 15)
+            shift 2
+            while :; do
+              rga_rc=0
+              resolver_git "$@" 2>>"${resolver_clone_log}" || rga_rc=$?
+              if [ "${rga_rc}" -eq 0 ]; then return 0; fi
+              if [ "${rga_attempt}" -ge 3 ]; then return "${rga_rc}"; fi
+              sleep "${rga_waits[rga_attempt - 1]}"
+              if [ "${rga_clean}" != - ]; then rm -rf -- "${rga_clean}"; fi
+              rga_attempt=$(( rga_attempt + 1 ))
+              echo "INTEGRATION_REF_RESOLVE_RETRY op=${rga_op} attempt=${rga_attempt} exit=${rga_rc}"
+            done
           }
           cleanup_resolver_stage() {
             rm -rf "${resolver_stage_root}"
@@ -331,9 +352,9 @@ jobs:
             exit 1
           }
 
-          if resolver_git clone --quiet --depth 1 --branch main "${resolver_repo_url}" "${resolver_stage_primary}" 2>"${resolver_clone_log}"; then
+          if resolver_git_attempts clone_primary "${resolver_stage_primary}" clone --quiet --depth 1 --branch main "${resolver_repo_url}" "${resolver_stage_primary}"; then
             resolver_script="${resolver_stage_primary}/scripts/resolve_integration_ref.sh"
-            if ! resolver_git -C "${resolver_stage_primary}" fetch --quiet --depth 1 origin "${resolver_ref}" 2>>"${resolver_clone_log}" || \
+            if ! resolver_git_attempts fetch_ref - -C "${resolver_stage_primary}" fetch --quiet --depth 1 origin "${resolver_ref}" || \
                ! git -C "${resolver_stage_primary}" checkout --quiet --detach FETCH_HEAD 2>>"${resolver_clone_log}" || \
                { [ "${resolver_ref_pinned}" = "true" ] && [ "$(git -C "${resolver_stage_primary}" rev-parse HEAD 2>/dev/null || true)" != "${resolver_ref}" ]; }; then
               resolver_stage_fail_closed pin_failed
@@ -342,7 +363,7 @@ jobs:
                 sed -E 's#x-access-token:[^@]+@#x-access-token:***@#g' "${resolver_clone_log}" | sed -n '1,20p'
               fi
             fi
-          elif resolver_git clone --quiet --depth 1 --branch main "${resolver_repo_url}" "${resolver_stage_fallback}" 2>>"${resolver_clone_log}"; then
+          elif resolver_git_attempts clone_fallback "${resolver_stage_fallback}" clone --quiet --depth 1 --branch main "${resolver_repo_url}" "${resolver_stage_fallback}"; then
             resolver_script="${resolver_stage_fallback}/scripts/resolve_integration_ref.sh"
             resolver_stage_fail_closed pin_failed
           else
@@ -1044,6 +1065,7 @@ jobs:
           clarify_respond_agents_effective_mode="${clarify_respond_agents_mode}"
           clarify_respond_agents_fallback_reason=""
           clarify_respond_agents_absent=false
+          clarify_respond_agents_trim_state=""
 
           # Keep an identical static prefix at the start of every request so
           # provider-side prompt prefix caching can be reused across runs.
@@ -1090,8 +1112,20 @@ jobs:
             fi
             if [ -n "${clarify_respond_agents_file}" ] && [ "${clarify_respond_agents_indexed}" != true ]; then
               echo "=== AGENTS.MD ==="
+              # Issue #12874: a file over 262144 bytes is trimmed (agents-trim), never inlined whole.
+              clarify_respond_agents_bytes="$(wc -c < "${clarify_respond_agents_file}" 2>/dev/null | tr -d '[:space:]')" || clarify_respond_agents_bytes=""
+              if [[ "${clarify_respond_agents_bytes}" =~ ^[0-9]+$ ]] && [ "${clarify_respond_agents_bytes}" -gt 262144 ]; then
+                clarify_respond_agents_trim_tmp="$(mktemp "${RUNNER_TEMP}/clarify-respond-agents-trim.XXXXXX" 2>/dev/null)" || clarify_respond_agents_trim_tmp=""
+                if [ -n "${clarify_respond_agents_trim_tmp}" ] && STATIC_CONTEXT_AGENTS_TRIM_LABEL=prompt_fallback bash "${SUPPORT_SCRIPTS_DIR:-scripts}/build_static_context.sh" agents-trim "${clarify_respond_agents_trim_tmp}" "${clarify_respond_agents_file}" 262144 && [ -s "${clarify_respond_agents_trim_tmp}" ]; then
+                  cat "${clarify_respond_agents_trim_tmp}"
+                  clarify_respond_agents_trim_state=trimmed
+                else
+                  echo "::warning::Static context agents file over 262144 bytes and trim unavailable; omitted." >&2
+                  clarify_respond_agents_trim_state=omitted
+                fi
+                [ -z "${clarify_respond_agents_trim_tmp}" ] || rm -f "${clarify_respond_agents_trim_tmp}"
               # CLAUDE.md §30: fold pending agents.d/ fragments in; plain file on any failure.
-              if [ -d agents.d ] && [ ! -L agents.d ] && clarify_respond_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${SUPPORT_SCRIPTS_DIR:-scripts}/assemble_agents.py" render --repo-root . --agents-file "${clarify_respond_agents_file}" 2>/dev/null)"; then
+              elif [ -d agents.d ] && [ ! -L agents.d ] && clarify_respond_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${SUPPORT_SCRIPTS_DIR:-scripts}/assemble_agents.py" render --repo-root . --agents-file "${clarify_respond_agents_file}" 2>/dev/null)"; then
                 printf '%s\n' "${clarify_respond_agents_render}"
               else
                 cat "${clarify_respond_agents_file}"
@@ -1114,6 +1148,9 @@ jobs:
           fi
           if [ "${clarify_respond_agents_absent}" = true ]; then
             clarify_respond_size_line="${clarify_respond_size_line} agents=absent"
+          fi
+          if [ -n "${clarify_respond_agents_trim_state}" ]; then
+            clarify_respond_size_line="${clarify_respond_size_line} agents=${clarify_respond_agents_trim_state}"
           fi
           echo "${clarify_respond_size_line}" >&2
 
