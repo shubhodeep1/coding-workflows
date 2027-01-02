@@ -21,6 +21,7 @@ rejects non-fast-forward pushes the same way.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -42,6 +43,28 @@ printf '%s\\n' "${FAKE_GH_OUT:-0}"
 exit "${FAKE_GH_RC:-0}"
 """
 
+# Routes the two issue reads the "Push branch" step makes before the push
+# (issue #11076's closed re-read and issue #12944's comments re-read); every
+# other call answers like FAKE_GH (the open-PR count for the stale-branch helper).
+FAKE_GH_ROUTED = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${FAKE_GH_LOG}"
+case "$*" in
+  *"/issues/7/comments"*)
+    printf '%s\\n' "${FAKE_GH_COMMENTS_OUT:-[]}"
+    exit "${FAKE_GH_COMMENTS_RC:-0}"
+    ;;
+  *"/issues/7")
+    printf '%s\\n' "${FAKE_GH_ISSUE_OUT:-}"
+    exit 0
+    ;;
+esac
+printf '%s\\n' "${FAKE_GH_OUT:-0}"
+exit "${FAKE_GH_RC:-0}"
+"""
+APPROVAL_ID = "500"
+APPROVAL_AT = "2027-01-02T10:39:00Z"
+OPEN_ISSUE_PAYLOAD = '{"number":7,"state":"open","labels":[]}'
+
 
 def _clean_env() -> dict[str, str]:
 	return {
@@ -51,11 +74,11 @@ def _clean_env() -> dict[str, str]:
 	}
 
 
-def _install_fake_gh(tmp: Path) -> tuple[Path, Path]:
+def _install_fake_gh(tmp: Path, script: str = FAKE_GH) -> tuple[Path, Path]:
 	bin_dir = tmp / "bin"
 	bin_dir.mkdir()
 	fake = bin_dir / "gh"
-	fake.write_text(FAKE_GH, encoding="utf-8")
+	fake.write_text(script, encoding="utf-8")
 	fake.chmod(0o755)
 	return bin_dir, tmp / "gh.log"
 
@@ -212,10 +235,34 @@ def _leftover_branch_scenario(tmp: Path, depth: int = 0) -> dict[str, str | Path
 
 
 def _run_push_step(tmp: Path, workspace: Path, *, open_prs: str, stage_helper: bool = True) -> subprocess.CompletedProcess[str]:
-	bin_dir, gh_log = _install_fake_gh(tmp)
+	result, _calls, _env_text = _run_push_step_full(tmp, workspace, open_prs=open_prs, stage_helper=stage_helper)
+	return result
+
+
+def _run_push_step_full(
+	tmp: Path,
+	workspace: Path,
+	*,
+	open_prs: str,
+	stage_helper: bool = True,
+	issue_number: str | None = None,
+	issue_payload: str | None = None,
+	comments: str | None = None,
+	comments_rc: int = 0,
+	approval_id: str = APPROVAL_ID,
+	approval_at: str = APPROVAL_AT,
+) -> tuple[subprocess.CompletedProcess[str], list[str], str]:
+	"""Run the live "Push branch" body; returns (result, gh calls, GITHUB_ENV text)."""
+	bin_dir, gh_log = _install_fake_gh(tmp, FAKE_GH_ROUTED if issue_number else FAKE_GH)
 	run_dir = _staged_helper_dir(tmp) if stage_helper else tmp / "empty_run_dir"
 	run_dir.mkdir(parents=True, exist_ok=True)
+	github_env = tmp / "github_env"
+	github_env.write_text("", encoding="utf-8")
+	step_summary = tmp / "step_summary"
+	home = tmp / "home"
+	home.mkdir(exist_ok=True)
 	env = _clean_env()
+	env.pop("ISSUE_NUMBER", None)
 	env.update({
 		"PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
 		"FAKE_GH_LOG": str(gh_log),
@@ -223,13 +270,28 @@ def _run_push_step(tmp: Path, workspace: Path, *, open_prs: str, stage_helper: b
 		"GH_TOKEN": FAKE_TOKEN,
 		"GITHUB_WORKSPACE": str(workspace),
 		"GITHUB_REPOSITORY": FAKE_REPO,
+		"GITHUB_ENV": str(github_env),
+		"GITHUB_STEP_SUMMARY": str(step_summary),
+		"HOME": str(home),
+		"AI_MEMORY_ENABLED": "false",
 		"TARGET_BRANCH": "ai/issue-7",
 		"IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(run_dir),
 		"ALLOW_FORCE_PUSH": "false",
+		"APPROVAL_COMMENT_ID": approval_id,
+		"APPROVAL_COMMENT_CREATED_AT": approval_at,
 	})
-	return subprocess.run(
+	if issue_number:
+		env.update({
+			"ISSUE_NUMBER": issue_number,
+			"FAKE_GH_ISSUE_OUT": issue_payload if issue_payload is not None else OPEN_ISSUE_PAYLOAD,
+			"FAKE_GH_COMMENTS_OUT": comments if comments is not None else "[]",
+			"FAKE_GH_COMMENTS_RC": str(comments_rc),
+		})
+	result = subprocess.run(
 		["bash", "-c", _push_step_script()], cwd=workspace, env=env, text=True, capture_output=True,
 	)
+	calls = gh_log.read_text(encoding="utf-8").splitlines() if gh_log.exists() else []
+	return result, calls, github_env.read_text(encoding="utf-8")
 
 
 def _is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
@@ -342,6 +404,133 @@ def test_helper_is_staged_with_the_other_support_scripts() -> None:
 	staging_line = next(line for line in text.splitlines() if line.strip().startswith("for f in gh_helpers.sh "))
 	assert " implement_stale_branch_check.sh " in f"{staging_line} "
 	assert os.access(HELPER, os.X_OK)
+
+
+def _comment(comment_id: int, created_at: str, body: str, *, association: str = "OWNER", login: str = "owner", user_type: str = "User") -> dict[str, object]:
+	return {
+		"id": comment_id,
+		"created_at": created_at,
+		"updated_at": created_at,
+		"body": body,
+		"author_association": association,
+		"user": {"login": login, "type": user_type},
+	}
+
+
+def _approval_comment() -> dict[str, object]:
+	return _comment(int(APPROVAL_ID), APPROVAL_AT, "/approved")
+
+
+def _reclarify_run(comments: list[dict[str, object]] | None, **kwargs: object) -> tuple[subprocess.CompletedProcess[str], list[str], str, dict[str, str | Path]]:
+	tmp = Path(tempfile.mkdtemp())
+	try:
+		scenario = _leftover_branch_scenario(tmp)
+		payload = json.dumps(comments) if comments is not None else None
+		result, calls, env_text = _run_push_step_full(
+			tmp, scenario["workspace"], open_prs="0", issue_number="7", comments=payload, **kwargs,
+		)
+		tip = _git(scenario["remote"], "rev-parse", "refs/heads/ai/issue-7")
+		scenario = dict(scenario)
+		scenario["tip"] = tip
+		scenario["fresh_pushed"] = "yes" if _is_ancestor(scenario["remote"], scenario["fresh"], tip) else "no"
+		return result, calls, env_text, scenario
+	finally:
+		shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _assert_pushed(result: subprocess.CompletedProcess[str], env_text: str, scenario: dict[str, str | Path]) -> None:
+	output = result.stdout + result.stderr
+	assert result.returncode == 0, output
+	assert scenario["tip"] != scenario["old_tip"], output
+	assert scenario["fresh_pushed"] == "yes", output
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP" not in env_text, output
+	assert "outcome=skipped_pr" not in output, output
+
+
+def test_push_skipped_when_trusted_reclarify_follows_approval() -> None:
+	result, calls, env_text, scenario = _reclarify_run(
+		[_approval_comment(), _comment(501, "2027-01-02T10:45:00Z", "/reclarify drop the rule")],
+	)
+	output = result.stdout + result.stderr
+	assert result.returncode == 0, output
+	assert "IMPLEMENT_PLAN_REPLACED_MID_RUN issue=7 outcome=skipped_pr comment_id=501" in result.stdout, output
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP=true" in env_text, output
+	assert scenario["tip"] == scenario["old_tip"], "no push when the plan was replaced"
+	assert scenario["fresh_pushed"] == "no", output
+	assert any(f"/issues/7/comments?since={APPROVAL_AT}&per_page=100" in call for call in calls), calls
+	for call in calls:
+		assert "labels" not in call and "-X POST" not in call and "-X DELETE" not in call and "PATCH" not in call, call
+	assert not any("/pulls" in call for call in calls), "the stale-branch helper must not run"
+
+
+def test_push_continues_when_reclarify_precedes_approval() -> None:
+	result, _calls, env_text, scenario = _reclarify_run(
+		[_comment(400, "2027-01-02T10:30:00Z", "/reclarify earlier"), _approval_comment()],
+	)
+	_assert_pushed(result, env_text, scenario)
+	assert "IMPLEMENT_PLAN_REPLACED_MID_RUN" not in result.stdout
+
+
+def test_push_continues_when_reclarify_is_untrusted() -> None:
+	for untrusted in (
+		_comment(501, "2027-01-02T10:45:00Z", "/reclarify", association="NONE"),
+		_comment(502, "2027-01-02T10:46:00Z", "/reclarify", association="NONE", login="other-bot[bot]", user_type="Bot"),
+	):
+		result, _calls, env_text, scenario = _reclarify_run([_approval_comment(), untrusted])
+		_assert_pushed(result, env_text, scenario)
+
+
+def test_push_continues_when_reclarify_is_only_quoted() -> None:
+	result, _calls, env_text, scenario = _reclarify_run([
+		_approval_comment(),
+		_comment(501, "2027-01-02T10:45:00Z", "Please do not /reclarify yet"),
+		_comment(502, "2027-01-02T10:46:00Z", "> /reclarify\nquoted only"),
+	])
+	_assert_pushed(result, env_text, scenario)
+
+
+def test_push_fails_open_when_comments_read_fails() -> None:
+	result, _calls, env_text, scenario = _reclarify_run(None, comments_rc=1)
+	_assert_pushed(result, env_text, scenario)
+	assert "IMPLEMENT_PLAN_REPLACED_MID_RUN issue=7 outcome=read_failed_fail_open reason=comments_read_failed" in result.stdout
+
+
+def test_push_fails_open_when_approval_time_missing() -> None:
+	result, calls, env_text, scenario = _reclarify_run(
+		[_comment(501, "2027-01-02T10:45:00Z", "/reclarify")], approval_at="",
+	)
+	_assert_pushed(result, env_text, scenario)
+	assert "IMPLEMENT_PLAN_REPLACED_MID_RUN issue=7 outcome=read_failed_fail_open reason=approval_missing" in result.stdout
+	assert not any("/comments" in call for call in calls), calls
+
+
+def test_closed_issue_keeps_closed_mid_run_path() -> None:
+	result, calls, env_text, scenario = _reclarify_run(
+		[_approval_comment(), _comment(501, "2027-01-02T10:45:00Z", "/reclarify")],
+		issue_payload='{"number":7,"state":"closed","labels":[]}',
+	)
+	output = result.stdout + result.stderr
+	assert result.returncode == 0, output
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN issue=7 outcome=skipped_pr" in result.stdout, output
+	assert "IMPLEMENT_PLAN_REPLACED_MID_RUN" not in output
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP=true" in env_text
+	assert not any("/comments" in call for call in calls), calls
+	assert scenario["tip"] == scenario["old_tip"]
+
+
+def test_plan_replaced_block_sits_between_closed_check_and_push() -> None:
+	script = _push_step_script()
+	closed_end = script.index("# IMPLEMENT_ISSUE_CLOSED_MID_RUN_END")
+	begin = script.index("# IMPLEMENT_PLAN_REPLACED_MID_RUN_BEGIN")
+	end = script.index("# IMPLEMENT_PLAN_REPLACED_MID_RUN_END")
+	remote = script.index("git remote set-url origin")
+	assert closed_end < begin < end < remote
+	read_lines = [line for line in script[begin:end].splitlines() if "/comments?since=" in line]
+	assert len(read_lines) == 1 and "--optional" not in read_lines[0] and "--paginate" not in read_lines[0], read_lines
+	lines = IMPLEMENT_WORKFLOW.read_text(encoding="utf-8").splitlines()
+	start = lines.index(f"      - name: {PUSH_STEP_NAME}")
+	run_at = next(i for i in range(start, len(lines)) if lines[i] == "        run: |")
+	assert "          APPROVAL_COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}" in lines[start:run_at]
 
 
 def main() -> int:
