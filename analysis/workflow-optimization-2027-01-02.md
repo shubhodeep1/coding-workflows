@@ -635,3 +635,133 @@ Correction to the Low row: it lists 26 IDs, not 24. The total is 34 findings: 0 
 | Code modularization | `scripts/dispatch_and_watch_workflow_run.sh`, `scripts/gh_helpers.sh`, `scripts/unblock_judge.sh`, `.github/actions/install-codex`, a new `.github/actions/gh-pat-budget`, `scripts/check_failure_triage.sh`, `scripts/workflow_failure_heal_report.sh`, `scripts/workflow_failure_heal_intake.sh`, and 9 workflows for the budget-step fold | Large |
 | Expression size reduction | `.github/workflows/implement.yml` (swap `${{ github.* }}` for `GITHUB_*` env vars), `.github/workflows/test-and-mark-stable.yml` (via DUP-001 / DUP-005) | Small |
 | Medium/Low fixes | `.github/workflows/implement.yml`, `.github/workflows/sync_ai_labels.yml`, `.github/workflows/workflow-log-analysis.yml`, `.github/workflows/memory_maintenance.yml`, `.github/workflows/internal-memory-maintenance.yml`, `scripts/tg_helpers.sh`, `scripts/orchestrate_force_tick.sh`, `scripts/unblock_judge.sh` | Medium |
+## API Call Consolidation & Dead-Call Analysis (2027-01-02)
+
+### Safety Tag Legend
+- **`SAFE_TO_MERGE`:** static reading proves every precondition. The calls share the same endpoint or a strict subset of fields, with the same filters and auth. They are in the same function or step, with no mutation between them. Error handling and log output stay the same. The downstream implement stage may apply these without further review.
+- **`NEEDS_VERIFICATION`:** the fix is probably correct, but at least one precondition could not be proven from the code alone. Do the listed verification step before implementing.
+- **`RISKY_SKIP`:** the call hits a hard trigger (retry, timeout or stall-recovery path; an auth or trust-boundary check; pagination; log keys that parsers or tests grep for; or the unblock/stall-recovery judge). It is reported for visibility only and needs a manual design review before anyone touches it.
+
+### Consolidation Candidates (MERGE-###)
+No net-new findings. The existing candidates (API-002, API-003, API-004, API-006, API-007) are cross-referenced below, with the new detail the implement stage needs.
+
+### Redundant Re-Fetch (REUSE-###)
+
+**REUSE-001: `SAFE_TO_MERGE`. The force-tick re-reads `issues/N` for a body it already has from `pulls/N`.**
+- **Files:**
+  - `scripts/orchestrate_force_tick.sh:57-67` (`_force_tick_fetch_pull_request_json`)
+  - `scripts/orchestrate_force_tick.sh:103-115` (`_force_tick_fetch_issue_body`)
+  - call sites at `scripts/orchestrate_force_tick.sh:274-296`
+- **Call count:** 2 today → 1 proposed. This is the path where `pulls/N` succeeds but neither ref nor body names a tracking issue. It is the common case for the review_autofix callers, which pass `--issue "${PR_NUMBER}"` (`review_autofix.yml:1193-1198`, `4562-4567`, `5043-5048`) on PRs not on an `orchestrator/project-*` branch.
+- **Endpoints:** `GET /repos/{o}/{r}/pulls/{n}` and `GET /repos/{o}/{r}/issues/{n}` (`.body`).
+- **Evidence:**
+  - A successful `pulls/N` read proves N is a pull request; for a plain issue it 404s and `pr_lookup_failed=true`.
+  - The issue resource of a PR has the same `.body`.
+  - The PR extractor already scans that body:
+    ```
+    85	body_re = re.compile(r"(?:\*\*Tracking issue:\*\*|Tracking issue:)\s*#(\d+)")
+    96	body = payload.get("body") or ""
+    ```
+  - The issue-path extractor uses the same pattern (line 51). Its only difference is `re.MULTILINE`, which changes nothing because the pattern has no `^`/`$` anchors.
+  - Yet lines 286-291 still fetch `issues/N` whenever `TRACKING_ISSUE` is empty:
+    ```
+    286	if [ -z "${TRACKING_ISSUE}" ] && [ -n "${ISSUE_NUMBER}" ]; then
+    288		if ! issue_body="$(_force_tick_fetch_issue_body "${REPOSITORY}" "${ISSUE_NUMBER}")"; then
+    ```
+- **Proposed fix:**
+  - Guard the second block at line 286 with `[ "${pr_lookup_failed}" = "true" ] || [ -z "${pr_json}" ]`, so `issues/N` is read only when the PR read failed or returned nothing.
+  - Leave the helpers, the extractors and the messages at lines 298-304 unchanged.
+  - Add a one-line §15 comment: the PR body was already scanned with the same regex.
+- **Safety rationale:**
+  - Same number, same auth (`GH_TOKEN="${GH_PAT:-${GH_TOKEN:-}}"` on both), same top-level script flow, no mutation between the calls, no pagination, no retry loop.
+  - The warning at line 300 needs both `pr_lookup_failed` and `issue_lookup_failed` to be true, and it is unreachable whenever the PR read succeeded, so log output is unchanged.
+- **Downstream signal:** In `scripts/orchestrate_force_tick.sh`, skip the `_force_tick_fetch_issue_body` block (lines 286-296) when `pr_lookup_failed=false` and `pr_json` is non-empty.
+
+**REUSE-002: `NEEDS_VERIFICATION`. The implement force-tick re-fetches an issue whose snapshot is already on disk.**
+- **Files:**
+  - `.github/workflows/implement.yml:5786-5800` (step "Force orchestrate poll after implementation PR")
+  - `ISSUE_META_FILE` exported job-wide at `.github/workflows/implement.yml:528`
+  - `scripts/orchestrate_force_tick.sh:274-296`
+- **Call count:** 2 today → 0 proposed when the snapshot has a tracking line. Today the step passes only `--issue "${ISSUE_NUMBER}"`, a plain issue, so the script spends one `pulls/N` read that always 404s (line 66) and then one `issues/N` read (line 114).
+- **Endpoints:** `GET /repos/{o}/{r}/pulls/{n}` (wasted 404) and `GET /repos/{o}/{r}/issues/{n}`.
+- **Evidence:**
+  - The job already reuses the same snapshot a few lines earlier ("Reuses the job's issue snapshot (no new read)", `implement.yml:5767-5772`).
+  - It parses the tracking line from that snapshot's `.body` at `implement.yml:4820-4854`.
+  - The force-tick step ignores both.
+- **Proposed fix:**
+  - In the step, extract the body with `jq -r '.body // ""' "${ISSUE_META_FILE}"`.
+  - Apply the force-tick's own pattern (`orchestrate_force_tick.sh:51`, not the stricter label-gated one at `implement.yml:4827-4846`), so behaviour matches what the script would resolve.
+  - Pass `--tracking-issue <N>` when it matches. When the file is missing or unparseable, or nothing matches, omit the flag so the script falls back to today's lookups.
+  - The step is not in `test-and-mark-stable.yml`, so the §24 size limit is unaffected, but check `wc -c` on `implement.yml` (EXPR-004).
+- **Safety rationale:**
+  - The fetch and the use sit in different steps of one job. Label edits and PR creation happen in between (not body edits, but not provably none).
+  - The staged script copy (`IMPLEMENT_STAGED_SUPPORT_RUN_DIR`) could in principle lag, so the "same function, no intervening mutation" precondition is not proven.
+- **Downstream signal:** Before implementing:
+  1. Confirm that every writer of `${RUNTIME_DIR}/issue_meta.json` before line 5786 stores the full issue object with `.body` (the refresh near `implement.yml:2789-2795` cited by DEAD-001).
+  2. Confirm that every staged copy of `orchestrate_force_tick.sh` accepts `--tracking-issue` (it is already used by `validate.yml:2147`).
+  3. Confirm that no step between 2795 and 5786 edits the issue body.
+
+**REUSE-003: `NEEDS_VERIFICATION`. The workflow re-reads the timed-out child's jobs, which the watcher already logged (alternative fix for API-001).**
+- **Files:**
+  - `.github/workflows/test-and-mark-stable.yml:3296`, plus the twin blocks cited by API-001/DUP-001
+  - `scripts/dispatch_and_watch_workflow_run.sh:1343-1386`
+- **Call count:** 1 jobs read per timed-out dispatch in the workflow, on top of the watcher's own → 0 (read from the log).
+- **Endpoint:** `GET /repos/{o}/{r}/actions/runs/{id}/jobs?per_page=100`. Both sides use the same endpoint and page size: compare `dispatch_watch_read_watched_jobs` at script lines 172/175 with workflow line 3296.
+- **Evidence:**
+  - The watcher computes the same two numbers. Its `queued_no_runner` test (script line 1347) matches the workflow's jq filter (line 3296).
+  - It prints them on the line that the step has already captured through `tee "${DW_TIMEOUT_LOG}"` (line 3285):
+    ```
+    1386	echo "DISPATCH_WATCH_RESULT outcome=${WATCH_RESULT} run=${NEW_ID} reason=${WATCH_RESULT_REASON} jobs=${WATCH_JOBS_COUNT} queued_without_runner=${WATCH_JOBS_QUEUED_NO_RUNNER}"
+    ```
+  - The step already greps that line at line 3322.
+- **Proposed fix:**
+  - Set `DW_TIMEOUT_JOBS` from `sed -n 's/^DISPATCH_WATCH_RESULT .* jobs=\([0-9][0-9]*\) queued_without_runner=\([0-9][0-9]*\)$/\1 \2/p' "${DW_TIMEOUT_LOG}" | tail -n 1`.
+  - Fall back to the current `timeout 20 gh api …/jobs` read only when there is no match. The watcher prints `-` when `DISPATCH_WATCH_FINAL_READ_ENABLED=false` or the read fails, and older watcher copies may not print the line.
+  - Keep the `::warning::Timed-out child run #… jobs=… queued_without_runner=…` text byte-identical.
+  - Unlike API-001, this keeps the warning line, which `tests/test_test_and_mark_stable_dispatch_watch_timeout_cancel.py:198` and `:403` assert on.
+- **Safety rationale:**
+  - This is a timeout/orphan-cleanup path (#9532).
+  - The watcher's read may use the job token first (script lines 163-172, #10541) while the workflow read uses the step's token.
+  - It is not yet proven that `DISPATCH_WATCH_RESULT` is always printed before the `::error::… timed out` exit on every timeout branch.
+- **Downstream signal:** Verify that every watcher exit path that emits `::error::… run #N timed out` first prints `DISPATCH_WATCH_RESULT` (trace from script line 1386 to the `exit 1` pinned by the test at line 428). Then add a stub case to the test file where the result line carries `jobs=-`, and confirm that the fallback API read still fires.
+
+### Dead Calls (DEAD-API-###)
+No net-new findings. The one near-dead call already reported, the unreachable REST fallback at `implement.yml:2841`, is covered by the Deep Audit's DEAD-001 (Section 5), so it is not restated here.
+
+### Cross-References to Deep Audit Section
+- API-001: RISKY_SKIP — this is the cancel-removal half.
+  - It deletes a write on the timeout/orphan-recovery path (#9532, run 43590943288).
+  - `tests/test_test_and_mark_stable_dispatch_watch_timeout_cancel.py:397-407` deliberately pins two cancels.
+  - The compatibility guard at `test-and-mark-stable.yml:3266-3270` shows older watcher copies are still supported.
+  - The jobs-read half is handled by REUSE-003.
+- API-002: RISKY_SKIP — it sits in the unblock/stall-recovery judge, and batching changes behaviour in three ways:
+  - It drops the per-label log key `label=${label} outcome=failed` (`unblock_judge.sh:2707`).
+  - It turns partial success into all-or-nothing: one bad label makes the whole batched POST fail with 422.
+  - It moves `unblock_project_terminal_recheck` (lines 2703-2704) relative to the earlier label writes.
+- API-003: RISKY_SKIP — it is in the unblock judge's heal path (`unblock_heal_already_fixed`). A merged-state filter in GraphQL (`states:MERGED,last:10`) may not match the REST `state=closed&head=` semantics, so the two must be compared field by field before any change.
+- API-004: RISKY_SKIP — this is the cancel-claim path.
+  - The 404 skip depends on `grep -q 'HTTP 404'` on `gh_retry` stderr (`unblock_judge.sh:3774-3777`, the #12591 comment). A GraphQL alias returns a `NOT_FOUND` error with a null node instead, and `read_failed` → `return 2` (lines 3778-3779) would need a new mapping.
+  - Any change also needs a REST-shape adapter for `unblock_actions.py cancel-fixups`.
+- API-005: RISKY_SKIP — it is in the unblock judge, but it is the lowest-risk item there.
+  - The memoised helper must cache only values that pass `^[A-Za-z0-9._/-]{1,100}$`, never an empty result.
+  - That keeps each caller's own fail-closed branch intact: `echo unknown` at line 671, the `default_branch_unknown` log at line 1447, and the check at line 3695.
+- API-006: NEEDS_VERIFICATION — a GraphQL `issueOrPullRequest` adapter is still the right fix for PR-number callers.
+  - With REUSE-001 and REUSE-002 applied, PR callers need at most 1 call and the implement caller usually needs 0, so the GraphQL change can drop in priority.
+  - Verify that the PR extractor at lines 69-101 reads head/base refs before the body when mapping `headRefName`/`baseRefName`.
+- API-007: NEEDS_VERIFICATION — the GraphQL `author.login` for a Bot is `github-actions`, without the `[bot]` suffix that REST `user.login` carries (claimed from general GitHub API knowledge, not checked in this pass).
+  - The adapter must request `author{__typename login}` and append `[bot]` for `Bot`. Otherwise `tg_trusted` (the trust check behind `_tg_tracking_author_login`, lines 595-628) rejects every github-actions marker, and a new tracking comment is posted on every message, which is the #3928 failure mode (lines 714-716).
+  - `comments(last:100)` returns the newest 100, a superset of the REST last page, so marker lookup is unaffected.
+  - Keep the `--max-time 30` from BUG-006 on the fallback.
+- API-008: RISKY_SKIP — the call uses `--paginate` (`workflow_failure_heal_intake.sh:1126`) inside the claim-binding trust check (`_report_auth_reject "label_unverifiable"`, line 1132).
+  - The proposed `timelineItems(last:100)` would silently miss `labeled` events older than the last 100 and could reject valid reports.
+
+### Summary Counts
+
+| Tag | Count | IDs |
+|---|---|---|
+| SAFE_TO_MERGE | 1 | REUSE-001 |
+| NEEDS_VERIFICATION | 4 | REUSE-002, REUSE-003, API-006 (cross-ref), API-007 (cross-ref) |
+| RISKY_SKIP | 6 | API-001 (cross-ref, cancel half), API-002, API-003, API-004, API-005, API-008 (all cross-refs) |
+
+### Implement-Stage Handoff
+- REUSE-001: in `scripts/orchestrate_force_tick.sh`, skip the `issues/N` body read (lines 286-296) when the `pulls/N` read at lines 275-279 succeeded. This removes one REST call per review_autofix force-tick on PRs that have no tracking marker.
