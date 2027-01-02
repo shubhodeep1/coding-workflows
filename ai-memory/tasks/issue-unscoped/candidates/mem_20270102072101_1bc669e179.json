@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_final_ci_sweep.sh:337-382 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The sweep defers every `dispatch delta_failed` head while a review or autofix run is in flight (`review_final_ci_sweep_delta_failed_in_review` at call sites 822-825, `review_final_ci_sweep_delta_failed_head_read` at 880-883). A delta-foreign `rerun` verdict on attempt 1 is not handed back to review (scripts/review_final_ci_failed.sh lines 202-211, 714-724). Its re-run is sent only from `_pr_ensure_final_ci` (scripts/pr_checks_lib.sh line 2193), which the deferral skips. The comment at lines 337-345 is also inaccurate for this case.\n  WHY: The delta-foreign re-run and green final CI wait until the in-flight review ends, and each tick logs `outcome=deferred reason=delta_failed_review_in_flight`. The delay is bounded: the re-run is not lost, and a merge-lease holder still gets it through `_merge_lease_pr_eligible`. All reviewers rated it NIT (mapped to low), with confidence 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_final_ci_sweep.sh:337-357 (used at 822-825) and 359-382 (used at 880-883) | severity=low (NIT) | confidence=3\n  PROBLEM: Both guards skip a head whenever the decision is `dispatch delta_failed` and a review or autofix run is in flight. They assume every such head was handed back to review. The delta-foreign `rerun` verdict on attempt 1 (scripts/review_final_ci_failed.sh lines 202-211) writes no marker and starts no review. Its re-run is sent only from `_pr_ensure_final_ci` (scripts/pr_checks_lib.sh line 2193, gated at line 1997), which the sweep now skips. The comment at lines 340-343 is wrong for this case.\n  WHY: The delta-foreign re-run is delayed, not lost, until the review ends. Each tick logs `outcome=deferred reason=delta_failed_review_in_flight`, and the merge-lease check still sends it for a lease holder. The smallest fix is to correct the comment.\n- HARDENING: scripts/review_final_ci_sweep.sh comment block at lines 337-345 should say that a delta-foreign re-run on attempt 1 is delayed the same way. The change is about 2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_final_ci_sweep.sh:337-345 (comment), ~822 (call) and ~880 (call) | severity=low (NIT) | confidence=3\n  PROBLEM: Both guards treat every `dispatch delta_failed` head as already handed back to review. The delta-foreign `rerun` verdict at attempt 1 (scripts/review_final_ci_failed.sh lines 202-211) makes no hand-back and no marker. Its re-run is sent from `_pr_ensure_final_ci` (scripts/pr_checks_lib.sh line 2193), which the deferral skips.\n  WHY: The re-run and the green final CI wait until every review or autofix run of the PR has ended. The next tick after the review ends sends the re-run, and a merge-lease holder still gets it through `_merge_lease_pr_eligible`. The comment saying the round \"ensures it itself\" is inaccurate for this path.\n- HARDENING: scripts/review_final_ci_sweep.sh comment above `review_final_ci_sweep_delta_failed_in_review` should say the delta-foreign re-run waits for the review too. The change is about 2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_final_ci_sweep.sh:337-356, 822-824 | severity=low (NIT) | confidence=4\n  PROBLEM: The guard defers every `dispatch delta_failed` decision when a review is active, although not every such failure was handed back to review. For a delta-foreign failure on attempt 1, `review_final_ci_failed.sh` records the deferred rerun without dispatching a review (lines 202-211, 714-724). The sweep then skips `_pr_ensure_final_ci`, which requests that failed-jobs rerun.\n  WHY: The targeted delta rerun is delayed until the review run ends, even though it is not a full-suite run, so final CI stays pending longer than necessary.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_final_ci_sweep.sh:346-357 and 370-382 (call sites 822, 880) | severity=low (NIT) | confidence=4\n  PROBLEM: The deferral keys only on the decision `dispatch delta_failed` while a review or autofix run is in flight. The delta-foreign verdict (issue #10925) is not sent back to review: scripts/review_final_ci_failed.sh lines 722-723 log `outcome=rerun` / `delta_foreign_rerun_deferred` and make no hand-back. The actual re-run is sent from `_pr_ensure_final_ci` via `_pr_final_ci_delta_foreign_rerun` (scripts/pr_checks_lib.sh:2193), which the sweep skips. The comment at lines 340-343 is wrong for this case.\n  WHY: While any review run of the PR is in flight, each tick logs `outcome=deferred reason=delta_failed_review_in_flight` and the attempt-1 delta re-run is not sent. The delay is bounded: the next tick after the review ends performs the re-run, and a merge-lease holder still reaches it through `_merge_lease_pr_eligible` (scripts/pr_checks_lib.sh:9004).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "37741d08ef9e405d1c1bb2fe680e12ecd4efca2da51156d1e76c6c4ffeddba90",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12894,
+    "run_id": "53263739103",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53263739103",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102072101_1bc669e179",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12894,
+    "run_id": "53263739103"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T07:21:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
