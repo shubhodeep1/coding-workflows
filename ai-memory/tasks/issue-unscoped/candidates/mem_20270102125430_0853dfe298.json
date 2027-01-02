@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_merge_train.sh:2890-2893 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: On a base with no record, `MERGE_LEASE_UPDATED` is reset to the current time on every tick, because nothing writes a record until a grant happens, so the idle test never passes and ready_fallback can never fire there.\n  WHY: A confirmed waiter with a permanently `pending` ci/final status keeps `ai:merge-lease-wait` and is skipped with `reason=merge_lease_wait`, which is the stuck outcome #12937 describes. The reviewer rated this MAJOR. The ledger has no \"major\" level, so it is mapped to high.\n- scripts/review_merge_train.sh:3601 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: `_mt_merge_lease_recordless_bases` passes the whole matching-refs listing to jq as one argv string (`--argjson refs \"$2\"`). Past the per-argument size limit jq fails, and `2>/dev/null || true` hides the failure.\n  WHY: Bases without a record silently stop being visited, which brings back the #12937 behaviour. The anthropic reviewer gave this as a hardening suggestion with no severity, and the openai reviewer rated it NIT, so low is used.\n- changelog.d/12937-lease-waiter-without-record.md:6 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The sentence \"the queue makes no extra listing call\" is false. For a base without a record, `_merge_lease_read` takes the unseeded matching-refs path at scripts/pr_checks_lib.sh:6361-6372.\n  WHY: Operators who budget API calls from the release note will underestimate the cost. Both reviewers rated it NIT.\n- scripts/pr_checks_lib.sh:1431-1453 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The comment in `_merge_lease_release_hold_holder` and the `::warning::` text still say the tick reaches a base only once a lease record exists there.\n  WHY: After this PR the tick also visits a base without a record when it has a labelled waiter, so the warning points operators at a recovery step they no longer need. This was a hardening suggestion with no severity, so low is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_merge_train.sh:2890-2893 (with ready_fallback gates at 3461-3464 and 4326-4331) | severity=MAJOR | confidence=3\n  PROBLEM: On a base with no record, `MERGE_LEASE_UPDATED` is set to the current time on every tick, so the idle test never passes and ready_fallback can never fire there.\n  WHY: A waiter whose ci/final status stays `pending` keeps `ai:merge-lease-wait` and the sweep skips it with `reason=merge_lease_wait`. The suggested fix is to create the record once via `_merge_lease_write \"${tick_base}\" released \"\" \"\" \"\"`, as `_merge_lease_release_hold_holder` does at scripts/pr_checks_lib.sh:1445.\n- changelog.d/12937-lease-waiter-without-record.md:6 | severity=NIT | confidence=5\n  PROBLEM: \"the queue makes no extra listing call\" is false. For a base without a record, the unseeded `_merge_lease_read` makes a matching-refs call (scripts/pr_checks_lib.sh:6367).\n  WHY: Operators who budget API calls from the release note get a wrong cost. The call is also redundant, because the tick's listing already showed the ref is missing.\n- scripts/review_merge_train.sh (`_mt_merge_lease_recordless_bases`, jq call with `--argjson refs \"$2\"`) | hardening suggestion\n  PROBLEM: The whole matching-refs listing is passed to jq as one argv string. At roughly 400 refs it passes the 128 KiB single-argument limit, and `2>/dev/null || true` hides the E2BIG failure.\n  WHY: Bases without a record silently stop being visited. The suggested fix is to pass the listing through a file descriptor (`--slurpfile`) or to add a `::warning::` when jq fails.\n- scripts/pr_checks_lib.sh:1431-1433, 1453 (`_merge_lease_release_hold_holder`) | hardening suggestion\n  PROBLEM: The comment and the `::warning::` text still say the tick reaches a base only once a lease record exists there.\n  WHY: The tick now also reaches a base without a record via `_mt_merge_lease_recordless_bases`, so the warning is misleading.\n- Rejected pass-1 finding (openai_gpt-6-luna, scripts/review_merge_train.sh:2865 and 3586-3587): the recordless-base scan does not skip `tick_base_filter`. Every ref goes through `_merge_lease_valid_base` and the filter at lines 2864-2867. Dropped.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/12937-lease-waiter-without-record.md:6 | severity=NIT | confidence=5\n  PROBLEM: The \"no extra listing call\" claim is inaccurate for bases without a record. `_merge_lease_read` has no seed SHA there and takes the matching-refs path at scripts/pr_checks_lib.sh:6361-6372.\n  WHY: Each such base visited adds a matching-refs API read, so operators relying on the note will underestimate API calls.\n- scripts/review_merge_train.sh:3601 | severity=NIT | confidence=3\n  PROBLEM: The full refs JSON is passed to jq as one command-line argument. If it exceeds the per-argument size limit, jq fails, and `2>/dev/null || true` suppresses the failure and emits no bases.\n  WHY: As the listing grows, waiters on bases without a record can stop being discovered.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "455146a6ae3298bb0bb4881a0fd53cb7402f58e98efbc6220c597e6d1ce00cbf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12948,
+    "run_id": "53298294937",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53298294937",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102125430_0853dfe298",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12948,
+    "run_id": "53298294937"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T12:54:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
