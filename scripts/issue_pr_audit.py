@@ -1613,11 +1613,12 @@ def _acceptance_unmet_exempt(item: dict[str, Any], detail: dict[str, Any] | None
 	is ``0``. Redacted repositories (AUD-004, #12898): True when the author is
 	trusted and the rollup is exactly ``SUCCESS``; the body is never read (D7:
 	a private item's body never shapes its public signals). The rollup is the
-	last commit's, read at audit time like ``merged_checks_failing``
+	last commit's, read at audit time like
 	``merged_checks_failing`` (AUD-003), not at merge time. A rollup red only
 	because of a completed ``copilot-pull-request-reviewer`` check run, with every
-	other context green, counts as ``SUCCESS`` (``effective_rollup``, #12896). A missing or unparsable line, any other rollup, or a missing
-	detail keeps the flag.
+	other context green, counts as ``SUCCESS`` (``effective_rollup``, #12896). Any other
+	rollup or a missing detail keeps the flag; in a public repository a missing or
+	unparsable gate line keeps it too.
 	"""
 	if not is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or ""):
 		return False
