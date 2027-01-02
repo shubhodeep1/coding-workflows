@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:9149 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Two-seat panel\" bullet says \"every round logs `REVIEW_CONVERGENCE ... applied=0 reason=panel_too_small`\". Rounds 1 and 2 log `reason=disabled_round` instead, because `REVIEW_CONVERGENCE_FROM_ROUND` defaults to 3 (`scripts/review_issue_ledger.sh` lines 1250-1262, 881).\n  WHY: An operator grepping early-round logs for `panel_too_small` finds `disabled_round` and may think the gate is misconfigured. The gate itself behaves correctly. All four reviewers rated this NIT, which maps to low. The Sonnet reviewer also cited the changelog fragment `changelog.d/11423-review-panel-two-seats.md` line 13, and the GLM reviewer judged that phrasing compatible as written.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: PR description, \"Convergence rule\": both reviewers must support a finding, and a finding only one reviewer raises becomes `advisory-lone`, unless a security lens or floor-critical tag exempts it.\n  expected_change_site: The PR description. Opus and Sonnet say the code gate at `scripts/review_issue_ledger.sh` `prepare()` (lines 1257-1258) should stay unchanged. Luna names `scripts/review_issue_ledger.sh` convergence threshold and classification, with tests in `tests/test_review_issue_ledger.py`.\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The diff does not change the ledger gate. The gate needs at least `REVIEW_CONVERGENCE_MIN_REVIEWERS + 1` live reviewer sections, so with two seats it reports `panel_too_small` and lone findings keep blocking. `agents.md:9149` and `changelog.d/11423-review-panel-two-seats.md:13` state this, and `tests/test_review_issue_ledger.py::test_convergence_small_panel_not_applied` pins it. Opus and Sonnet (NIT, confidence 4) call this a stale PR body that needs no repository change. Luna rated it MAJOR with confidence 5 and treats it as a missing gate change. The severity disagreement is noted here, and the highest is MAJOR. The GLM reviewer reported no gap and called the earlier adjudication of a stale PR body an accepted residual.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:9149 | severity=NIT | confidence=5\n  PROBLEM: The word \"every\" is wrong in \"every round logs `REVIEW_CONVERGENCE ... applied=0 reason=panel_too_small`\". Rounds 1 and 2 log `reason=disabled_round` (`scripts/review_issue_ledger.sh` lines 1250-1262, `REVIEW_CONVERGENCE_FROM_ROUND` default 3 at line 881).\n  WHY: Nothing breaks. An operator searching early-round logs for `panel_too_small` will find `disabled_round` and may think the gate is misconfigured.\n- TASK_GAP: Requirement: PR description \"Convergence rule\": both reviewers must support a finding; a lone finding becomes `advisory-lone`.\n  Expected change site: the PR description, not the repository.\n  Evidence of absence: The diff does not change the ledger gate. `agents.md:9149` and `changelog.d/11423-review-panel-two-seats.md:13` say lone findings keep blocking, and `tests/test_review_issue_ledger.py::test_convergence_small_panel_not_applied` pins the gate. The PR body is stale.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:9149 | severity=NIT | confidence=4\n  PROBLEM: Rounds 1 and 2 log `reason=disabled_round`, not `panel_too_small` (`scripts/review_issue_ledger.sh` lines 1250-1262, 881). The changelog fragment `changelog.d/11423-review-panel-two-seats.md` line 13 says the same.\n  WHY: The gate is correct, but an operator grepping early rounds for `panel_too_small` may think it is misconfigured.\n- TASK_GAP: Requirement: PR description \"Convergence rule\": both reviewers must support a finding; a lone finding becomes advisory-lone.\n  Expected change site: the PR description. The gate at `scripts/review_issue_ledger.sh` line 1257 stays as it is.\n  Evidence of absence: The docs and code agree that lone findings keep blocking with two seats, and the gate is pinned by `tests/test_review_issue_ledger.py::test_convergence_small_panel_not_applied`. Only the PR body is stale.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Side note (no severity stated): The doc lists only `failback_tried|skip_open` for `none`, but it can also carry `retryable_exhausted` (line 6443) or `unmapped`. The reviewer calls it a wording nit not worth another fix round.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:9149 | severity=NIT | confidence=5\n  PROBLEM: The note says every round logs `reason=panel_too_small` with the two-seat panel. By default, rounds 1 and 2 take the earlier `disabled_round` branch (`scripts/review_issue_ledger.sh` lines 1252-1258, 1697-1702).\n  WHY: Operators will see `reason=disabled_round` in the first two rounds, not the documented `panel_too_small`.\n- TASK_GAP: Requirement: The PR description says that with `REVIEW_CONVERGENCE_MIN_REVIEWERS=2`, both reviewers must support a finding, and a finding raised by only one reviewer becomes `advisory-lone`, subject to the stated security and floor-critical exemptions.\n  Expected change site: `scripts/review_issue_ledger.sh` convergence threshold and finding classification, with coverage in `tests/test_review_issue_ledger.py`.\n  Evidence of absence: The diff does not change the ledger gate. The gate requires at least `REVIEW_CONVERGENCE_MIN_REVIEWERS + 1` live reviewer sections, so convergence does not apply with two seats. `agents.md` and the changelog confirm that lone findings keep blocking.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:9149 | severity=NIT | confidence=5\n  PROBLEM: \"every round logs `panel_too_small`\" is wrong for early rounds. The reasons are evaluated in the order `force_reason` (1250), `disabled_round` (1252-1253), then `panel_too_small` (1257-1258). `REVIEW_CONVERGENCE_FROM_ROUND` defaults to 3 (`scripts/review_issue_ledger.sh:881`). The same claim was raised in an earlier pass and remains after the last run's edit.\n  WHY: The code behaves correctly, but an operator grepping round-1 or round-2 logs for `panel_too_small` finds only `disabled_round`. The reviewer suggests wording that says earlier rounds log `disabled_round`. The changelog phrasing at `changelog.d/11423-review-panel-two-seats.md:13` is compatible as written.\n- Task gaps: none reported. The reviewer says the PR-body gap was adjudicated in earlier rounds as a stale PR body and not a repository defect.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f15e77a94a8cd462944dfdb81a004a2818193a56443c7929dc0940e6a6e7277f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12891,
+    "run_id": "53237566088",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53237566088",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270102030050_c1d8ba7544",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12891,
+    "run_id": "53237566088"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-02T03:00:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
