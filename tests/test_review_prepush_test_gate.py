@@ -2446,3 +2446,61 @@ def test_review_final_line_timeout_secs_is_the_clamped_timeout(tmp_path):
 	budget = re.search(r"outcome=warning reason=step_budget timeout_clamped=(\d+)", proc.stderr)
 	assert budget, proc.stderr
 	assert _review_timing(_final_review_gate_line(proc))["timeout_secs"] == int(budget.group(1)) * 60
+
+
+# Post-repair margin (workflow log analysis 2027-01-02, finding S1/R2): the
+# repair editor's bound also reserves PREPUSH_REPAIR_POST_MARGIN_SECS (default
+# 60, 0..600) for the cleanup and syntax checks after the editor, so an editor
+# that uses its whole bound no longer makes the re-run check skip the re-run.
+# Default gate timeout 15 min: run_wall = 1200, old bound = 2100 - elapsed.
+FAKE_TIMEOUT = r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "__WORK__/timeout.log"
+exec "__REAL__" "$@"
+'''
+
+
+def _install_fake_timeout(tmp_path: Path, env: dict[str, str]) -> None:
+	real = shutil.which("timeout", path=os.environ.get("PATH", ""))
+	assert real, "coreutils timeout is required"
+	fake = tmp_path / "bin" / "timeout"
+	fake.write_text(FAKE_TIMEOUT.replace("__WORK__", str(_work(tmp_path))).replace("__REAL__", real), encoding="utf-8")
+	fake.chmod(0o755)
+
+
+def _repair_editor_timeout(tmp_path: Path, env: dict[str, str], repo: Path) -> int:
+	_install_fake_timeout(tmp_path, env)
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "value too great for base" not in proc.stderr
+	assert _editor_calls(tmp_path) == 1
+	lines = [line for line in (_work(tmp_path) / "timeout.log").read_text(encoding="utf-8").splitlines() if "--repair-turn" in line]
+	assert len(lines) == 1, lines
+	args = lines[0].split()
+	while args and args[0].startswith("-"):
+		args.pop(0)
+	assert args and args[0].isdigit(), lines
+	return int(args[0])
+
+
+def test_repair_editor_timeout_reserves_the_post_repair_margin(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	assert 1980 <= _repair_editor_timeout(tmp_path, env, repo) <= 2040
+
+
+@pytest.mark.parametrize("value", ["abc", "601", "-1", "1000", "6 0", ""])
+def test_invalid_post_repair_margin_falls_back_to_default(tmp_path, value):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	env["PREPUSH_REPAIR_POST_MARGIN_SECS"] = value
+	assert 1980 <= _repair_editor_timeout(tmp_path, env, repo) <= 2040
+
+
+def test_zero_post_repair_margin_keeps_the_old_bound(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	env["PREPUSH_REPAIR_POST_MARGIN_SECS"] = "0"
+	assert 2040 <= _repair_editor_timeout(tmp_path, env, repo) <= 2100
+
+
+def test_zero_padded_post_repair_margin_is_read_as_decimal(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	env["PREPUSH_REPAIR_POST_MARGIN_SECS"] = "080"
+	assert 1960 <= _repair_editor_timeout(tmp_path, env, repo) <= 2020
